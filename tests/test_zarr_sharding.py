@@ -10,9 +10,12 @@ import xarray
 from openeo.util import ensure_dir
 from openeo_driver.backend import LoadParameters
 from openeo_driver.dry_run import DryRunDataTracer
+from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import RasterCubeResult
 
 from openeogeotrellis.deploy.batch_job import run_job
+from openeogeotrellis.job_results.items import SaveResultFormatOptions
+from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.zarr_sharding import (
     ShardedZarrSaveResult,
     ZarrShard,
@@ -23,7 +26,14 @@ from openeogeotrellis.zarr_sharding import (
 )
 
 
-def _graph(*, format: str = "zarr", bbox=None, extra_nodes: Optional[dict] = None, data_node: str = "lc") -> dict:
+def _graph(
+    *,
+    format: str = "zarr",
+    bbox=None,
+    extra_nodes: Optional[dict] = None,
+    data_node: str = "lc",
+    shard_size: Optional[int] = None,
+) -> dict:
     return {
         "lc": {
             "process_id": "load_collection",
@@ -37,7 +47,11 @@ def _graph(*, format: str = "zarr", bbox=None, extra_nodes: Optional[dict] = Non
         **(extra_nodes or {}),
         "save": {
             "process_id": "save_result",
-            "arguments": {"data": {"from_node": data_node}, "format": format, "options": {"to_zip": False}},
+            "arguments": {
+                "data": {"from_node": data_node},
+                "format": format,
+                "options": {"to_zip": False, **({"shard_size": shard_size} if shard_size else {})},
+            },
             "result": True,
         },
     }
@@ -279,7 +293,6 @@ class TestEvaluateSharded:
         result = evaluate_sharded(
             _graph(format="GTiff"),
             evaluate=lambda shard, tracer: evaluated.append(shard),
-            shard_size=512,
             parallelism=2,
         )
         assert result is None
@@ -289,14 +302,14 @@ class TestEvaluateSharded:
         def evaluate(shard, tracer):
             raise ZarrShardingNotPossible("no global extent")
 
-        assert evaluate_sharded(_graph(), evaluate=evaluate, shard_size=512, parallelism=2) is None
+        assert evaluate_sharded(_graph(), evaluate=evaluate, parallelism=2) is None
 
     def test_other_errors_are_not_swallowed(self):
         def evaluate(shard, tracer):
             raise ValueError("bad process graph")
 
         with pytest.raises(ValueError, match="bad process graph"):
-            evaluate_sharded(_graph(), evaluate=evaluate, shard_size=512, parallelism=2)
+            evaluate_sharded(_graph(), evaluate=evaluate, parallelism=2)
 
     def test_result_that_is_not_a_zarr_cube_is_kept(self):
         calls = []
@@ -305,7 +318,7 @@ class TestEvaluateSharded:
             calls.append((shard, tracer))
             return {"a": "json result"}
 
-        evaluation = evaluate_sharded(_graph(), evaluate=evaluate, shard_size=512, parallelism=2)
+        evaluation = evaluate_sharded(_graph(), evaluate=evaluate, parallelism=2)
         assert evaluation.result == {"a": "json result"}
         assert calls == [(ZarrShard.whole_output(), evaluation.tracer)]
         assert isinstance(evaluation.tracer, DryRunDataTracer)
@@ -317,13 +330,12 @@ class TestEvaluateSharded:
         plain = RasterCubeResult(cube, format="Zarr", options={"to_zip": False})
         plain.options["extra"] = 1
 
-        evaluation = evaluate_sharded(_graph(), evaluate=lambda shard, tracer: plain, shard_size=512, parallelism=3)
+        evaluation = evaluate_sharded(_graph(), evaluate=lambda shard, tracer: plain, parallelism=3)
         sharded = evaluation.result
         assert isinstance(sharded, ShardedZarrSaveResult)
         assert sharded.cube is cube
         assert sharded.format == "Zarr"
         assert sharded.options is plain.options
-        assert sharded._shard_size == 512
         assert sharded._parallelism == 3
 
 
@@ -366,18 +378,13 @@ def _zarr_files(path: Path) -> dict:
 )
 def test_sharded_zarr_is_equal_to_unsharded_zarr(tmp_path, caplog, bbox, shard_size, expected_shards):
     caplog.set_level("INFO")
-    graph = _graph(bbox=bbox)
+    graph = _graph(bbox=bbox, shard_size=shard_size)
 
     start = time.time()
     unsharded = _run_job(tmp_path, "unsharded", graph)
     unsharded_seconds = time.time() - start
     start = time.time()
-    sharded = _run_job(
-        tmp_path,
-        "sharded",
-        graph,
-        job_options={"zarr-sharding": True, "zarr-shard-size": shard_size, "zarr-shard-parallelism": 2},
-    )
+    sharded = _run_job(tmp_path, "sharded", graph, job_options={"zarr-sharding": True, "zarr-shard-parallelism": 2})
     sharded_seconds = time.time() - start
     print(f"{expected_shards} shards: sharded {sharded_seconds:.1f}s, unsharded {unsharded_seconds:.1f}s")
     assert f"computing ZarrShardPlan" in caplog.text
@@ -412,24 +419,76 @@ def test_no_sharding_by_default(tmp_path, caplog):
 @pytest.mark.parametrize(
     ["graph", "expected_log"],
     [
-        (_graph(format="GTiff"), "not zarr"),
-        (_graph(bbox={"west": 0.0, "south": 0.0, "east": 4.0, "north": 4.0}), "fits in a single shard"),
+        (_graph(format="GTiff", shard_size=256), "not zarr"),
+        (
+            _graph(bbox={"west": 0.0, "south": 0.0, "east": 4.0, "north": 4.0}, shard_size=256),
+            "fits in a single shard",
+        ),
     ],
 )
 def test_falls_back_to_unsharded(tmp_path, caplog, graph, expected_log):
     caplog.set_level("WARNING")
-    job_options = {"zarr-sharding": True, "zarr-shard-size": 256}
-    metadata = _run_job(tmp_path, "fallback", graph, job_options=job_options)
+    metadata = _run_job(tmp_path, "fallback", graph, job_options={"zarr-sharding": True})
     assert expected_log in caplog.text
     assert metadata["assets"]
 
 
 def test_shard_size_that_is_not_a_multiple_of_the_chunk_size_falls_back(tmp_path, caplog):
     caplog.set_level("WARNING")
-    job_options = {"zarr-sharding": True, "zarr-shard-size": 24, "zarr-shard-parallelism": 2}
-    metadata = _run_job(tmp_path, "fallback", _graph(), job_options=job_options)
+    job_options = {"zarr-sharding": True, "zarr-shard-parallelism": 2}
+    metadata = _run_job(tmp_path, "fallback", _graph(shard_size=24), job_options=job_options)
     assert "not a multiple of the chunk size" in caplog.text
     assert _zarr_asset_path(metadata).exists()
+
+
+def test_shard_size_defaults_to_backend_config(tmp_path, caplog):
+    caplog.set_level("INFO")
+    with gps_config_overrides(default_zarr_shard_size=32):
+        _run_job(tmp_path, "sharded", _graph(), job_options={"zarr-sharding": True})
+    assert "in 4 shards" in caplog.text
+
+
+@pytest.mark.parametrize("shard_size", [0, -32, "32", 32.5, True])
+def test_invalid_shard_size_format_option(shard_size):
+    with pytest.raises(OpenEOApiException, match="shard_size"):
+        SaveResultFormatOptions.parse("Zarr", {"shard_size": shard_size}, has_temporal_dimension=True)
+
+
+def test_shard_size_format_option():
+    options = SaveResultFormatOptions.parse("Zarr", {"shard_size": 512}, has_temporal_dimension=True)
+    assert options.shard_size == 512
+    assert SaveResultFormatOptions.parse("Zarr", {}, has_temporal_dimension=True).shard_size is None
+
+
+@pytest.mark.parametrize(
+    ["extent", "expected_log"],
+    [
+        # whole chunks (of 1 degree): shards are computed from a bbox that is intersected with the extent of the shard
+        ({"west": 1.0, "south": 1.0, "east": 5.0, "north": 4.0}, "in 4 shards"),
+        # chunks at the border are partial: the output grid can not be shared by shards
+        ({"west": 0.5, "south": 0.7, "east": 4.4, "north": 4.3}, "output grid can not be shared by shards"),
+    ],
+)
+def test_filter_bbox(tmp_path, caplog, extent, expected_log):
+    caplog.set_level("INFO")
+    filter_bbox = {"process_id": "filter_bbox", "arguments": {"data": {"from_node": "lc"}, "extent": extent}}
+    graph = _graph(
+        bbox={"west": 0.0, "south": 0.0, "east": 6.0, "north": 6.0},
+        extra_nodes={"fb": filter_bbox},
+        data_node="fb",
+        shard_size=32,
+    )
+    unsharded = _run_job(tmp_path, "unsharded", graph)
+    sharded = _run_job(tmp_path, "sharded", graph, job_options={"zarr-sharding": True, "zarr-shard-parallelism": 2})
+    assert expected_log in caplog.text
+
+    sharded_path = _zarr_asset_path(sharded)
+    unsharded_path = _zarr_asset_path(unsharded)
+    assert sharded_path != unsharded_path
+    assert _zarr_files(sharded_path) == _zarr_files(unsharded_path)
+    xarray.testing.assert_identical(
+        xarray.open_zarr(sharded_path).compute(), xarray.open_zarr(unsharded_path).compute()
+    )
 
 
 def test_shard_failure_fails_the_job(tmp_path, monkeypatch):
@@ -447,6 +506,6 @@ def test_shard_failure_fails_the_job(tmp_path, monkeypatch):
         _run_job(
             tmp_path,
             "failing",
-            _graph(),
-            job_options={"zarr-sharding": True, "zarr-shard-size": 16, "zarr-shard-parallelism": 1},
+            _graph(shard_size=16),
+            job_options={"zarr-sharding": True, "zarr-shard-parallelism": 1},
         )

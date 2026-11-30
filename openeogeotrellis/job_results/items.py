@@ -57,6 +57,7 @@ class SaveResultFormatOptions:
     bigtiff: bool = True
     add_bands_statistics: bool = False
     to_zip: bool = True
+    shard_size: Optional[int] = None
 
     @staticmethod
     def parse(format: str, format_options: Optional[dict], *, has_temporal_dimension: bool) -> "SaveResultFormatOptions":
@@ -115,7 +116,17 @@ class SaveResultFormatOptions:
             bigtiff=format_options.get("bigtiff", True),
             add_bands_statistics=format_options.get("add_bands_statistics", True),
             to_zip=format_options.get("to_zip", True),
+            shard_size=format_options.get("shard_size"),
         )
+
+        if options.shard_size is not None and (
+            not isinstance(options.shard_size, int) or isinstance(options.shard_size, bool) or options.shard_size < 1
+        ):
+            raise OpenEOApiException(
+                code="InvalidZarrShardSize",
+                status_code=400,
+                message=f"Invalid shard_size {options.shard_size!r}, it should be a positive number of pixels.",
+            )
 
         if options.format == "GTIFF" and not options.stitch:
             options.validate_filepath_per_band_with_temporal_dimension(has_temporal_dimension=has_temporal_dimension)

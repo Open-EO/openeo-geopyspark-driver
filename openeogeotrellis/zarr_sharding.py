@@ -24,6 +24,7 @@ from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import RasterCubeResult
 from py4j.protocol import Py4JJavaError
 
+from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, writes_to_job_bucket
 from openeogeotrellis.job_results.items import SaveResultFormatOptions
 from openeogeotrellis.utils import get_jvm, mdc_include
@@ -77,8 +78,14 @@ class ZarrShard:
 
 
 # Processes that act on every pixel and on every chunk of the output independently, or along a non-spatial dimension.
-# Everything that looks at neighbouring pixels (resampling, kernels, UDFs, ...) is left out on purpose: the loading of
-# a shard would have to include a border of the right size.
+# Left out on purpose, because shards of their result would not (all) share the chunk grid of the output:
+# - processes that need neighbouring pixels (apply_kernel, apply_neighborhood, resample_spatial, UDFs, ...): the buffer
+#   is propagated in LoadParameters.pixel_buffer and the loaders do read it, but it extends the loaded area beyond the
+#   global extent, which moves the tile grid of the shards. Resampling changes the grid altogether.
+# - processes with geometries (filter_spatial, aggregate_spatial, ...): the loaders load the geometries in
+#   LoadParameters.aggregate_spatial_geometries, and not only the (shard) extent.
+# filter_bbox is fine: it only intersects the extent of the shard. If its bbox is not aligned with the tiles,
+# the output grid is not shared and the plan falls back to the unsharded save.
 _CUBE_PROCESSES = {
     "load_collection",
     "filter_bbox",
@@ -224,7 +231,6 @@ class ShardedZarrSaveResult(RasterCubeResult):
     """
 
     _evaluate_shard: Callable[[ZarrShard], Any]
-    _shard_size: int
     _parallelism: int
 
     @classmethod
@@ -233,13 +239,11 @@ class ShardedZarrSaveResult(RasterCubeResult):
         result: RasterCubeResult,
         *,
         evaluate_shard: Callable[[ZarrShard], Any],
-        shard_size: int,
         parallelism: int,
     ) -> "ShardedZarrSaveResult":
         sharded = cls.__new__(cls)
         sharded.__dict__.update(result.__dict__)  # also the state that is set on the result later (options, exports)
         sharded._evaluate_shard = evaluate_shard
-        sharded._shard_size = shard_size
         sharded._parallelism = parallelism
         return sharded
 
@@ -251,8 +255,9 @@ class ShardedZarrSaveResult(RasterCubeResult):
 
         if format_opts.batch_mode and writes_to_job_bucket(self.options):
             return self._write_unsharded(directory, "writing to the S3 job bucket is not supported")
+        shard_size = format_opts.shard_size or get_backend_config().default_zarr_shard_size
         try:
-            plan = cube.plan_zarr_shards(self._shard_size, strict_cropping=format_opts.strict_cropping)
+            plan = cube.plan_zarr_shards(shard_size, strict_cropping=format_opts.strict_cropping)
         except Py4JJavaError as e:
             return self._write_unsharded(directory, e.java_exception.getMessage())
         if plan.epsg() == -1 or not plan.aligned():
@@ -343,7 +348,6 @@ def evaluate_sharded(
     process_graph: dict,
     *,
     evaluate: Callable[[ZarrShard, DryRunDataTracer], Any],
-    shard_size: int,
     parallelism: int,
 ) -> Optional[ShardedEvaluation]:
     """
@@ -377,7 +381,5 @@ def evaluate_sharded(
     def evaluate_shard(shard: ZarrShard) -> Any:
         return evaluate(shard, DryRunDataTracer())
 
-    sharded = ShardedZarrSaveResult.from_result(
-        result, evaluate_shard=evaluate_shard, shard_size=shard_size, parallelism=parallelism
-    )
+    sharded = ShardedZarrSaveResult.from_result(result, evaluate_shard=evaluate_shard, parallelism=parallelism)
     return ShardedEvaluation(sharded, tracer)

@@ -352,7 +352,6 @@ def run_job(
             if sharded := zarr_sharding.evaluate_sharded(
                 pg_copy,
                 evaluate=evaluate_for_shard,
-                shard_size=parsed_job_options.zarr_shard_size,
                 parallelism=parsed_job_options.zarr_shard_parallelism,
             ):
                 result, tracer = sharded.result, sharded.tracer
