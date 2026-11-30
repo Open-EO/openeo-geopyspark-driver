@@ -73,7 +73,7 @@ rather than building the handlers yourself.
 
 ## Scala / JVM
 
-In the JVM code (openeo-geotrellis-extensions) `info`/`warn`/`error` are `user` by default and
-`debug`/`trace` are `developer`; `JsonLayout.DEVELOPER` / `JsonLayout.USER` markers override this.
+In the JVM code (openeo-geotrellis-extensions) every level is `user` by default, like in Python;
+statements marked with `JsonLayout.DEVELOPER` are `developer`.
 See `docs/logging.md` in
 [openeo-geotrellis-extensions](https://github.com/Open-EO/openeo-geotrellis-extensions).
