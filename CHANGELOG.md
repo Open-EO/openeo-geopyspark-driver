@@ -59,6 +59,7 @@ without compromising stable operations.
 - Reduce number of STAC API request retries from 25 to 10 to avoid "hanging" jobs and excessive sleeping (eu-cdse/openeo-cdse-infra#1157, [#1783](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1783))
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection by means of the `export-workspace-merge-derived-from-links` job option (defaults to `true`). ([#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Remove `ConfigParams.zookeepernodes` in favor of `GpsBackendConfig.zookeeper_hosts` (same `ZOOKEEPERNODES` env var default)
+- `save_result`: reject the GTiff `tile_grid` option in synchronous processing requests with HTTP 400, as it is only supported for batch jobs ([#1998](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1998))
 
 
 ## 0.73.0
