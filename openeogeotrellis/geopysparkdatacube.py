@@ -52,7 +52,11 @@ from openeogeotrellis.configparams import ConfigParams
 from openeogeotrellis.geopysparkcubemetadata import GeopysparkCubeMetadata
 from openeogeotrellis.ml.geopysparkmlmodel import GeopysparkMlModel
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor, SingleNodeUDFProcessGraphVisitor
-from openeogeotrellis.ml.aggregatespatialvectorcube import AggregateSpatialVectorCube
+from openeogeotrellis.ml.aggregatespatialvectorcube import (
+    AggregateSpatialVectorCube,
+    AggregateSpatialVectorCubeInMemory,
+    AggregateSpatialVectorCubeParquet,
+)
 from openeogeotrellis.util.datetime import to_datetime_utc
 from openeogeotrellis.util.geometry import bbox_to_geojson
 from openeogeotrellis.job_results import items as job_items
@@ -2003,6 +2007,8 @@ class GeopysparkDataCube(DriverDataCube):
         # TODO simplify these return options https://github.com/Open-EO/openeo-python-driver/issues/149
         AggregatePolygonResult,
         AggregateSpatialVectorCube,
+        AggregateSpatialVectorCubeParquet,
+        AggregateSpatialVectorCubeInMemory,
         AggregateSpatialResultCSV,
         AggregateSpatialResultParquet,
         AggregateSpatialResultInMemory,
@@ -2044,17 +2050,36 @@ class GeopysparkDataCube(DriverDataCube):
             geometry_wkts = regions_to_wkt(regions)
             geometries_srs = "EPSG:4326"
 
-            temp_dir = temp_csv_dir(message=f"{type(self).__name__}.zonal_statistics (spatial)")
+            max_in_memory = get_backend_config().aggregate_spatial_in_memory_max_polygons
+            if max_in_memory > 0 and len(geometry_wkts) <= max_in_memory:
+                # Only reachable with an in-memory capable (#969) geotrellis-extensions jar.
+                jdf = self._compute_stats_geotrellis().compute_generic_timeseries_dataframe_from_spatial_datacube(
+                    func, wrapped, geometry_wkts, geometries_srs
+                )
+                return AggregateSpatialVectorCubeInMemory(jdf, regions=regions, metadata=self.metadata)
 
+            temp_dir = temp_csv_dir(message=f"{type(self).__name__}.zonal_statistics (spatial)")
+            output_format = get_backend_config().aggregate_spatial_output_format
+            if output_format == "csv":
+                self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
+                    func,
+                    wrapped,
+                    geometry_wkts,
+                    geometries_srs,
+                    temp_dir
+                )
+                return AggregateSpatialVectorCube(temp_dir, regions=regions, metadata=self.metadata)
+            # Only reachable with a Parquet-capable (#969) geotrellis-extensions jar.
             self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
                 func,
                 wrapped,
                 geometry_wkts,
                 geometries_srs,
-                temp_dir
+                temp_dir,
+                output_format,
+                "file",
             )
-
-            return AggregateSpatialVectorCube(temp_dir, regions=regions, metadata=self.metadata)
+            return AggregateSpatialVectorCubeParquet(temp_dir, regions=regions, metadata=self.metadata)
         else:
             from_date = insert_timezone(layer_metadata.bounds.minKey.instant)
             to_date = insert_timezone(layer_metadata.bounds.maxKey.instant)
@@ -2231,6 +2256,14 @@ class GeopysparkDataCube(DriverDataCube):
         attach_gdalinfo_assets = format_opts.attach_gdalinfo_assets
         retain_nodata_tiles = format_opts.retain_nodata_tiles
         filepath_per_band = format_opts.filepath_per_band
+
+        if format == "GTIFF" and tile_grid and not batch_mode:
+            # For sync requests, tile grid assets would collide in the shared /tmp directory.
+            raise ProcessParameterInvalidException(
+                parameter="options",
+                process="save_result",
+                reason="tile_grid can only be used for batch jobs.",
+            )
 
         if batch_mode and writes_to_job_bucket(format_options):
             # Write straight to the job bucket via the S3 API (s3proxy) instead of the local/FUSE path.
