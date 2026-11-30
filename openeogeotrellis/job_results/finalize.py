@@ -371,7 +371,7 @@ def _write_metadata_file(
 ) -> None:
     logger.info(f"Writing job metadata ({phase=}) to {metadata_file} (current state: {_file_info(metadata_file)})")
 
-    def log_asset_hrefs(context: str):
+    def log_asset_hrefs(metadata: dict, context: str):
         if stac11_mode:
             items_by_id = {item["id"]: item for item in metadata.get("items", [])}
             asset_hrefs = {
@@ -386,9 +386,9 @@ def _write_metadata_file(
             if len(asset_hrefs) > 0:
                 logger.info(f"save_result: {context} asset hrefs: {asset_hrefs!r}")
 
-    log_asset_hrefs("input")
+    log_asset_hrefs(metadata, "input")
     out_metadata = convert_asset_outputs_to_s3_urls(metadata, output_href=hooks.output_href)
-    log_asset_hrefs("output")
+    log_asset_hrefs(out_metadata, "output")
 
     if stac11_mode:
         out_metadata = deepcopy(out_metadata)  # avoid mutating an object that is going to be reused
