@@ -60,7 +60,7 @@ without compromising stable operations.
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection by means of the `export-workspace-merge-derived-from-links` job option (defaults to `true`). ([#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Remove `ConfigParams.zookeepernodes` in favor of `GpsBackendConfig.zookeeper_hosts` (same `ZOOKEEPERNODES` env var default)
 - `save_result`: reject the GTiff `tile_grid` option in synchronous processing requests with HTTP 400, as it is only supported for batch jobs ([#1998](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1998))
-- Batch job metadata: better tracking of `job_metadata.json` writes (log each write phase, size and publish/upload) and serialize the metadata before (re)writing the file, so that a JSON encoding error no longer leaves behind an empty or truncated `job_metadata.json` ([#2015](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2015))
+- Batch job metadata: better tracking of `job_metadata.json` writes (log each write phase, size and upload), enforce standard JSON (no NaN/Infinity) and (re)write the file atomically (temp file + rename), so that a failing (re)write no longer leaves behind an empty or truncated `job_metadata.json` ([#2015](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2015))
 
 
 ## 0.73.0

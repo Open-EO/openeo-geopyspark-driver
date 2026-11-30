@@ -8,6 +8,7 @@ happens once the process graph has been evaluated (or failed to evaluate).
 import concurrent.futures
 import json
 import logging
+import os
 import tempfile
 import uuid
 from copy import deepcopy
@@ -407,15 +408,13 @@ def _write_metadata_file(
             for item in out_metadata.get("items", []):
                 item.setdefault("links", []).append(link)
 
-    # Serialize before opening (and truncating) the file:
-    # a serialization failure should not leave behind an empty/truncated metadata file.
+    # Serialize before touching the file: a serialization failure should not affect the metadata file.
     try:
-        serialized = json.dumps(out_metadata, default=json_default)
+        serialized = json.dumps(out_metadata, default=json_default, allow_nan=False)
     except Exception as e:
         raise ValueError(f"Failed to serialize job metadata ({phase=}) for {metadata_file}: {e!r}") from e
     try:
-        with open(metadata_file, "w") as f:
-            f.write(serialized)
+        _write_text_atomically(path=metadata_file, text=serialized)
     except Exception as e:
         logger.exception(
             f"Failed to write job metadata ({phase=}) to {metadata_file}"
@@ -427,6 +426,29 @@ def _write_metadata_file(
         f" {len(serialized)} characters, resulting state: {_file_info(metadata_file)}"
     )
     hooks.publish_metadata_file(metadata_file)
+
+
+def _write_text_atomically(*, path: Path, text: str) -> None:
+    """
+    Write text to a temp file next to `path` and swap it in with an (atomic) rename,
+    so that `path` is never left empty or truncated (e.g. by a full disk or a kill mid-write).
+    Falls back to a direct (non-atomic) write if the rename is not supported (e.g. some FUSE mounts).
+    """
+    path = Path(path)
+    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        # Note: plain `open` (instead of `tempfile`) to get the same default (umask based) permissions as before.
+        with open(tmp_path, "w") as f:
+            f.write(text)
+        try:
+            os.replace(tmp_path, path)
+            return
+        except OSError as e:
+            logger.warning(f"Failed to atomically replace {path} with {tmp_path} ({e!r}): falling back to direct write")
+        with open(path, "w") as f:
+            f.write(text)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def _file_info(path: Path) -> str:
