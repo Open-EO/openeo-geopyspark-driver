@@ -54,6 +54,7 @@ without compromising stable operations.
 - Reduce number of STAC API request retries from 25 to 10 to avoid "hanging" jobs and excessive sleeping (eu-cdse/openeo-cdse-infra#1157, [#1783](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1783))
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection by means of the `export-workspace-merge-derived-from-links` job option (defaults to `true`). ([#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Remove `ConfigParams.zookeepernodes` in favor of `GpsBackendConfig.zookeeper_hosts` (same `ZOOKEEPERNODES` env var default)
+- Experimental `zarr-sharding` job option (with `zarr-shard-size` and `zarr-shard-parallelism`): compute a single Zarr output shard by shard, with a bounded number of parallel Spark jobs, instead of in one go. Falls back to the normal path for anything that is not eligible. Requires a geotrellis-extensions build with `ZarrWriter.saveZarrShard` and `DataCubeParameters.setFixedLayout` ([#2009](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2009), [#1842](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1842))
 
 
 ## 0.73.0

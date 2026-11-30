@@ -12,6 +12,9 @@ from openeogeotrellis.constants import (
     JOB_OPTION_LOG_LEVEL,
     JOB_OPTION_LOGGING_THRESHOLD,
     STAC_API_FILTER_BY_GEOMETRY_DEFAULT,
+    ZARR_SHARD_PARALLELISM_DEFAULT,
+    ZARR_SHARD_PARALLELISM_MAX,
+    ZARR_SHARD_SIZE_DEFAULT,
 )
 from openeogeotrellis.udf.udf_runtime_images import UdfRuntimeImageRepository
 from openeogeotrellis.util.byteunit import byte_string_as
@@ -202,6 +205,38 @@ class JobOptions:
         },
     )
 
+    zarr_sharding: bool = field(
+        default=False,
+        metadata={
+            "description": "[Experimental] Compute a single Zarr output shard by shard, with a separate Spark job per shard, "
+            "instead of one Spark job for the whole output. Only applies to a process graph with a single "
+            "`save_result` with format 'Zarr' and a bounding box in its `load_collection`; "
+            "otherwise the normal processing is used.",
+            "public": False,
+            "experimental": True,
+        },
+    )
+
+    zarr_shard_size: int = field(
+        default=ZARR_SHARD_SIZE_DEFAULT,
+        metadata={
+            "description": "[Experimental] Width and height in pixels of a shard of a Zarr output "
+            "(see `zarr-sharding`). Has to be a multiple of the chunk size (tile size), usually 256.",
+            "public": False,
+            "experimental": True,
+        },
+    )
+
+    zarr_shard_parallelism: int = field(
+        default=ZARR_SHARD_PARALLELISM_DEFAULT,
+        metadata={
+            "description": "[Experimental] The number of shards that is computed at the same time (see `zarr-sharding`). "
+            "Higher values need more executors, and more memory on the driver.",
+            "public": False,
+            "experimental": True,
+        },
+    )
+
     @staticmethod
     def as_logging_threshold_arg(value) -> str:
         value = value.upper()
@@ -262,6 +297,20 @@ class JobOptions:
 
         if len(self.credit_plans) > 0:
             get_credit_check().check_format_user_provided_plans(self.credit_plans)
+
+        if self.zarr_shard_size < 1:
+            raise OpenEOApiException(
+                code="InvalidZarrShardSize",
+                status_code=400,
+                message=f"Invalid zarr-shard-size {self.zarr_shard_size!r}, it should be a positive number of pixels.",
+            )
+
+        if not 1 <= self.zarr_shard_parallelism <= ZARR_SHARD_PARALLELISM_MAX:
+            raise OpenEOApiException(
+                code="InvalidZarrShardParallelism",
+                status_code=400,
+                message=f"Invalid zarr-shard-parallelism {self.zarr_shard_parallelism!r}, it should be between 1 and {ZARR_SHARD_PARALLELISM_MAX}.",
+            )
 
     def soft_errors_arg(self) -> str:
         value = self.soft_errors

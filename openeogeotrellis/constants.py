@@ -14,10 +14,16 @@ class EVAL_ENV_KEY:
     GLOBAL_EXTENT = "global_extent"
     JOB_DIR = "job_dir"
     STAC_API_FILTER_BY_GEOMETRY = "stac_api_filter_by_geometry"
+    ZARR_SHARD = "zarr_shard"
 
 
 JOB_OPTION_LOG_LEVEL = "log_level"
 JOB_OPTION_LOGGING_THRESHOLD = "logging-threshold"  # Deprecated in favor of JOB_OPTION_LOG_LEVEL
+
+# Zarr sharding, see JobOptions.zarr_sharding
+ZARR_SHARD_SIZE_DEFAULT = 2048
+ZARR_SHARD_PARALLELISM_DEFAULT = 2
+ZARR_SHARD_PARALLELISM_MAX = 8
 
 
 STAC_API_FILTER_BY_GEOMETRY_DEFAULT = True

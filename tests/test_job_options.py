@@ -6,7 +6,12 @@ import pytest
 
 from openeo.util import dict_no_none
 from openeo_driver.errors import OpenEOApiException
-from openeogeotrellis.constants import JOB_OPTION_LOGGING_THRESHOLD
+from openeogeotrellis.constants import (
+    JOB_OPTION_LOGGING_THRESHOLD,
+    ZARR_SHARD_PARALLELISM_DEFAULT,
+    ZARR_SHARD_PARALLELISM_MAX,
+    ZARR_SHARD_SIZE_DEFAULT,
+)
 from openeogeotrellis.integrations.credit_check import JOB_OPTION_CREDIT_PLANS
 from openeogeotrellis.job_options import JobOptions, K8SOptions
 from openeogeotrellis.config import get_backend_config
@@ -256,3 +261,29 @@ class TestCreditPlansJobOption:
 def test_performance_options():
     assert "max-executors" in JobOptions.performance_options()
     assert "executor-request-cores" in K8SOptions.performance_options()
+
+
+class TestZarrShardingJobOptions:
+    def test_defaults(self):
+        job_options = JobOptions.from_dict({})
+        assert job_options.zarr_sharding is False
+        assert job_options.zarr_shard_size == ZARR_SHARD_SIZE_DEFAULT
+        assert job_options.zarr_shard_parallelism == ZARR_SHARD_PARALLELISM_DEFAULT
+        job_options.validate()
+
+    def test_from_dict(self):
+        job_options = JobOptions.from_dict({"zarr-sharding": True, "zarr-shard-size": 512, "zarr-shard-parallelism": 4})
+        assert job_options.zarr_sharding is True
+        assert job_options.zarr_shard_size == 512
+        assert job_options.zarr_shard_parallelism == 4
+        job_options.validate()
+
+    @pytest.mark.parametrize("size", [0, -256])
+    def test_invalid_shard_size(self, size):
+        with pytest.raises(OpenEOApiException, match="zarr-shard-size"):
+            JobOptions.from_dict({"zarr-shard-size": size}).validate()
+
+    @pytest.mark.parametrize("parallelism", [0, -1, ZARR_SHARD_PARALLELISM_MAX + 1])
+    def test_invalid_shard_parallelism(self, parallelism):
+        with pytest.raises(OpenEOApiException, match="zarr-shard-parallelism"):
+            JobOptions.from_dict({"zarr-shard-parallelism": parallelism}).validate()
