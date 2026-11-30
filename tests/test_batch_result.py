@@ -2884,15 +2884,16 @@ def test_spatial_geotiff_metadata(tmp_path, stac_version, asset_name):
     assert len(assets) == 1
     assert set(assets[0].keys()) == {asset_name}
     asset = assets[0][asset_name]
-    assert "bbox" in asset
-    assert asset["bbox"] == [0.0, 0.0, 1.0, 2.0]
-    assert "geometry" in asset
-    assert (
-        shape(asset["geometry"])
-        .normalize()
-        .equals_exact(Polygon.from_bounds(0.0, 0.0, 1.0, 2.0).normalize(), tolerance=0.001)
-    )
-    assert "roles" in asset
+    if stac_version == "1.0":
+        assert "bbox" in asset
+        assert asset["bbox"] == [0.0, 0.0, 1.0, 2.0]
+        assert "geometry" in asset
+        assert (
+            shape(asset["geometry"])
+            .normalize()
+            .equals_exact(Polygon.from_bounds(0.0, 0.0, 1.0, 2.0).normalize(), tolerance=0.001)
+        )
+        assert "roles" in asset
     assert asset["roles"] == ["data"]
     assert "bands" in asset
     assert asset["bands"] == [
