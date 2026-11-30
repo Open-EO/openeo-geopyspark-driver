@@ -2233,7 +2233,7 @@ class GeopysparkDataCube(DriverDataCube):
             date_from, date_to = self.metadata.temporal_extent
             return to_utc_iso(date_from), to_utc_iso(date_to)
 
-        def with_temporal_extent(options):
+        def set_temporal_extent(options):
             options.setTemporalExtent(*temporal_extent_for_stac())
             return options
 
@@ -2340,7 +2340,7 @@ class GeopysparkDataCube(DriverDataCube):
                     gtiff_options.setCompression(compression, zlevel, predictor)
                     gtiff_options.setRetainNoDataTiles(retain_nodata_tiles)
                     gtiff_options.setAddBandStatistics(add_bands_statistics)
-                    with_temporal_extent(gtiff_options)
+                    set_temporal_extent(gtiff_options)
                     if filename_prefix.isDefined():
                         gtiff_options.setFilenamePrefix(filename_prefix.get())
                     gtiff_options.setResampleMethod(overview_resample)
@@ -2369,7 +2369,7 @@ class GeopysparkDataCube(DriverDataCube):
                     gtiff_options.setBigTiff(bigtiff)
                     gtiff_options.setCompression(compression, zlevel, predictor)
                     gtiff_options.setAddBandStatistics(add_bands_statistics)
-                    with_temporal_extent(gtiff_options)
+                    set_temporal_extent(gtiff_options)
                     if filename_prefix.isDefined():
                         gtiff_options.setFilenamePrefix(filename_prefix.get())
                     gtiff_options.setSeparateAssetPerBand(separate_asset_per_band)
@@ -2501,7 +2501,7 @@ class GeopysparkDataCube(DriverDataCube):
                     save_filename = save_filename + ".png"
 
                 png_options = get_jvm().org.openeo.geotrellis.png.PngOptions()
-                with_temporal_extent(png_options)
+                set_temporal_extent(png_options)
                 color_cmap = get_color_cmap()
                 if color_cmap is not None:
                     png_options.setColorMap(color_cmap)
@@ -2546,7 +2546,7 @@ class GeopysparkDataCube(DriverDataCube):
                 netcdf_options.setBandsMetadata(bands_metadata)
                 netcdf_options.setAddBandStatistics(add_bands_statistics)
                 netcdf_options.setRetainNoDataTiles(retain_nodata_tiles)
-                with_temporal_extent(netcdf_options)
+                set_temporal_extent(netcdf_options)
                 if max_level.layer_type != gps.LayerType.SPATIAL:
                     _log.debug(f"projected_polygons carries {len(projected_polygons.polygons())} polygons")
                     java_items = get_jvm().org.openeo.geotrellis.netcdf.NetCDFRDDWriter.saveSamples(
@@ -2581,7 +2581,7 @@ class GeopysparkDataCube(DriverDataCube):
                     netcdf_options.setZLevel(zlevel)
                     netcdf_options.setAddBandStatistics(add_bands_statistics)
                     netcdf_options.setRetainNoDataTiles(retain_nodata_tiles)
-                    with_temporal_extent(netcdf_options)
+                    set_temporal_extent(netcdf_options)
                     if strict_cropping:
                         netcdf_options.setCropBounds(crop_extent)
                         java_items = get_jvm().org.openeo.geotrellis.netcdf.NetCDFRDDWriter.writeRasters(
@@ -2649,7 +2649,7 @@ class GeopysparkDataCube(DriverDataCube):
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
 
-            with_temporal_extent(zarr_options)
+            set_temporal_extent(zarr_options)
             to_zip = format_opts.to_zip
 
             java_item = self._save_zarr_executors(max_level, zarr_file, zarr_options)
