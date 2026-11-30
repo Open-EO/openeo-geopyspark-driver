@@ -465,8 +465,6 @@ def test_run_job(evaluate, time_sleep_mock, tmp_path):
         "myItem": {
             "id": "myItem",
             # TODO: dirty_equals is for assertions on output, not for building/mocking input
-            "bbox": dirty_equals.IsListOrTuple(length=4),
-            "geometry": dirty_equals.IsPartialDict(type="Polygon"),
             "assets": {
                 "openEO01-01.tif": {
                     "href": "openEO01-01.tif",

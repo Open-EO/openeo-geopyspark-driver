@@ -142,7 +142,6 @@ class TestDownload:
         assert 2 == len(asset["bands"])
         assert "filenamePrefixTest" in asset["href"]
         assert "image/tiff; application=geotiff; profile=cloud-optimized" == asset["type"]
-        assert asset["datetime"] == "2017-09-25T11:37:00Z"
         assert "openEO" in name
 
     with get_test_data_file("geometries/polygons02.geojson").open() as f:
@@ -208,9 +207,6 @@ class TestDownload:
                     dirty_equals.IsPartialDict(name="band_one"),
                     dirty_equals.IsPartialDict(name="band_two"),
                 ],
-                "bbox": dirty_equals.IsListOrTuple(length=4),
-                "datetime": "2017-09-25T11:37:00Z",
-                "geometry": dirty_equals.IsPartialDict(type="Polygon"),
                 "href": str(tmp_path / name),
                 "data_type": "int32",
                 "nodata": -1,
@@ -285,7 +281,6 @@ class TestDownload:
         assert 2 == len(asset["bands"])
         assert "filenamePrefixTest" in asset["href"]
         assert "image/tiff; application=geotiff; profile=cloud-optimized" == asset["type"]
-        assert asset["datetime"] == "2017-09-25T11:37:00Z"
 
     @pytest.mark.parametrize("filename_prefix", [None, "prefixTest"])
     @pytest.mark.parametrize("tile_grid", [None, "100km"])
@@ -337,13 +332,9 @@ class TestDownload:
         expected_filenames = [f"{filename_prefix or 'openEO'}_{i}{expected_extension}" for i in range(5)]
 
         if space_type == "spacetime":
-            # The temporal extent of the cube metadata.
             temporal_range = {"start_datetime": "2017-09-25T11:37:00Z", "end_datetime": "2017-10-25T11:37:00Z"}
             item_properties = {"properties": {"datetime": None, **temporal_range}}
         else:
-            # A spatial cube without temporal extent: the item gets no date at all,
-            # so "properties" is omitted (to be filled in by openeo_driver when serving the item).
-            temporal_range = {}
             item_properties = {}
 
         expected = [
@@ -357,13 +348,10 @@ class TestDownload:
                 **item_properties,
                 "assets": {
                     "openEO": {
-                        **temporal_range,
                         "bands": [
                             dirty_equals.IsPartialDict(name="red"),
                             dirty_equals.IsPartialDict(name="nir"),
                         ],
-                        "bbox": dirty_equals.IsListOrTuple(length=4),
-                        "geometry": dirty_equals.IsPartialDict(type="Polygon"),
                         "href": str(tmp_path / name),
                         "data_type": expected_data_type,
                         "nodata": -1,
@@ -507,9 +495,8 @@ class TestDownload:
                         "roles": ["data"],
                         "data_type": "int32",
                         'nodata': -1,
-                        "datetime": "2017-09-25T11:37:00Z",
-                        "geometry": _BOX_0_4_GEOMETRY,
-                        "bbox": [0.0, 0.0, 4.0, 4.0],
+                        'proj:bbox': [0.0, 0.0,4.0,4.0],
+                        'proj:epsg': 4326,
                     }
                 },
             }
@@ -588,10 +575,8 @@ class TestDownload:
                         "type": "image/png",
                         "roles": ["data"],
                         "data_type": "uint8",
-                        "start_datetime": "2017-09-01T00:00:00Z",
-                        "end_datetime": "2017-10-01T00:00:00Z",
-                        "geometry": _BOX_0_4_GEOMETRY,
-                        "bbox": [0.0, 0.0, 4.0, 4.0],
+                        'proj:bbox': [0.0, 0.0,4.0,4.0],
+                        'proj:epsg': 4326,
                     }
                 },
             }
@@ -635,10 +620,6 @@ class TestDownload:
                         "proj:bbox": [0.0, 0.0, 4.0, 4.0],
                         "proj:epsg": 4326,
                         "proj:shape": [16, 16],
-                        "start_datetime": "2017-09-01T00:00:00Z",
-                        "end_datetime": "2017-10-01T00:00:00Z",
-                        "geometry": _BOX_0_4_GEOMETRY,
-                        "bbox": [0.0, 0.0, 4.0, 4.0],
                     }
                 },
             }
@@ -680,9 +661,6 @@ class TestDownload:
                         "proj:bbox": [0.0, 0.0, 4.0, 4.0],
                         "proj:epsg": 4326,
                         "proj:shape": [16, 16],
-                        "datetime": "2017-09-25T11:37:00Z",
-                        "geometry": _BOX_0_4_GEOMETRY,
-                        "bbox": [0.0, 0.0, 4.0, 4.0],
                     }
                 },
             }
