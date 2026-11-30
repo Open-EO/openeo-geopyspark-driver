@@ -114,6 +114,7 @@ from openeogeotrellis.integrations.kubernetes import (
     k8s_job_name, kube_client,
     truncate_job_id_k8s,
     k8s_render_manifest_template,
+    k8s_finalize_pod_templates,
     k8s_get_batch_job_cfg_secret_name,
     k8s_set_secret_owner_reference,
     truncate_user_id_k8s,
@@ -382,7 +383,7 @@ class GeoPySparkBackendImplementation(backend.OpenEoBackendImplementation):
             user_defined_processes = InMemoryUserDefinedProcessRepository()
         else:
             user_defined_processes = ZooKeeperUserDefinedProcessRepository(
-                hosts=ConfigParams().zookeepernodes,
+                hosts=get_backend_config().zookeeper_hosts,
                 zk_client_reuse=get_backend_config().udp_registry_zookeeper_client_reuse,
             )
 
@@ -2001,7 +2002,7 @@ class GpsBatchJobs(backend.BatchJobs):
             concurrent_pod_limit = ConfigParams().concurrent_pod_limit
             if not get_backend_config().yunikorn_user_specific_queues:
                 try:
-                    with zk_client(hosts=ConfigParams().zookeepernodes) as zk:
+                    with zk_client(hosts=get_backend_config().zookeeper_hosts) as zk:
                         zk_path = f"{get_backend_config().zookeeper_root_path}/config/users/{user_id}/concurrent_pod_limit"
                         concurrent_pod_limit = int(zk.get(zk_path)[0])
                         log.info(f"Concurrent job limit for user {user_id} found: {concurrent_pod_limit}")
@@ -2154,6 +2155,13 @@ class GpsBatchJobs(backend.BatchJobs):
                 etl_organization_id_str=etl_organization_id_str,
                 additional_execution_metrics_file=str(self.get_job_output_dir(job_id) / "additional_execution_metrics.json")
             )
+            # Only acts when the deployment's sparkapplication.yaml.j2 extends sparkapplication_podtemplate_base.yaml.j2
+            pod_template_findings = k8s_finalize_pod_templates(sparkapplication_dict)
+            if pod_template_findings:
+                log.warning(
+                    f"SparkApplication {spark_app_id} pod templates: {len(pod_template_findings)} finding(s): "
+                    + "; ".join(pod_template_findings)
+                )
 
             with self._double_job_registry as dbl_registry:
                 try:
