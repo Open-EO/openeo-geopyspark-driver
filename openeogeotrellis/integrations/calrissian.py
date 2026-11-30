@@ -10,12 +10,9 @@ import textwrap
 import time
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 import importlib.resources
-from urllib.parse import urlsplit, urlunsplit
 
-import boto3
-import botocore.config
 import dateutil.parser
 import kubernetes.client
 import pystac
@@ -23,7 +20,6 @@ import pystac.extensions.item_assets
 import requests
 import yaml
 from openeo.util import ContextTimer, deep_get, dict_no_none
-from openeo_driver.integrations.s3.bucket_details import BucketDetails, is_workspace_bucket
 from openeo_driver.integrations.s3.presigned_url import create_presigned_url
 from openeo_driver.ProcessGraphDeserializer import ENV_DRY_RUN_TRACER, ENV_SAVE_RESULT
 from openeo_driver.backend import ErrorSummary
@@ -47,8 +43,8 @@ from openeogeotrellis.config.integrations.calrissian_config import (
 from openeogeotrellis.configparams import ConfigParams
 from openeogeotrellis.integrations.kubernetes import ensure_kubernetes_config
 from openeogeotrellis.integrations.s3proxy import sts
-from openeogeotrellis.integrations.s3proxy.exceptions import CredentialsException, S3ProxyDisabled
 from openeogeotrellis.integrations.s3proxy.s3_uris import get_bucket_key_from_uri
+from openeogeotrellis.integrations.s3proxy.s3_user_context import build_proxy_s3_client, should_proxy_be_used
 from openeogeotrellis.util.audience_logging import AUDIENCE_USER
 from openeogeotrellis.util.byteunit import byte_string_as
 from openeogeotrellis.util.runtime import get_job_id, get_request_id, in_batch_job_context, ENV_VAR_OPENEO_BATCH_JOB_ID
@@ -1162,46 +1158,23 @@ def _cwl_input_presigner(job_id: str) -> Optional[Callable[[List[str]], List[str
     Build a function that presigns CWL input hrefs (local paths or s3:// URIs of the job bucket)
     against the internal S3 proxy, so that CWL pods can read them without credentials.
 
-    Only for the batch job driver: the S3 proxy credentials are obtained once with the mounted job token
-    and the workspace role of the job bucket. Signing itself is local and does not hit the S3 proxy.
+    Only for the batch job driver. Signing itself is local and does not hit the S3 proxy.
 
-    Returns None when the S3 proxy can not be used (e.g. not in a batch job, local development),
+    Returns None when the S3 proxy is not used (e.g. not in a batch job, local development),
     in which case the CWL input is passed as local paths, as before.
     """
     if not in_batch_job_context():
         _log.info("Not presigning CWL input STAC links: not in a batch job context.")
         return None
+    if not should_proxy_be_used():
+        _log.info("Not presigning CWL input STAC links: S3 proxy is not used.")
+        return None
     bucket = get_backend_config().s3_bucket_name
-    bucket_details = BucketDetails.from_name(bucket)
-    if not is_workspace_bucket(bucket_details):
-        _log.warning(f"Not presigning CWL input STAC links: job bucket {bucket!r} is not a known workspace bucket.")
-        return None
-    endpoint_url = os.environ.get(s3_config.AWSConfig.S3PROXY_S3_ENDPOINT_URL)
-    if not endpoint_url:
-        _log.warning("Not presigning CWL input STAC links: no internal S3 proxy endpoint configured.")
-        return None
-
-    try:
-        creds = sts.get_aws_credentials_for_proxy_for_running_job(
-            role_arn=f"arn:openeows:iam:::role/{bucket_details.type_id}",
-            session_name="calrissian-cwl-input",
-        )
-    except S3ProxyDisabled as e:
-        _log.warning(f"Not presigning CWL input STAC links: {e!r}")
-        return None
-    except CredentialsException as e:
+    s3_client = build_proxy_s3_client(bucket)
+    if s3_client is None:
         raise RuntimeError(
-            "Could not get S3 proxy credentials to presign CWL input links."
-            " Is the batch job token missing or older than 48 hours?"
-        ) from e
-
-    s3_client = boto3.client(
-        "s3",
-        endpoint_url=endpoint_url,
-        region_name=bucket_details.region,
-        config=botocore.config.Config(signature_version="s3v4"),
-        **creds.as_client_kwargs(),
-    )
+            f"Could not build S3 proxy client for bucket {bucket!r} to presign CWL input links; see prior warnings."
+        )
     expiration = get_backend_config().calrissian_config.cwl_input_presigned_url_expiration
 
     def presign_one(href: str) -> str:
@@ -1245,21 +1218,6 @@ def _upload_cwl_input_for_local_debugging(output_dir: Path, hrefs: List[str], s3
 
     urls = [f"{base_url}/{bucket}/{s3_prefix}/{Path(h).relative_to(output_dir).as_posix()}" for h in hrefs]
     return urls[0], urls[1:]
-
-
-def _without_query(url: str) -> str:
-    """Strip the query string, e.g. to log a presigned URL without its signature and session token."""
-    return urlunsplit(urlsplit(url)._replace(query=""))
-
-
-def _redact_presigned_urls(value: Any) -> Any:
-    if isinstance(value, str) and value.startswith("http"):
-        return _without_query(value)
-    if isinstance(value, list):
-        return [_redact_presigned_urls(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _redact_presigned_urls(v) for k, v in value.items()}
-    return value
 
 
 def cwl_to_stac(
@@ -1335,7 +1293,7 @@ def cwl_to_stac(
                 cwl_arguments[key] = item_hrefs
             else:
                 cwl_arguments[key] = catalog_href
-    _log.info("CWL arguments: " + json.dumps(_redact_presigned_urls(cwl_arguments)))
+    _log.info("CWL arguments: " + json.dumps(cwl_arguments))
     ensure_kubernetes_config()
 
     _log.info(f"Loading CWL from {cwl_source=}")

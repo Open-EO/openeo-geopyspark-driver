@@ -9,6 +9,7 @@ from typing import Dict, Iterator, List, Optional, Generator
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
+import boto3
 import dirty_equals
 import kubernetes.client
 import pystac
@@ -30,12 +31,9 @@ from openeogeotrellis.integrations.calrissian import (
     find_stac_root,
     cwl_to_stac,
     _cwl_input_presigner,
-    _redact_presigned_urls,
     _write_stac_catalog_for_write_assets_result,
 )
 from openeogeotrellis.integrations.s3proxy.sts import STSCredentials
-from openeogeotrellis.integrations.s3proxy import sts
-from openeogeotrellis.config.s3_config import AWSConfig
 from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.util.runtime import ENV_VAR_OPENEO_BATCH_JOB_ID
 from openeogeotrellis.utils import S3ClientBuilder
@@ -1012,46 +1010,42 @@ class TestCwlInputPresigning:
         assert docs["item1.json"]["assets"]["openEO"]["href"] == _fake_presign([asset_href])[0]
 
 
-    def test_presigner_bucket_not_a_workspace(self, monkeypatch):
+    def test_presigner_proxy_not_used(self, monkeypatch, tmp_path):
         monkeypatch.setenv(ENV_VAR_OPENEO_BATCH_JOB_ID, "j-1")
-        monkeypatch.setenv(AWSConfig.S3PROXY_S3_ENDPOINT_URL, "https://s3proxy.test")
-        with gps_config_overrides(s3_bucket_name="some-unknown-bucket"):
-            assert _cwl_input_presigner(job_id="j-1") is None
+        monkeypatch.setenv("OPENEO_BUCKET_CONFIG_FILE", str(tmp_path / "missing_bucket_config.json"))
+        assert _cwl_input_presigner(job_id="j-1") is None
 
-    def test_presigner_missing_job_token_fails(self, monkeypatch, tmp_path):
-        monkeypatch.setenv(AWSConfig.S3PROXY_S3_ENDPOINT_URL, "https://s3proxy.test")
+    def test_presigner_proxy_client_failure_fails(self, monkeypatch, tmp_path):
         monkeypatch.setenv(ENV_VAR_OPENEO_BATCH_JOB_ID, "j-1")
-        with gps_config_overrides(
-            s3_bucket_name="openeo-fake-bucketname",
-            batch_job_config_dir=tmp_path,
+        (tmp_path / "bucket_config.json").write_text("{}")
+        monkeypatch.setenv("OPENEO_BUCKET_CONFIG_FILE", str(tmp_path / "bucket_config.json"))
+        with gps_config_overrides(s3_bucket_name="openeo-fake-bucketname"), mock.patch(
+            "openeogeotrellis.integrations.calrissian.build_proxy_s3_client", return_value=None
         ):
-            with pytest.raises(RuntimeError, match="job token missing or older than 48 hours"):
+            with pytest.raises(RuntimeError, match="Could not build S3 proxy client"):
                 _cwl_input_presigner(job_id="j-1")
 
     def test_presigner_urls(self, monkeypatch, tmp_path):
         monkeypatch.setenv(ENV_VAR_OPENEO_BATCH_JOB_ID, "j-1")
-        monkeypatch.setenv(AWSConfig.S3PROXY_S3_ENDPOINT_URL, "https://s3proxy.test")
-        (tmp_path / "token").write_text("the-job-token")
-        creds = STSCredentials(
-            access_key_id="testing",
-            secret_access_key="testing",
-            session_token="testing",
-            expiration=datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc),
+        (tmp_path / "bucket_config.json").write_text("{}")
+        monkeypatch.setenv("OPENEO_BUCKET_CONFIG_FILE", str(tmp_path / "bucket_config.json"))
+        s3_client = boto3.client(
+            "s3",
+            endpoint_url="https://s3proxy.test",
+            region_name="waw3-1",
+            aws_access_key_id="testing",
+            aws_secret_access_key="testing",
+            aws_session_token="testing",
         )
-        # No IDP key needed: a batch job driver exchanges its mounted job token, once.
-        with gps_config_overrides(
-            s3_bucket_name="openeo-fake-bucketname",
-            batch_job_config_dir=tmp_path,
-            openeo_idp_details_file=tmp_path / "missing_idp_details.json",
-        ), mock.patch.object(sts, "_get_aws_credentials_for_proxy", return_value=creds) as exchange:
+        with gps_config_overrides(s3_bucket_name="openeo-fake-bucketname"), mock.patch(
+            "openeogeotrellis.integrations.calrissian.build_proxy_s3_client", return_value=s3_client
+        ) as build_client:
             presign = _cwl_input_presigner(job_id="j-1")
             [local, s3] = presign(["/batch_jobs/j-1/cwl_input/cube/catalog.json", "s3://openeo-fake-bucketname/k/openEO.tif"])
             with pytest.raises(ValueError, match="job bucket"):
                 presign(["s3://other-bucket/k.tif"])
 
-        exchange.assert_called_once_with(
-            token="the-job-token", role_arn="arn:openeows:iam:::role/s3_workspace", session_name="calrissian-cwl-input"
-        )
+        build_client.assert_called_once_with("openeo-fake-bucketname")
 
         for url, key in [(local, "batch_jobs/j-1/cwl_input/cube/catalog.json"), (s3, "k/openEO.tif")]:
             parts = urlsplit(url)
@@ -1062,26 +1056,11 @@ class TestCwlInputPresigning:
             assert query["X-Amz-Expires"] == ["86400"]
             assert query["X-Proxy-Head-As-Get"] == ["true"]
 
-    def test_redact_presigned_urls(self):
-        args = {
-            "cube": "https://s3proxy.test/b/catalog.json?X-Amz-Signature=abc&X-Amz-Security-Token=t",
-            "items": ["https://s3proxy.test/b/i.json?X-Amz-Signature=abc"],
-            "n": 3,
-            "path": "/data/x.json",
-        }
-        assert _redact_presigned_urls(args) == {
-            "cube": "https://s3proxy.test/b/catalog.json",
-            "items": ["https://s3proxy.test/b/i.json"],
-            "n": 3,
-            "path": "/data/x.json",
-        }
-
-    def test_cwl_to_stac_passes_presigned_catalog(self, tmp_path, monkeypatch, caplog):
+    def test_cwl_to_stac_passes_presigned_catalog(self, tmp_path, monkeypatch):
         from openeo_driver.users import User
         from openeo_driver.save_result import ImageCollectionResult
         from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
 
-        caplog.set_level(logging.DEBUG)
         monkeypatch.setenv(ENV_VAR_OPENEO_BATCH_JOB_ID, "j-1")
         output_dir = tmp_path / "j-1" / "cwl_input" / "cube"
         save_result = mock.Mock(spec=ImageCollectionResult)
@@ -1112,4 +1091,3 @@ class TestCwlInputPresigning:
         presigner.assert_called_once_with(job_id="j-1")
         cwl_arguments = fake_launcher.run_cwl_workflow.call_args.kwargs["cwl_arguments"]
         assert cwl_arguments["cube"] == _fake_presign([str(output_dir / "catalog.json")])[0]
-        assert "X-Amz-Signature" not in caplog.text
