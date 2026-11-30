@@ -1,4 +1,4 @@
-# Logging: user-facing vs developer-only
+# Logging: user-facing vs developer-only (Python)
 
 Every log record carries an `audience` field (`"user"` or `"developer"`).
 Python driver and Scala/JVM records end up in the same Elasticsearch data stream,
@@ -70,10 +70,3 @@ with user_facing_log_context():
 
 Note: the filter must be attached to the handler; use `get_logging_config(...)`
 rather than building the handlers yourself.
-
-## Scala / JVM
-
-In the JVM code (openeo-geotrellis-extensions) every level is `user` by default, like in Python;
-statements marked with `JsonLayout.DEVELOPER` are `developer`.
-See `docs/logging.md` in
-[openeo-geotrellis-extensions](https://github.com/Open-EO/openeo-geotrellis-extensions).
