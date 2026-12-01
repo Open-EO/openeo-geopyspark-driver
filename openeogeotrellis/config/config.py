@@ -160,6 +160,10 @@ class GpsBackendConfig(OpenEoBackendConfig):
     #   for synchronous processing. Can they be eliminated?
     default_usage_cpu_seconds: float = 1.5 * 3600
     default_usage_byte_seconds: float = 3 * 1024 * 1024 * 1024 * 3600
+    # Usage charged by the job tracker for a finished batch job when Prometheus has no CPU or memory usage for it
+    # (e.g. very short-lived pods).
+    job_tracker_fallback_usage_cpu_seconds: float = 0.5 * 3600
+    job_tracker_fallback_usage_byte_seconds: float = 1.5 * 1024 * 1024 * 1024 * 3600
     report_usage_sentinelhub_pus: bool = True
     batch_job_base_fee_credits: Optional[float] = None
     use_new_billing_system: bool = False
