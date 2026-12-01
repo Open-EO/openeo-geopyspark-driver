@@ -23,6 +23,7 @@ from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import RasterCubeResult
 from py4j.protocol import Py4JJavaError
+from pyspark.errors import PySparkException
 
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, writes_to_job_bucket
@@ -222,6 +223,13 @@ def run_bounded(
     return results  # type: ignore[return-value]
 
 
+def _java_error_message(error: Union[Py4JJavaError, PySparkException]) -> str:
+    # Once a SparkSession exists in this process, pyspark converts a Py4JJavaError to a PySparkException
+    if isinstance(error, Py4JJavaError):
+        return error.java_exception.getMessage()
+    return (error.getMessage() or str(error)).split("\n\nJVM stacktrace:", 1)[0]
+
+
 class ShardedZarrSaveResult(RasterCubeResult):
     """
     The result of a process graph that saves a single Zarr, computed shard by shard when it is written.
@@ -258,8 +266,8 @@ class ShardedZarrSaveResult(RasterCubeResult):
         shard_size = format_opts.shard_size or get_backend_config().default_zarr_shard_size
         try:
             plan = cube.plan_zarr_shards(shard_size, strict_cropping=format_opts.strict_cropping)
-        except Py4JJavaError as e:
-            return self._write_unsharded(directory, e.java_exception.getMessage())
+        except (Py4JJavaError, PySparkException) as e:
+            return self._write_unsharded(directory, _java_error_message(e))
         if plan.epsg() == -1 or not plan.aligned():
             return self._write_unsharded(directory, f"the output grid can not be shared by shards: {plan}")
         if plan.shardCount() <= 1:

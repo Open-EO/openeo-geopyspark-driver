@@ -12,8 +12,11 @@ from openeo_driver.backend import LoadParameters
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import RasterCubeResult
+from py4j.protocol import Py4JJavaError
+from pyspark.errors.exceptions.captured import convert_exception
 
 from openeogeotrellis.deploy.batch_job import run_job
+from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
 from openeogeotrellis.job_results.items import SaveResultFormatOptions
 from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.zarr_sharding import (
@@ -438,6 +441,25 @@ def test_shard_size_that_is_not_a_multiple_of_the_chunk_size_falls_back(tmp_path
     job_options = {"zarr-sharding": True, "zarr-shard-parallelism": 2}
     metadata = _run_job(tmp_path, "fallback", _graph(shard_size=24), job_options=job_options)
     assert "not a multiple of the chunk size" in caplog.text
+    assert _zarr_asset_path(metadata).exists()
+
+
+def test_planning_error_converted_by_pyspark_falls_back(tmp_path, caplog, monkeypatch):
+    # pyspark converts JVM exceptions once a SparkSession was created in the process (e.g. by other tests)
+    plan_zarr_shards = GeopysparkDataCube.plan_zarr_shards
+
+    def converting_plan_zarr_shards(self, shard_size, **kwargs):
+        try:
+            return plan_zarr_shards(self, shard_size, **kwargs)
+        except Py4JJavaError as e:
+            raise convert_exception(e.java_exception) from None
+
+    monkeypatch.setattr(GeopysparkDataCube, "plan_zarr_shards", converting_plan_zarr_shards)
+    caplog.set_level("WARNING")
+    job_options = {"zarr-sharding": True, "zarr-shard-parallelism": 2}
+    metadata = _run_job(tmp_path, "fallback", _graph(shard_size=24), job_options=job_options)
+    assert "not a multiple of the chunk size 16x16" in caplog.text
+    assert "JVM stacktrace" not in caplog.text
     assert _zarr_asset_path(metadata).exists()
 
 
