@@ -189,6 +189,6 @@ def test_get_log_entries_invalid_audience():
 
     batch_jobs = GpsBatchJobs(catalog=None, jvm=None)
     with pytest.raises(OpenEOApiException) as exc_info:
-        batch_jobs.get_log_entries("j-123", user_id="john", audience="foobar")
+        batch_jobs.get_log_entries("j-123", user_id="john", audience="foo")
     assert exc_info.value.status_code == 400
     assert exc_info.value.code == "InvalidAudience"
