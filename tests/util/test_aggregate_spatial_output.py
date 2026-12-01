@@ -1,3 +1,5 @@
+import gc
+import logging
 from pathlib import Path
 
 import pytest
@@ -5,7 +7,7 @@ from openeo_driver.errors import OpenEOApiException
 
 from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.util import aggregate_spatial_output
-from openeogeotrellis.util.aggregate_spatial_output import AggregateSpatialOutput
+from openeogeotrellis.util.aggregate_spatial_output import AggregateSpatialOutput, DirectoryCleanup
 
 
 def test_from_config_default_is_legacy_file_csv():
@@ -59,6 +61,60 @@ def test_write_and_fetch_file(tmp_path):
 
     assert result == str(tmp_path)
     assert written == [(str(tmp_path),)]
+    assert tmp_path.exists()
+
+
+def test_write_and_fetch_file_cleans_up_when_write_fails(tmp_path):
+    result_dir = tmp_path / "result"
+    result_dir.mkdir()
+    output = AggregateSpatialOutput(format="csv", filesystem="file", path=str(result_dir))
+
+    def write(*args):
+        (result_dir / "part-0.csv").write_text("partial")
+        raise RuntimeError("write failed")
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        output.write_and_fetch(write)
+
+    assert not result_dir.exists()
+
+
+def test_directory_cleanup_removes_directory_when_garbage_collected(tmp_path):
+    directory = tmp_path / "result"
+    directory.mkdir()
+    (directory / "part-0.csv").write_text("feature_index\n0\n")
+
+    cleanup = DirectoryCleanup(directory)
+    assert directory.exists()
+
+    del cleanup
+    gc.collect()
+    assert not directory.exists()
+
+
+def test_directory_cleanup_also_runs_at_exit(tmp_path):
+    assert DirectoryCleanup(tmp_path)._finalizer.atexit
+
+
+def test_directory_cleanup_missing_directory(tmp_path, caplog):
+    cleanup = DirectoryCleanup(tmp_path / "already-gone")
+    del cleanup
+    gc.collect()
+
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_directory_cleanup_failure_is_only_logged(tmp_path, monkeypatch, caplog):
+    def rmtree(path):
+        raise PermissionError("not allowed")
+
+    monkeypatch.setattr(aggregate_spatial_output.shutil, "rmtree", rmtree)
+    cleanup = DirectoryCleanup(tmp_path)
+    del cleanup
+    gc.collect()
+
+    assert "Failed to remove temporary aggregate_spatial directory" in caplog.text
+    assert tmp_path.exists()
 
 
 def _distributed_output(tmp_path: Path, output_format="csv") -> AggregateSpatialOutput:
