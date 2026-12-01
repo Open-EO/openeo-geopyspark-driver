@@ -63,6 +63,7 @@ without compromising stable operations.
 - Remove `ConfigParams.zookeepernodes` in favor of `GpsBackendConfig.zookeeper_hosts` (same `ZOOKEEPERNODES` env var default)
 - `save_result`: reject the GTiff `tile_grid` option in synchronous processing requests with HTTP 400, as it is only supported for batch jobs ([#1998](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1998))
 - Job tracker: when Prometheus has no CPU or memory usage for a finished batch job (e.g. very short-lived pods), charge the new `job_tracker_fallback_usage_cpu_seconds`/`job_tracker_fallback_usage_byte_seconds` (default 0.5 cpu-hours, 1.5 GiB-hours) instead of `default_usage_cpu_seconds`/`default_usage_byte_seconds` (1.5 cpu-hours, 3 GiB-hours), which remain in use for synchronous processing requests.
+- `SENTINEL3_OLCI_L1B_RADIANCE`: support `solar_flux` and `lambda0` bands ([#1994](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1994))
 
 
 ## 0.73.0
