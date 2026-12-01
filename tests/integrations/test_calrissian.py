@@ -1,3 +1,4 @@
+import base64
 import datetime
 import json
 import logging
@@ -129,7 +130,9 @@ class TestCalrissianJobLauncher:
                             "command": ["/bin/sh"],
                             "args": [
                                 "-c",
-                                "set -euxo pipefail; echo 'Y2xhc3M6IER1bW15' | base64 -d > /calrissian/input-data/r-1234-cal-inp-01234567.cwl",
+                                'set -euxo pipefail; printf "%s" "$@" | base64 -d > /calrissian/input-data/r-1234-cal-inp-01234567.cwl',
+                                "sh",
+                                base64.b64encode(b"class: Dummy").decode("ascii"),
                             ],
                             "volume_mounts": [
                                 dirty_equals.IsPartialDict(
