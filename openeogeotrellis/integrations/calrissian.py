@@ -224,7 +224,9 @@ class CwLSource:
         yaml_parsed = list(yaml.safe_load_all(self._cwl))[0]
         if "$graph" in yaml_parsed:
             docs = yaml_parsed["$graph"]
-            return next((d for d in docs if d.get("id") == "main"), docs[-1] if docs else None)
+            # Packed CWL (e.g. `cwltool --pack`) uses "#main" as id.
+            # TODO: Can this be done with cwltool.load_tool() but that would require 25-55Mb of dependancies.
+            return next((d for d in docs if d.get("id") in ("main", "#main")), docs[-1] if docs else None)
         return yaml_parsed
 
     def get_input_type(self, input_name: str):
@@ -239,7 +241,15 @@ class CwLSource:
         if isinstance(inputs, dict):
             input_spec = inputs.get(input_name)
         elif isinstance(inputs, list):
-            input_spec = next((i for i in inputs if isinstance(i, dict) and i.get("id") == input_name), None)
+            # In packed CWL, input ids are prefixed with the process id (e.g. "#main/input_name").
+            input_spec = next(
+                (
+                    i
+                    for i in inputs
+                    if isinstance(i, dict) and str(i.get("id", "")).lstrip("#").split("/")[-1] == input_name
+                ),
+                None,
+            )
         else:
             return None
         if isinstance(input_spec, dict):
