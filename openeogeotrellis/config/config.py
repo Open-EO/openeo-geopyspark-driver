@@ -98,6 +98,15 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # Intermediate file format of `aggregate_spatial` results: "csv" (default) or "parquet".
     aggregate_spatial_output_format: str = "csv"
 
+    # Where the JVM writes the intermediate `aggregate_spatial` output:
+    # "file" (default): a directory on the local/shared volume,
+    # "distributed": a directory below `aggregate_spatial_distributed_output_root` on the Spark filesystem
+    # (no shared volume needed), which is fetched through Spark (using its `fs.s3a.*` configuration) and cleaned up.
+    aggregate_spatial_output_filesystem: str = "file"
+
+    # Root (URI) for "distributed" `aggregate_spatial` output, e.g. "s3a://openeo-tmp/aggregate_spatial".
+    aggregate_spatial_distributed_output_root: Optional[str] = None
+
     # `aggregate_spatial` with at most this number of polygons collects the result in memory
     # instead of writing files (0 disables).
     aggregate_spatial_in_memory_max_polygons: int = 0
