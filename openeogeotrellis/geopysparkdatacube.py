@@ -67,6 +67,7 @@ from openeogeotrellis.utils import (
     ensure_executor_logging,
     get_jvm,
     temp_csv_dir,
+    temp_shared_dir,
     reproject_cellsize,
     normalize_temporal_extent,
 )
@@ -2744,7 +2745,8 @@ class GeopysparkDataCube(DriverDataCube):
                 temp_dir = None
                 write_zarr_path = output_zarr_path
             else:
-                temp_dir = tempfile.mkdtemp(prefix="openeo-zarr-")
+                # ZARR chunks are written by executors, so stage on storage shared with the driver
+                temp_dir = temp_shared_dir(prefix="zarr_", message="sync ZARR output")
                 write_zarr_path = os.path.join(temp_dir, os.path.basename(output_zarr_path))
             try:
                 self._save_zarr_executors(max_level, write_zarr_path, zarr_options)

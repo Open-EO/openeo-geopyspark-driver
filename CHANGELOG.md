@@ -60,7 +60,7 @@ without compromising stable operations.
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection by means of the `export-workspace-merge-derived-from-links` job option (defaults to `true`). ([#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Remove `ConfigParams.zookeepernodes` in favor of `GpsBackendConfig.zookeeper_hosts` (same `ZOOKEEPERNODES` env var default)
 - `save_result`: reject the GTiff `tile_grid` option in synchronous processing requests with HTTP 400, as it is only supported for batch jobs ([#1998](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1998))
-- Fix ZARR output in synchronous processing: the Zarr store is now returned as a single zip file (instead of failing with "Not a directory")
+- Fix ZARR output in synchronous processing: the Zarr store is now returned as a single zip file.
 
 
 ## 0.73.0
