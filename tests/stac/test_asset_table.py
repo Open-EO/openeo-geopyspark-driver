@@ -360,6 +360,69 @@ class TestBuildAssetTable:
         assert item_result.raster_extent == (500000.0, 4990200.0, 509800.0, 5000000.0)
         assert item_result.resolution == 10.0
 
+    @pytest.mark.parametrize(
+        ["item_properties", "expected_finest_for", "expected_items_resolution"],
+        [
+            (
+                # No proj metadata
+                {},
+                (set(), None),
+                {(None, None)},
+            ),
+            (
+                # Just proj:code, no proj:bbox/shape/transform
+                {"proj:code": "EPSG:4326"},
+                (set(), None),
+                {(4326, None)},
+            ),
+            (
+                # proj:bbox + proj:shape
+                {"proj:code": "EPSG:4326", "proj:bbox": [3, 45, 4, 46], "proj:shape": [100, 100]},
+                ({4326}, (0.01, 0.01)),
+                {(4326, 0.01)},
+            ),
+            (
+                # proj:bbox + proj:transform
+                {"proj:code": "EPSG:4326", "proj:bbox": [3, 45, 4, 46], "proj:transform": [0.01, 0, 3, 0, -0.01, 46]},
+                ({4326}, (0.01, 0.01)),
+                {(4326, 0.01)},
+            ),
+            (
+                # proj:shape + proj:transform
+                {"proj:code": "EPSG:4326", "proj:shape": [100, 100], "proj:transform": [0.01, 0, 3, 0, -0.01, 46]},
+                ({4326}, (0.01, 0.01)),
+                {(4326, 0.01)},
+            ),
+            (
+                # proj:shape + proj:transform in YX orientation (exotic case)
+                {"proj:code": "EPSG:4326", "proj:shape": [100, 100], "proj:transform": [0, 0.01, 3, -0.02, 0, 46]},
+                ({4326}, (0.01, 0.02)),
+                {(4326, 0.01)},
+            ),
+            (
+                # resolution info but no proj:code (which renders the resolution info meaningless)
+                {"proj:bbox": [3, 45, 4, 46], "proj:shape": [100, 100]},
+                (set(), None),
+                {(None, None)},
+            ),
+        ],
+    )
+    def test_resolution_tracker_from_projection_info(
+        self, item_properties, expected_finest_for, expected_items_resolution
+    ):
+        """
+        Test proper resolution extraction from different combinations of proj:bbox, proj:shape and proj:transform.
+        """
+        item = _item(
+            bbox=(3, 45, 4, 46),
+            properties=item_properties,
+            assets={"B02": {"href": "https://stac.test/B02.tif", "roles": ["data"], "bands": [{"name": "B02"}]}},
+        )
+        asset_table = _build(item)
+        assert asset_table.resolution_tracker.finest_for(["B02"]) == expected_finest_for
+
+        assert set((i.crs_epsg, i.resolution) for i in asset_table.items) == expected_items_resolution
+
     def test_projection_metadata_conflicting_epsgs_across_assets(self):
         item = _item(
             bbox=(3, 45, 3.1, 45.1),
@@ -424,14 +487,42 @@ class TestBuildAssetTable:
         asset_table = _build(
             item,
             available_band_names=available_band_names,
-            feature_flags={"granule_metadata_band_map": {"sunAzimuthAngles": "granule_metadata##0"}},
+            feature_flags={"granule_metadata_band_map": {"sunAzimuthMean": "granule_metadata##0"}},
         )
         metadata_link = asset_table.items[0].metadata_links[0]
         assert metadata_link.asset_id == "granule_metadata"
         assert metadata_link.band_names == ["granule_metadata##0"]
-        assert asset_table.opensearch_link_titles_map == {"sunAzimuthAngles": "granule_metadata##0"}
+        assert asset_table.opensearch_link_titles_map == {"sunAzimuthMean": "granule_metadata##0"}
         # feature flag handling extends available_band_names in place
-        assert available_band_names == ["B02", "sunAzimuthAngles"]
+        assert available_band_names == ["B02", "sunAzimuthMean"]
+
+    def test_granule_metadata_band_map_positions_equal_indices(self):
+        # The JVM side takes the position of "granule_metadata##N" in `band_names` as the angle index,
+        # so with indices 0 to 7 without gaps, every position must be N, whatever the order of the map.
+        band_map = {
+            "viewZenithAngles": "granule_metadata##7",
+            "sunAzimuthMean": "granule_metadata##0",
+            "sunZenithAngles": "granule_metadata##5",
+            "viewAzimuthMean": "granule_metadata##2",
+            "sunZenithMean": "granule_metadata##1",
+            "viewAzimuthAngles": "granule_metadata##6",
+            "viewZenithMean": "granule_metadata##3",
+            "sunAzimuthAngles": "granule_metadata##4",
+        }
+        item = _item(
+            assets={
+                "B02": {"href": "https://stac.test/B02.tif", "roles": ["data"], "bands": [{"name": "B02"}]},
+                "granule_metadata": {
+                    "href": "https://stac.test/MTD_TL.xml",
+                    "title": "MTD_TL.xml",
+                    "roles": ["metadata"],
+                },
+            }
+        )
+        asset_table = _build(item, available_band_names=["B02"], feature_flags={"granule_metadata_band_map": band_map})
+        band_names = asset_table.items[0].metadata_links[0].band_names
+        assert band_names == [f"granule_metadata##{n}" for n in range(8)]
+        assert asset_table.opensearch_link_titles_map == band_map
 
     def test_skipped_assets_and_preferred_url_prefix(self):
         item = _item(

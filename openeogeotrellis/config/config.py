@@ -95,6 +95,13 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # TODO: remove this temporary feature flag
     allow_run_udf_in_driver: bool = False
 
+    # Intermediate file format of `aggregate_spatial` results: "csv" (default) or "parquet".
+    aggregate_spatial_output_format: str = "csv"
+
+    # `aggregate_spatial` with at most this number of polygons collects the result in memory
+    # instead of writing files (0 disables).
+    aggregate_spatial_in_memory_max_polygons: int = 0
+
     setup_kerberos_auth: bool = not _is_kube_deploy
 
     # TODO: possible to disable enrichment by default?
@@ -301,6 +308,12 @@ class GpsBackendConfig(OpenEoBackendConfig):
     The size is provided in megabytes.
     """
     default_max_partition_size: Optional[int] = None
+
+    """
+    Default for retaining tiles that contain only NODATA when loading data (`load_collection`/`load_stac`).
+    Can be overridden by the "retain_nodata_tiles" feature flag.
+    """
+    default_retain_nodata_tiles: bool = False
 
     job_dependencies_poll_interval_seconds: float = 60  # poll every x seconds
     job_dependencies_max_poll_delay_seconds: float = 60 * 60 * 24 * 7  # for a maximum delay of y seconds
