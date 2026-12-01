@@ -11,7 +11,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, List, NamedTuple, Optional, Union
+from typing import Any, List, NamedTuple, Optional, Tuple, Union
 
 import requests
 
@@ -55,6 +55,7 @@ from openeogeotrellis.job_costs_calculator import (
 )
 from openeogeotrellis.job_registry import DoubleJobRegistry
 from openeogeotrellis.job_results.util import to_jsonable
+from openeogeotrellis.util.byteunit import ByteUnit, byte_string_as
 from openeogeotrellis.utils import StatsReporter, dict_merge_recursive
 
 # Note: hardcoded logger name as this script is executed directly which kills the usefulness of `__name__`.
@@ -292,6 +293,56 @@ class K8sException(Exception):
     pass
 
 
+def _parse_cpu_quantity(value: Union[str, int, float]) -> float:
+    """Parse a Kubernetes CPU quantity (e.g. `2`, `"1.5"`, `"500m"`) to a number of cores."""
+    if isinstance(value, str) and value.endswith("m"):
+        return float(value[:-1]) / 1000
+    return float(value)
+
+
+def _parse_memory_bytes(value: Union[str, int]) -> int:
+    """Parse a Spark memory string (e.g. `"4g"`, `"512m"`, bare number = MiB) to bytes."""
+    return byte_string_as(str(value), ByteUnit.MiB) * ByteUnit.MiB.multiplier
+
+
+def _estimate_requested_usage(
+    spark_app: Optional[dict], application_duration_s: float
+) -> Optional[Tuple[float, float]]:
+    """
+    Estimate (cpu_seconds, byte_seconds) from the resources requested in a SparkApplication,
+    for when no usage was recorded in Prometheus (e.g. very short-lived pods).
+
+    Each pod (driver and every executor in `status.executorState`) is assumed to have requested
+    its resources for the whole application duration, which is an upper bound.
+    Returns None if the SparkApplication does not contain the necessary resource requests.
+    """
+    spec = (spark_app or {}).get("spec")
+    if not spec:
+        return None
+    try:
+
+        def pod_requests(role: str) -> Tuple[float, int]:
+            pod_spec = spec[role]
+            cores = _parse_cpu_quantity(pod_spec.get("coreRequest") or pod_spec.get("cores") or 1)
+            memory = _parse_memory_bytes(pod_spec["memory"])
+            if pod_spec.get("memoryOverhead"):
+                memory += _parse_memory_bytes(pod_spec["memoryOverhead"])
+            if role == "executor" and (spec.get("sparkConf") or {}).get("spark.executor.pyspark.memory"):
+                memory += _parse_memory_bytes(spec["sparkConf"]["spark.executor.pyspark.memory"])
+            return cores, memory
+
+        driver_cores, driver_memory = pod_requests("driver")
+        executor_count = len(((spark_app or {}).get("status") or {}).get("executorState") or {})
+        executor_cores, executor_memory = pod_requests("executor") if executor_count else (0.0, 0)
+    except (KeyError, ValueError, TypeError) as e:
+        _log.warning(f"Failed to estimate requested resources from SparkApplication: {type(e).__name__}: {e}")
+        return None
+
+    cpu_seconds = (driver_cores + executor_count * executor_cores) * application_duration_s
+    byte_seconds = (driver_memory + executor_count * executor_memory) * application_duration_s
+    return cpu_seconds, byte_seconds
+
+
 class K8sStatusGetter(JobMetadataGetterInterface):
     """Kubernetes app status getter"""
 
@@ -365,14 +416,21 @@ class K8sStatusGetter(JobMetadataGetterInterface):
         return _JobMetadata(
             app_state=app_state,
             status=job_status,
-            usage=self._get_usage(app_id, start_time, finish_time, job_id, user_id),
+            usage=self._get_usage(app_id, start_time, finish_time, job_id, user_id, spark_app=metadata),
             start_time=start_time,
             finish_time=finish_time,
             etl_source_id_override=etl_source_id_override,
         )
 
-    def _get_usage(self, application_id: str, start_time: Optional[dt.datetime], finish_time: Optional[dt.datetime],
-                   job_id: str, user_id: str) -> _Usage:
+    def _get_usage(
+        self,
+        application_id: str,
+        start_time: Optional[dt.datetime],
+        finish_time: Optional[dt.datetime],
+        job_id: str,
+        user_id: str,
+        spark_app: Optional[dict] = None,
+    ) -> _Usage:
         try:
             log_billable_metrics = smart_bool(os.environ.get("LOG_BILLABLE_METRICS", "FALSE"))
             cpu_seconds_new = None
@@ -429,10 +487,22 @@ class K8sStatusGetter(JobMetadataGetterInterface):
                     _log.warning(f"App {application_id} took {application_duration_s}s "
                                  f"but no CPU or memory usage was recorded: {cpu_seconds=} and {byte_seconds=}",
                                  extra={"job_id": job_id, "user_id": user_id})
-                if not cpu_seconds:
-                    cpu_seconds = get_backend_config().default_usage_cpu_seconds
-                if not byte_seconds:
-                    byte_seconds = get_backend_config().default_usage_byte_seconds
+                if not cpu_seconds or not byte_seconds:
+                    requested = _estimate_requested_usage(spark_app, application_duration_s)
+                    if requested:
+                        requested_cpu_seconds, requested_byte_seconds = requested
+                        _log.info(
+                            f"Estimated usage from requested resources of app {application_id}: "
+                            f"{requested_cpu_seconds=}, {requested_byte_seconds=}",
+                            extra={"job_id": job_id, "user_id": user_id},
+                        )
+                    else:
+                        requested_cpu_seconds = get_backend_config().default_usage_cpu_seconds
+                        requested_byte_seconds = get_backend_config().default_usage_byte_seconds
+                    if not cpu_seconds:
+                        cpu_seconds = requested_cpu_seconds
+                    if not byte_seconds:
+                        byte_seconds = requested_byte_seconds
 
             return _Usage(cpu_seconds=cpu_seconds,
                           mb_seconds=byte_seconds / (1024 * 1024) if byte_seconds is not None else None,

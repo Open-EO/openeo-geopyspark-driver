@@ -1684,6 +1684,104 @@ class TestK8sStatusGetter:
         assert job_metadata.usage.cpu_seconds == 1.5 * 3600
         assert job_metadata.usage.mb_seconds == 3 * 3600 * 1024
 
+    @pytest.mark.parametrize(
+        ["billable_cpu", "billable_memory", "expected_cpu_seconds", "expected_mb_seconds"],
+        [
+            # Nothing recorded: both estimated from requested resources:
+            # driver: 0.5 cores, 2g + 1g; 2 executors: 1 core, 4g + 512m + 256m (pyspark) each; 40s
+            (0.0, 0.0, (0.5 + 2 * 1) * 40, (3 * 1024 + 2 * (4 * 1024 + 512 + 256)) * 40),
+            (None, None, (0.5 + 2 * 1) * 40, (3 * 1024 + 2 * (4 * 1024 + 512 + 256)) * 40),
+            # Only memory missing: keep recorded CPU
+            (12.0, 0.0, 12.0, (3 * 1024 + 2 * (4 * 1024 + 512 + 256)) * 40),
+        ],
+    )
+    def test_usage_not_in_prometheus_estimated_from_requests(
+        self, billable_cpu, billable_memory, expected_cpu_seconds, expected_mb_seconds
+    ):
+        prometheus_mock = mock.Mock(Prometheus)
+        prometheus_mock.get_cpu_usage.return_value = billable_cpu
+        prometheus_mock.get_billable_cpu_requested.return_value = billable_cpu
+        prometheus_mock.get_memory_usage.return_value = billable_memory
+        prometheus_mock.get_billable_memory_requested.return_value = billable_memory
+        prometheus_mock.endpoint = "https://prometheus.test/api/v1"
+
+        app_id = k8s_job_name()
+        k8s_mock = mock.Mock()
+        k8s_mock.get_namespaced_custom_object.return_value = {
+            "spec": {
+                "driver": {"cores": 1, "coreRequest": "500m", "memory": "2g", "memoryOverhead": "1g"},
+                "executor": {"cores": 1, "memory": "4096m", "memoryOverhead": "512m"},
+                "sparkConf": {"spark.executor.pyspark.memory": f"{256 * 1024 * 1024}b"},
+            },
+            "status": {
+                "applicationState": {"state": K8S_SPARK_APP_STATE.COMPLETED},
+                "executorState": {f"{app_id}-exec-1": "COMPLETED", f"{app_id}-exec-2": "COMPLETED"},
+                "lastSubmissionAttemptTime": "2026-11-30T12:37:25Z",
+                "terminationTime": "2026-11-30T12:38:05Z",
+            },
+        }
+
+        job_metadata = K8sStatusGetter(k8s_mock, prometheus_mock).get_job_metadata(
+            job_id="job-123", user_id="john", app_id=app_id
+        )
+
+        assert job_metadata.usage.cpu_seconds == pytest.approx(expected_cpu_seconds)
+        assert job_metadata.usage.mb_seconds == pytest.approx(expected_mb_seconds)
+
+    def test_usage_not_in_prometheus_estimated_from_requests_driver_only(self):
+        prometheus_mock = mock.Mock(Prometheus)
+        prometheus_mock.get_cpu_usage.return_value = 0.0
+        prometheus_mock.get_billable_cpu_requested.return_value = 0.0
+        prometheus_mock.get_memory_usage.return_value = 0.0
+        prometheus_mock.get_billable_memory_requested.return_value = 0.0
+        prometheus_mock.endpoint = "https://prometheus.test/api/v1"
+
+        k8s_mock = mock.Mock()
+        k8s_mock.get_namespaced_custom_object.return_value = {
+            "spec": {
+                "driver": {"cores": 2, "memory": "1g", "memoryOverhead": "1g"},
+                "executor": {"cores": 4, "memory": "8g"},
+            },
+            "status": {
+                "applicationState": {"state": K8S_SPARK_APP_STATE.COMPLETED},
+                "lastSubmissionAttemptTime": "2026-11-30T12:37:25Z",
+                "terminationTime": "2026-11-30T12:37:35Z",
+            },
+        }
+
+        job_metadata = K8sStatusGetter(k8s_mock, prometheus_mock).get_job_metadata(
+            job_id="job-123", user_id="john", app_id=k8s_job_name()
+        )
+
+        assert job_metadata.usage.cpu_seconds == pytest.approx(2 * 10)
+        assert job_metadata.usage.mb_seconds == pytest.approx(2 * 1024 * 10)
+
+    def test_usage_not_in_prometheus_invalid_requests_uses_defaults(self, caplog):
+        prometheus_mock = mock.Mock(Prometheus)
+        prometheus_mock.get_cpu_usage.return_value = 0.0
+        prometheus_mock.get_billable_cpu_requested.return_value = 0.0
+        prometheus_mock.get_memory_usage.return_value = 0.0
+        prometheus_mock.get_billable_memory_requested.return_value = 0.0
+        prometheus_mock.endpoint = "https://prometheus.test/api/v1"
+
+        k8s_mock = mock.Mock()
+        k8s_mock.get_namespaced_custom_object.return_value = {
+            "spec": {"driver": {"cores": 1, "memory": "lots"}},
+            "status": {
+                "applicationState": {"state": K8S_SPARK_APP_STATE.COMPLETED},
+                "lastSubmissionAttemptTime": "2026-11-30T12:37:25Z",
+                "terminationTime": "2026-11-30T12:37:35Z",
+            },
+        }
+
+        job_metadata = K8sStatusGetter(k8s_mock, prometheus_mock).get_job_metadata(
+            job_id="job-123", user_id="john", app_id=k8s_job_name()
+        )
+
+        assert job_metadata.usage.cpu_seconds == 1.5 * 3600
+        assert job_metadata.usage.mb_seconds == 3 * 3600 * 1024
+        assert "Failed to estimate requested resources from SparkApplication" in caplog.text
+
 
 class TestCliApp:
     def test_run_basic_help(self, pytester):

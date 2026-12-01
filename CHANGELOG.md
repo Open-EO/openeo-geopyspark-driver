@@ -60,6 +60,7 @@ without compromising stable operations.
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection by means of the `export-workspace-merge-derived-from-links` job option (defaults to `true`). ([#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Remove `ConfigParams.zookeepernodes` in favor of `GpsBackendConfig.zookeeper_hosts` (same `ZOOKEEPERNODES` env var default)
 - `save_result`: reject the GTiff `tile_grid` option in synchronous processing requests with HTTP 400, as it is only supported for batch jobs ([#1998](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1998))
+- Job tracker (Kubernetes): when Prometheus has no CPU or memory usage for a finished job (e.g. very short-lived pods), estimate it from the resources requested in the SparkApplication (driver and executors) times the application duration, instead of charging the flat `default_usage_cpu_seconds`/`default_usage_byte_seconds` (1.5 cpu-hours, 3 GiB-hours). The flat defaults remain as last resort.
 
 
 ## 0.73.0
