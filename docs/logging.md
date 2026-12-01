@@ -13,6 +13,7 @@ See [#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872).
 |-----------------------|---------------------------------------------------------------|
 | `user` (**default**)  | records with audience `user` **and** records without audience |
 | `developer`           | all records, no audience filtering                            |
+| `all`                 | deprecated alias of `developer`                               |
 | anything else         | HTTP 400 `InvalidAudience`                                    |
 
 Records without an `audience` field (e.g. logs written before this feature) stay visible to users.

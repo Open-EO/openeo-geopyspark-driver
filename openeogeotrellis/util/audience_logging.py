@@ -9,6 +9,8 @@ from openeo_driver.util.logging import get_logging_config as _get_logging_config
 
 AUDIENCE_USER = "user"
 AUDIENCE_DEVELOPER = "developer"
+# Deprecated alias of "developer", only accepted when requesting logs (older openeo-python-client versions send it)
+AUDIENCE_ALL = "all"
 AUDIENCE_ATTR = "audience"
 _audience_context = contextvars.ContextVar("openeo_log_audience", default=None)
 

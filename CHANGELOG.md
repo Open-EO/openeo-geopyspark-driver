@@ -67,6 +67,7 @@ without compromising stable operations.
 - `SENTINEL3_OLCI_L1B_RADIANCE`: support `solar_flux` and `lambda0` bands ([#1994](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1994))
 - Batch job results: use the STAC items returned by openeo-geotrellis-extensions as-is, instead of building them in Python ([Open-EO/openeo-geotrellis-extensions#867](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/867))
 - PNG and ZARR results are now proper STAC items
+- Job logs: accept `audience=all` as a deprecated alias of `developer` (the openeo-python-client currently requests it by default), instead of rejecting it with HTTP 400 `InvalidAudience`.
 
 
 ## 0.73.0
