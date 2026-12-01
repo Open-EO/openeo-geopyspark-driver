@@ -57,6 +57,7 @@ from openeogeotrellis.ml.aggregatespatialvectorcube import (
     AggregateSpatialVectorCubeInMemory,
     AggregateSpatialVectorCubeParquet,
 )
+from openeogeotrellis.util.aggregate_spatial_output import AggregateSpatialOutput
 from openeogeotrellis.util.datetime import to_datetime_utc
 from openeogeotrellis.util.geometry import bbox_to_geojson
 from openeogeotrellis.job_results import items as job_items
@@ -66,7 +67,6 @@ from openeogeotrellis.utils import (
     log_memory,
     ensure_executor_logging,
     get_jvm,
-    temp_csv_dir,
     reproject_cellsize,
     normalize_temporal_extent,
 )
@@ -2053,28 +2053,18 @@ class GeopysparkDataCube(DriverDataCube):
                 )
                 return AggregateSpatialVectorCubeInMemory(jdf, regions=regions, metadata=self.metadata)
 
-            temp_dir = temp_csv_dir(message=f"{type(self).__name__}.zonal_statistics (spatial)")
-            output_format = get_backend_config().aggregate_spatial_output_format
-            if output_format == "csv":
-                self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
-                    func,
-                    wrapped,
-                    geometry_wkts,
-                    geometries_srs,
-                    temp_dir
-                )
-                return AggregateSpatialVectorCube(temp_dir, regions=regions, metadata=self.metadata)
-            # Only reachable with a Parquet-capable (#969) geotrellis-extensions jar.
-            self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
-                func,
-                wrapped,
-                geometry_wkts,
-                geometries_srs,
-                temp_dir,
-                output_format,
-                "file",
+            output = AggregateSpatialOutput.from_config(
+                message=f"{type(self).__name__}.zonal_statistics (spatial)"
             )
-            return AggregateSpatialVectorCubeParquet(temp_dir, regions=regions, metadata=self.metadata)
+            # Parquet and distributed output are only supported by a geotrellis-extensions jar with #969/#971.
+            output_dir = output.write_and_fetch(
+                lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
+                    func, wrapped, geometry_wkts, geometries_srs, *output_args
+                )
+            )
+            if output.format == "csv":
+                return AggregateSpatialVectorCube(output_dir, regions=regions, metadata=self.metadata)
+            return AggregateSpatialVectorCubeParquet(output_dir, regions=regions, metadata=self.metadata)
         else:
             from_date = insert_timezone(layer_metadata.bounds.minKey.instant)
             to_date = insert_timezone(layer_metadata.bounds.maxKey.instant)
@@ -2095,29 +2085,19 @@ class GeopysparkDataCube(DriverDataCube):
                             func, wrapped, projected_polygons
                         )
                         return AggregateSpatialResultInMemory(jdf, regions=regions, metadata=self.metadata)
-                    temp_dir = temp_csv_dir(
+                    output = AggregateSpatialOutput.from_config(
                         message=f"{type(self).__name__}.zonal_statistics (projected_polygons)"
                     )
                     # TODO: We lose band names while these can be useful in for example "vector_to_raster".
-                    output_format = get_backend_config().aggregate_spatial_output_format
-                    if output_format == "csv":
-                        self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
-                            func,
-                            wrapped,
-                            projected_polygons,
-                            temp_dir,
+                    # Parquet and distributed output are only supported by a geotrellis-extensions jar with #671/#971.
+                    output_dir = output.write_and_fetch(
+                        lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
+                            func, wrapped, projected_polygons, *output_args
                         )
-                        return AggregateSpatialResultCSV(temp_dir, regions=regions, metadata=self.metadata)
-                    # Only reachable with a Parquet-capable (#671) geotrellis-extensions jar.
-                    self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
-                        func,
-                        wrapped,
-                        projected_polygons,
-                        temp_dir,
-                        output_format,
-                        "file",
                     )
-                    return AggregateSpatialResultParquet(temp_dir, regions=regions, metadata=self.metadata)
+                    if output.format == "csv":
+                        return AggregateSpatialResultCSV(output_dir, regions=regions, metadata=self.metadata)
+                    return AggregateSpatialResultParquet(output_dir, regions=regions, metadata=self.metadata)
             else:
                 geometry_wkts = regions_to_wkt(regions)
                 geometries_srs = "EPSG:4326"
@@ -2130,30 +2110,18 @@ class GeopysparkDataCube(DriverDataCube):
                     )
                     return AggregateSpatialResultInMemory(jdf, regions=regions, metadata=self.metadata)
 
-                temp_dir = temp_csv_dir(
+                output = AggregateSpatialOutput.from_config(
                     message=f"{type(self).__name__}.zonal_statistics (no projected_polygons)"
                 )
-                output_format = get_backend_config().aggregate_spatial_output_format
-                if output_format == "csv":
-                    self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
-                        func,
-                        wrapped,
-                        geometry_wkts,
-                        geometries_srs,
-                        temp_dir,
+                # Parquet and distributed output are only supported by a geotrellis-extensions jar with #970/#971.
+                output_dir = output.write_and_fetch(
+                    lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
+                        func, wrapped, geometry_wkts, geometries_srs, *output_args
                     )
-                    return AggregateSpatialResultCSV(temp_dir, regions=regions, metadata=self.metadata)
-                # Only reachable with a Parquet-capable (#970) geotrellis-extensions jar.
-                self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
-                    func,
-                    wrapped,
-                    geometry_wkts,
-                    geometries_srs,
-                    temp_dir,
-                    output_format,
-                    "file",
                 )
-                return AggregateSpatialResultParquet(temp_dir, regions=regions, metadata=self.metadata)
+                if output.format == "csv":
+                    return AggregateSpatialResultCSV(output_dir, regions=regions, metadata=self.metadata)
+                return AggregateSpatialResultParquet(output_dir, regions=regions, metadata=self.metadata)
 
             return AggregatePolygonResult(
                 timeseries=timeseries,

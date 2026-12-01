@@ -508,3 +508,31 @@ def test_aggregate_spatial_vector_cube_output_options_with_jvm(
 
     assert type(result) is expected_type
     assert result.prepare_for_json() == expected.prepare_for_json()
+
+
+@pytest.mark.parametrize(
+    ["output_format", "expected_type"],
+    [("csv", AggregateSpatialVectorCube), ("parquet", AggregateSpatialVectorCubeParquet)],
+)
+def test_aggregate_spatial_vector_cube_distributed_output_with_jvm(
+    imagecollection_with_two_bands_spatial_only, tmp_path, output_format, expected_type
+):
+    from openeogeotrellis.testing import gps_config_overrides
+
+    _skip_without_spatial_output_options_jar()
+    cube = imagecollection_with_two_bands_spatial_only
+    vector_cube = _feature_collection_vector_cube()
+
+    expected = cube.aggregate_spatial(vector_cube, _SPATIAL_AGGREGATE_PROCESS)
+    root = tmp_path / "distributed"
+    with gps_config_overrides(
+        aggregate_spatial_output_format=output_format,
+        aggregate_spatial_output_filesystem="distributed",
+        # `file://` is resolved by the same Hadoop filesystem API as `s3a://`
+        aggregate_spatial_distributed_output_root=f"file://{root}",
+    ):
+        result = cube.aggregate_spatial(vector_cube, _SPATIAL_AGGREGATE_PROCESS)
+
+    assert type(result) is expected_type
+    assert result.prepare_for_json() == expected.prepare_for_json()
+    assert list(root.iterdir()) == []
