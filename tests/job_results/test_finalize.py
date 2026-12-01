@@ -1,8 +1,10 @@
 import json
 import logging
+import re
 from pathlib import Path
 from typing import List, Optional
 
+import dirty_equals
 import pytest
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.save_result import JSONResult, SaveResult
@@ -390,3 +392,118 @@ def test_write_failure_metadata_stac11_mode(tmp_path):
 
     metadata = _read_metadata(metadata_file)
     assert metadata["items"] == []
+
+
+def test_metadata_write_phases_logged(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    job_dir, output_file, metadata_file = _job_paths(tmp_path)
+
+    finalize_job(
+        JSONResult({"a": 1}),
+        tracer=DryRunDataTracer(),
+        process_graph={"nop": {"process_id": "discard_result", "arguments": {}, "result": True}},
+        job_specification={"process_graph": {}},
+        job_dir=job_dir,
+        output_file=output_file,
+        metadata_file=metadata_file,
+        settings=_settings(),
+        hooks=_RecordingHooks(),
+        workspace_repository=None,
+    )
+
+    file_info = f"file_size={metadata_file.stat().st_size}"
+    path = re.escape(str(metadata_file))
+    messages = [m for m in caplog.messages if "job metadata" in m]
+    assert messages == [
+        f"Writing job metadata (phase='initial') to {metadata_file} (current state: non-existent)",
+        dirty_equals.IsStr(
+            regex=rf"Wrote job metadata \(phase='initial'\) to {path}: \d+ characters, resulting state: file_size=\d+"
+        ),
+        dirty_equals.IsStr(
+            regex=rf"Writing job metadata \(phase='assets-written'\) to {path} \(current state: file_size=\d+\)"
+        ),
+        dirty_equals.IsStr(
+            regex=rf"Wrote job metadata \(phase='assets-written'\) to {path}: \d+ characters, resulting state: file_size=\d+"
+        ),
+        dirty_equals.IsStr(regex=rf"Writing job metadata \(phase='final'\) to {path} \(current state: file_size=\d+\)"),
+        dirty_equals.IsStr(
+            regex=rf"Wrote job metadata \(phase='final'\) to {path}: \d+ characters, resulting state: {file_info}"
+        ),
+    ]
+
+
+class _NanAssetResult(_FakeResult):
+    """A `SaveResult` whose written asset metadata contains a NaN (not allowed in standard JSON)."""
+
+    def write_assets(self, directory) -> dict:
+        assets = super().write_assets(directory)
+        for asset in assets.values():
+            asset["raster:bands"] = [{"name": "b1", "nodata": float("nan")}]
+        return assets
+
+
+def test_metadata_serialization_failure_keeps_previous_file(tmp_path):
+    """
+    The asset metadata (with NaN) only becomes part of the job metadata after the assets are written,
+    so the "initial" write succeeds, but the "assets-written" and "final" (re)writes fail to serialize.
+    These failing writes should not truncate the previously written metadata file.
+    """
+    job_dir, output_file, metadata_file = _job_paths(tmp_path)
+    hooks = _RecordingHooks()
+
+    with pytest.raises(ValueError, match="Failed to serialize job metadata \\(phase='final'\\)") as exc_info:
+        finalize_job(
+            _NanAssetResult("a.json", {"a": 1}),
+            tracer=DryRunDataTracer(),
+            process_graph={"nop": {"process_id": "discard_result", "arguments": {}, "result": True}},
+            job_specification={"process_graph": {}},
+            job_dir=job_dir,
+            output_file=output_file,
+            metadata_file=metadata_file,
+            settings=_settings(),
+            hooks=hooks,
+            workspace_repository=None,
+        )
+
+    assert isinstance(exc_info.value.__cause__, ValueError)
+    assert "Out of range float values are not JSON compliant" in str(exc_info.value.__cause__)
+
+    # the initial metadata file is not truncated by the failing (re)writes
+    metadata = _read_metadata(metadata_file)
+    assert metadata.get("assets", {}) == {}
+    assert hooks.call_names().count("publish_metadata_file") == 1
+    # no leftover temp files
+    assert sorted(p.name for p in job_dir.iterdir()) == ["a.json", "job_metadata.json"]
+
+
+def test_metadata_write_is_atomic(tmp_path, monkeypatch):
+    """A failure while writing the file should leave the previous metadata file intact."""
+    _, _, metadata_file = _job_paths(tmp_path)
+    hooks = _RecordingHooks()
+    write_failure_metadata(metadata_file=metadata_file, settings=_settings(), hooks=hooks)
+    original = metadata_file.read_text()
+    assert len(original) > 0
+
+    class _FailingFile:
+        def __init__(self, f):
+            self._f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self._f.close()
+
+        def write(self, text):
+            self._f.write(text[:10])
+            raise OSError("No space left on device")
+
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda *args, **kwargs: _FailingFile(real_open(*args, **kwargs)))
+
+    with pytest.raises(OSError, match="No space left on device"):
+        write_failure_metadata(metadata_file=metadata_file, settings=_settings(), hooks=hooks)
+
+    monkeypatch.undo()
+    assert metadata_file.read_text() == original
+    assert sorted(p.name for p in metadata_file.parent.iterdir()) == ["job_metadata.json"]
