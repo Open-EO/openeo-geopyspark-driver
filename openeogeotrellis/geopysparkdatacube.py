@@ -2738,7 +2738,7 @@ class GeopysparkDataCube(DriverDataCube):
                 output_zarr_path = output_zarr_path + ".zarr"
             if filename_prefix and filename_prefix.isDefined():
                 p = pathlib.Path(output_zarr_path)
-                ext = p.name[p.name.index(".") :]
+                ext = "".join(p.suffixes)
                 output_zarr_path = str(p.parent / (filename_prefix.get() + ext))
 
             if batch_mode:

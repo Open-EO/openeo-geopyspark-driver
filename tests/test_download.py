@@ -537,13 +537,13 @@ class TestDownload:
     def test_zarr_sync(self, tmp_path):
         """Synchronous processing: target is an existing (placeholder) file, result must be a single zip file."""
         input_layer = layer_with_two_bands_and_one_date()
-        imagecollection = GeopysparkDataCube(pyramid=gps.Pyramid({0: input_layer}))
-        imagecollection.metadata = imagecollection.metadata.add_dimension("band_one", "band_one", "bands")
-        imagecollection.metadata = imagecollection.metadata.append_band(Band("band_two", "", ""))
+        cube = GeopysparkDataCube(pyramid=gps.Pyramid({0: input_layer}))
+        cube.metadata = cube.metadata.add_dimension("band_one", "band_one", "bands")
+        cube.metadata = cube.metadata.append_band(Band("band_two", "", ""))
         file_path = tmp_path / "openeo-pydrvr-xyz.save_result.zarr"
         file_path.touch()
 
-        res = imagecollection.save_result(str(file_path), format="ZARR", format_options={"to_zip": False})
+        res = cube.save_result(str(file_path), format="ZARR", format_options={"to_zip": False})
 
         assert res == str(file_path) + ".zip"
         assert zipfile.is_zipfile(res)
