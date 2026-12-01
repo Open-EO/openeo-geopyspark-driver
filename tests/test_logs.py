@@ -168,6 +168,7 @@ def test_elasticsearch_logs_developer_audience_disables_filter(mock_search, audi
         (None, "user"),
         ("user", "user"),
         ("developer", "developer"),
+        ("all", "developer"),
     ],
 )
 def test_get_log_entries_audience(audience, expected_audience):
@@ -188,6 +189,6 @@ def test_get_log_entries_invalid_audience():
 
     batch_jobs = GpsBatchJobs(catalog=None, jvm=None)
     with pytest.raises(OpenEOApiException) as exc_info:
-        batch_jobs.get_log_entries("j-123", user_id="john", audience="all")
+        batch_jobs.get_log_entries("j-123", user_id="john", audience="foo")
     assert exc_info.value.status_code == 400
     assert exc_info.value.code == "InvalidAudience"
