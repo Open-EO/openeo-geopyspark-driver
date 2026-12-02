@@ -68,6 +68,8 @@ without compromising stable operations.
 - `SENTINEL3_OLCI_L1B_RADIANCE`: support `solar_flux` and `lambda0` bands ([#1994](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1994))
 - Batch job results: use the STAC items returned by openeo-geotrellis-extensions as-is, instead of building them in Python ([Open-EO/openeo-geotrellis-extensions#867](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/867))
 - PNG and ZARR results are now proper STAC items
+- Kubernetes: new backend config `job_dependencies_enabled` (default: off on Kubernetes, on elsewhere). When off, `start_job` no longer schedules job dependencies, which only had side effects left: oversized Sentinel Hub requests and unreachable `load_stac` URLs now fail inside the batch job instead of at job start.
+- Lite webapp (`kube_webapp_lite.py`): support `start_job` (`POST /jobs/{job_id}/results`) without a JVM. The `start_job` dry run (small job detection) reuses the lite backend implementation instead of building a new `GeoPySparkBackendImplementation`. Jobs using `CubeProcessRegistry` processes never get `small_job_options` when started there. Startup fails when `setup_kerberos_auth` is enabled.
 
 
 ## 0.73.0
