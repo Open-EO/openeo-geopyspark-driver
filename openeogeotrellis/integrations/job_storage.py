@@ -22,7 +22,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import Optional, Tuple, Union
+from typing import Iterator, Optional, Tuple, Union
 from urllib.parse import unquote, urlparse
 
 from openeogeotrellis.config import get_backend_config
@@ -155,6 +155,21 @@ class AzureBlobJobStorage(JobStorage):
         with self._container_client() as container_client:
             return container_client.download_blob(key).readall()
 
+    def size(self, key: str) -> int:
+        """Size in bytes of the object with given key. Raises `FileNotFoundError` if it does not exist."""
+        from azure.core.exceptions import ResourceNotFoundError
+
+        with self._container_client() as container_client:
+            try:
+                return container_client.get_blob_client(key).get_blob_properties().size
+            except ResourceNotFoundError as e:
+                raise FileNotFoundError(self.uri(key)) from e
+
+    def iter_chunks(self, key: str, offset: int = 0, length: Optional[int] = None) -> Iterator[bytes]:
+        """Content of the object with given key (or `length` bytes from `offset`), in chunks."""
+        with self._container_client() as container_client:
+            yield from container_client.download_blob(key, offset=offset, length=length).chunks()
+
 
 def azure_token_credential():
     """
@@ -257,3 +272,54 @@ def parse_job_storage_uri(uri: str) -> Tuple[JobStorage, str]:
         if account_name and container and key:
             return AzureBlobJobStorage(account_name=account_name, container=container), key
     raise ValueError(f"Unsupported job storage URI {uri!r}")
+
+
+def stream_job_asset(
+    href: str, *, job_storage: JobStorage, job_key_prefix: str, bytes_range: Optional[str] = None
+) -> Optional["BatchJobResultAssetStream"]:
+    """
+    Stream a batch job result asset from Azure Blob job storage
+    (for `GET /jobs/{job_id}/results/assets/{filename}`, see `BatchJobs.get_result_asset_stream`).
+    Returns None for other hrefs: openeo-python-driver serves `s3://` and local assets itself.
+
+    The web app reads with its own identity, so only objects in the job's own directory (`job_key_prefix`)
+    of the job's storage (`job_storage`) are served: a manipulated asset href must not expose other objects.
+
+    :param bytes_range: value of the request's "Range" header (e.g. "bytes=0-1023"), if any.
+    """
+    from openeo_driver.backend import BatchJobResultAssetStream
+    from openeo_driver.errors import NotFoundException, OpenEOApiException
+    from werkzeug.http import parse_range_header
+
+    try:
+        storage, key = parse_job_storage_uri(href)
+    except ValueError:
+        return None
+    if not isinstance(storage, AzureBlobJobStorage):
+        return None
+
+    prefix = job_key_prefix.strip("/") + "/"
+    if storage.uri(key) != job_storage.uri(key) or not key.startswith(prefix) or ".." in key.split("/"):
+        _log.error(f"Refusing to stream {href!r}: not in job storage {job_storage!r} under {prefix!r}")
+        return None
+
+    try:
+        size = storage.size(key)
+    except FileNotFoundError as e:
+        _log.exception(f"Not found: {href}")
+        raise NotFoundException(message=f"Not found: {key.rsplit('/', 1)[-1]}") from e
+
+    if bytes_range:
+        parsed = parse_range_header(bytes_range)
+        bounds = parsed.range_for_length(size) if parsed else None
+        if bounds is None:
+            raise OpenEOApiException(
+                code="RangeNotSatisfiable", status_code=416, message=f"Invalid Range {bytes_range}"
+            )
+        start, stop = bounds
+        return BatchJobResultAssetStream(
+            chunks=storage.iter_chunks(key, offset=start, length=stop - start),
+            content_length=stop - start,
+            content_range=parsed.to_content_range_header(size),
+        )
+    return BatchJobResultAssetStream(chunks=storage.iter_chunks(key), content_length=size)

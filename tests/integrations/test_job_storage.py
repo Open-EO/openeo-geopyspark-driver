@@ -1,6 +1,7 @@
 from unittest import mock
 
 import pytest
+from openeo_driver.errors import NotFoundException, OpenEOApiException
 
 from openeogeotrellis.integrations.job_storage import (
     AzureBlobJobStorage,
@@ -10,6 +11,7 @@ from openeogeotrellis.integrations.job_storage import (
     get_job_storage,
     get_results_metadata_key,
     parse_job_storage_uri,
+    stream_job_asset,
 )
 from openeogeotrellis.testing import gps_config_overrides
 
@@ -273,6 +275,112 @@ class TestAzureBlobJobStorage:
         data = AzureBlobJobStorage(account_name="acc", container="cont").download_bytes("data/job_metadata.json")
         client.download_blob.assert_called_once_with("data/job_metadata.json")
         assert data == b"{}"
+
+    def test_size(self, container_client):
+        _, client = container_client
+        client.get_blob_client.return_value.get_blob_properties.return_value.size = 8
+        assert AzureBlobJobStorage(account_name="acc", container="cont").size("data/out.tif") == 8
+        client.get_blob_client.assert_called_once_with("data/out.tif")
+
+    def test_size_not_found(self, container_client):
+        from azure.core.exceptions import ResourceNotFoundError
+
+        _, client = container_client
+        client.get_blob_client.return_value.get_blob_properties.side_effect = ResourceNotFoundError("nope")
+        with pytest.raises(FileNotFoundError, match="https://acc.blob.core.windows.net/cont/data/out.tif"):
+            AzureBlobJobStorage(account_name="acc", container="cont").size("data/out.tif")
+
+    def test_iter_chunks(self, container_client):
+        _, client = container_client
+        client.download_blob.return_value.chunks.return_value = iter([b"ti", b"ff"])
+        chunks = AzureBlobJobStorage(account_name="acc", container="cont").iter_chunks("data/out.tif", 2, 4)
+        assert list(chunks) == [b"ti", b"ff"]
+        client.download_blob.assert_called_once_with("data/out.tif", offset=2, length=4)
+
+
+class TestStreamJobAsset:
+    HREF = "https://acc.blob.core.windows.net/cont/batch_jobs/j-123/out.tif"
+    JOB_STORAGE = AzureBlobJobStorage(account_name="acc", container="cont")
+
+    @pytest.fixture
+    def blob(self):
+        """Blob with content b"tiffdata", served by a mocked Azure ContainerClient."""
+        pytest.importorskip("azure.storage.blob")
+        data = b"tiffdata"
+        with mock.patch("azure.storage.blob.ContainerClient") as ContainerClient, mock.patch(
+            "openeogeotrellis.integrations.job_storage.azure_token_credential", return_value="credential"
+        ):
+            client = ContainerClient.return_value.__enter__.return_value
+            client.get_blob_client.return_value.get_blob_properties.return_value.size = len(data)
+
+            def download_blob(key, offset=0, length=None):
+                part = data[offset : None if length is None else offset + length]
+                downloader = mock.Mock()
+                downloader.chunks.return_value = iter([part[:3], part[3:]])
+                return downloader
+
+            client.download_blob.side_effect = download_blob
+            yield client
+
+    def _stream(self, href=HREF, bytes_range=None, job_storage=JOB_STORAGE):
+        return stream_job_asset(
+            href, job_storage=job_storage, job_key_prefix="/batch_jobs/j-123", bytes_range=bytes_range
+        )
+
+    def test_full(self, blob):
+        stream = self._stream()
+        assert (b"".join(stream.chunks), stream.content_length, stream.content_range) == (b"tiffdata", 8, None)
+        blob.get_blob_client.assert_called_once_with("batch_jobs/j-123/out.tif")
+
+    @pytest.mark.parametrize(
+        ["bytes_range", "expected"],
+        [
+            ("bytes=0-3", (b"tiff", 4, "bytes 0-3/8")),
+            ("bytes=4-", (b"data", 4, "bytes 4-7/8")),
+            ("bytes=-2", (b"ta", 2, "bytes 6-7/8")),
+            ("bytes=6-100", (b"ta", 2, "bytes 6-7/8")),
+        ],
+    )
+    def test_range(self, blob, bytes_range, expected):
+        stream = self._stream(bytes_range=bytes_range)
+        assert (b"".join(stream.chunks), stream.content_length, stream.content_range) == expected
+
+    @pytest.mark.parametrize("bytes_range", ["bytes=8-10", "bytes=0-1,4-5", "items=0-3", "nonsense"])
+    def test_range_not_satisfiable(self, blob, bytes_range):
+        with pytest.raises(OpenEOApiException) as exc_info:
+            self._stream(bytes_range=bytes_range)
+        assert (exc_info.value.status_code, exc_info.value.code) == (416, "RangeNotSatisfiable")
+
+    def test_not_found(self, blob):
+        from azure.core.exceptions import ResourceNotFoundError
+
+        blob.get_blob_client.return_value.get_blob_properties.side_effect = ResourceNotFoundError("nope")
+        with pytest.raises(NotFoundException, match="Not found: out.tif"):
+            self._stream()
+
+    @pytest.mark.parametrize(
+        "href",
+        [
+            # Other job, other container, other account, escaping the job directory.
+            "https://acc.blob.core.windows.net/cont/batch_jobs/j-456/out.tif",
+            "https://acc.blob.core.windows.net/other/batch_jobs/j-123/out.tif",
+            "https://evil.blob.core.windows.net/cont/batch_jobs/j-123/out.tif",
+            "https://acc.blob.core.windows.net/cont/batch_jobs/j-123/../j-456/out.tif",
+            "https://acc.blob.core.windows.net/cont/batch_jobs/j-1234/out.tif",
+        ],
+    )
+    def test_refuses_objects_outside_job_directory(self, blob, href):
+        assert self._stream(href=href) is None
+        blob.get_blob_client.assert_not_called()
+
+    def test_refuses_when_job_storage_is_not_azure(self, blob):
+        assert self._stream(job_storage=S3JobStorage(bucket="b")) is None
+
+    @pytest.mark.parametrize(
+        "href", ["s3://bucket/batch_jobs/j-123/out.tif", "file:///batch_jobs/j-123/out.tif", "out.tif", ""]
+    )
+    def test_not_for_other_hrefs(self, href):
+        assert self._stream(href=href) is None
 
 
 def test_azure_token_credential_ignores_client_secret_in_env(monkeypatch):

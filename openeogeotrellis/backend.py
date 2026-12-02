@@ -45,6 +45,7 @@ from openeo_driver.backend import (
     OidcProvider,
     ServiceMetadata,
     JobListing, BatchJobResultMetadata,
+    BatchJobResultAssetStream,
 )
 from openeo_driver.config.load import ConfigGetter
 from openeo_driver.constants import DEFAULT_LOG_LEVEL_RETRIEVAL, DEFAULT_LOG_LEVEL_PROCESSING
@@ -123,7 +124,12 @@ from openeogeotrellis.integrations.kubernetes import (
 from openeogeotrellis.integrations.s3proxy.asset_urls import PresignedS3AssetUrls
 from openeogeotrellis.integrations.s3proxy.exceptions import ProxyException, S3ProxyUnsupportedBucketType
 from openeogeotrellis.integrations.s3proxy.s3_shared_context import presign_s3_urls_for_internal_usage
-from openeogeotrellis.integrations.job_storage import get_job_storage, get_results_metadata_key, JobStorage
+from openeogeotrellis.integrations.job_storage import (
+    get_job_storage,
+    get_results_metadata_key,
+    JobStorage,
+    stream_job_asset,
+)
 from openeogeotrellis.integrations.stac import ResilientStacIO
 from openeogeotrellis.integrations.traefik import Traefik
 from openeogeotrellis.integrations.yarn_jobrunner import YARNBatchJobRunner
@@ -2513,6 +2519,19 @@ class GpsBatchJobs(backend.BatchJobs):
             items=self._result_metadata_to_item_assets(results_metadata, job_id),
             links=results_metadata.get("links", []),
             providers=self._get_providers(job_id=job_id, user_id=user_id),
+        )
+
+    def get_result_asset_stream(
+        self, *, job_id: str, user_id: str, asset: dict, bytes_range: Optional[str] = None
+    ) -> Optional[BatchJobResultAssetStream]:
+        # Assets in Azure Blob job storage: the web app can't serve those itself (no `output_dir`, no `s3://` href).
+        with self._double_job_registry as registry:
+            job_dict = registry.get_job(job_id=job_id, user_id=user_id)
+        return stream_job_asset(
+            asset.get("href", ""),
+            job_storage=get_job_storage(job_dict=job_dict),
+            job_key_prefix=str(self.get_job_output_dir(job_id)),
+            bytes_range=bytes_range,
         )
 
     @deprecated("call get_result_metadata instead")

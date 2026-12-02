@@ -7,6 +7,7 @@ import math
 import os
 import re
 from copy import deepcopy
+from pathlib import Path
 from typing import Union
 from unittest.mock import MagicMock
 
@@ -1969,6 +1970,32 @@ class TestGpsBatchJobs:
             metadata={},
             job_options={"log_level": "info"},
         )
+
+    def test_get_result_asset_stream_uses_job_storage_and_job_dir(self):
+        gps_batch_jobs = GpsBatchJobs(catalog=None, jvm=None, udf_runtimes=GpsUdfRuntimes())
+        registry = mock.MagicMock()
+        registry.__enter__.return_value.get_job.return_value = {"job_id": "j-123", "status": "finished"}
+        asset = {"href": "https://acc.blob.core.windows.net/cont/batch_jobs/j-123/out.tif", "type": "image/tiff"}
+        with gps_config_overrides(
+            job_storage_type="azure_blob",
+            job_azure_storage_account_name="acc",
+            job_azure_storage_container_name="cont",
+        ), mock.patch.object(gps_batch_jobs, "_double_job_registry", registry), mock.patch.object(
+            gps_batch_jobs, "get_job_output_dir", return_value=Path("/batch_jobs/j-123")
+        ), mock.patch("openeogeotrellis.backend.stream_job_asset", return_value="the-stream") as stream_job_asset:
+            result = gps_batch_jobs.get_result_asset_stream(
+                job_id="j-123", user_id="u", asset=asset, bytes_range="bytes=0-3"
+            )
+        assert result == "the-stream"
+        registry.__enter__.return_value.get_job.assert_called_once_with(job_id="j-123", user_id="u")
+        stream_job_asset.assert_called_once_with(
+            asset["href"],
+            job_storage=mock.ANY,
+            job_key_prefix="/batch_jobs/j-123",
+            bytes_range="bytes=0-3",
+        )
+        job_storage = stream_job_asset.call_args.kwargs["job_storage"]
+        assert job_storage.uri("k") == "https://acc.blob.core.windows.net/cont/k"
 
     def test_determine_container_image_from_process_graph_no_udfs(self):
         """No UDFs -> use default image (e.g. highest Python version)"""

@@ -14,6 +14,8 @@ without compromising stable operations.
 
 ## In progress: 0.74.0
 
+- Azure Blob job storage: download batch job result assets through `GET /jobs/{job_id}/results/assets/{filename}` (including range requests), which failed with "Unsupported job result" since asset hrefs point to Azure Blob Storage ([#1975](https://github.com/Open-EO/openeo-geopyspark-driver/pull/1975)). The web app streams them with its own identity and only serves objects in the job's own directory of the job storage. Requires openeo-python-driver with `BatchJobs.get_result_asset_stream` (0.142.0a7).
+
 - Kubernetes batch jobs: new base template `sparkapplication_podtemplate_base.yaml.j2` that configures the driver and executor pods through pod templates (`spec.{driver,executor}.template`) instead of the spark-operator's mutating pod webhook.
   A deployment opts in by having its `sparkapplication.yaml.j2` extend it instead of `sparkapplication_template.yaml.j2`; it has the same blocks, but block overrides start at column 0. Each pod only gets the volumes it mounts, and findings
   (fields still relying on the webhook, mounts of undefined volumes, incomplete prometheus config, ...) are logged as a warning when the batch job is started. Requires spark-operator >= 2.4.0.
