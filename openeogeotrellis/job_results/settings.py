@@ -39,8 +39,8 @@ class JobResultsSettings:
     gdalinfo_from_file: bool
     gdalinfo_use_subprocess: bool
     item_collection_glob: str  # filename pattern for derived_from item collections (load_stac coupling)
+    job_storage: JobStorage  # used to build hrefs for job-local paths
     spark_context_cleanup: str = "none"  # job option, default "stop"; one of "stop", "kill-executors", "none"
-    job_storage: Optional[JobStorage] = None  # if set, used to build job-local hrefs (format "s3")
 
 
 @dataclass(frozen=True)

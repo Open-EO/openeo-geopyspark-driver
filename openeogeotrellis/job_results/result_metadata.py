@@ -309,7 +309,7 @@ def convert_asset_outputs_to_s3_urls(job_metadata: dict, *, output_href: Callabl
 def href_from_job_local_path(
     path: Union[os.PathLike, str],
     *,
-    job_storage: Optional[JobStorage] = None,
+    job_storage: JobStorage,
 ) -> str:
     """
     Convert a file path from a local job context
@@ -317,9 +317,6 @@ def href_from_job_local_path(
     to a href that also makes sense outside the job context,
     e.g. in the web app context (without the same mounts)
 
-    The href is built with the given `job_storage` (e.g. S3 or Azure Blob),
-    falling back to a `file://` href if there is none.
+    The href is built with the given `job_storage` (e.g. local file, S3 or Azure Blob).
     """
-    if job_storage is not None:
-        return job_storage.uri(str(path).strip("/"))
-    return f"file://{path}"
+    return job_storage.uri(str(path).strip("/"))
