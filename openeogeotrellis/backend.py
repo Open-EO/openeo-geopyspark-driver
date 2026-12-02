@@ -102,7 +102,7 @@ from openeogeotrellis import sentinel_hub, load_stac, datacube_parameters, query
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.config.s3_config import S3Config
 from openeogeotrellis.configparams import ConfigParams
-from openeogeotrellis.constants import DUMMY_STAC_URL, JOB_OPTION_LOG_LEVEL
+from openeogeotrellis.constants import DUMMY_STAC_URL, EVAL_ENV_KEY, JOB_OPTION_LOG_LEVEL
 from openeogeotrellis.geopysparkcubemetadata import Band
 from openeogeotrellis.geopysparkdatacube import GeopysparkCubeMetadata, GeopysparkDataCube
 from openeogeotrellis.integrations.credit_check import ExecutionDetails, get_etl_organization_id_str
@@ -168,7 +168,7 @@ from openeogeotrellis.user_defined_process_repository import (
     ZooKeeperUserDefinedProcessRepository,
 )
 from openeogeotrellis.job_results.util import BadlyHashable
-from openeogeotrellis.util.audience_logging import AUDIENCE_ALL, AUDIENCE_DEVELOPER, AUDIENCE_USER
+from openeogeotrellis.util.audience_logging import AUDIENCE_DEVELOPER, AUDIENCE_USER
 from openeogeotrellis.util.byteunit import byte_string_as
 from openeogeotrellis.utils import (
     dict_merge_recursive,
@@ -1106,10 +1106,13 @@ Example usage:
             logger.warning("The data parameter is set, but unused when running a CWL.")
         # local import to avoid importing kubernetes on yarn backends
         from openeogeotrellis.integrations.calrissian import CwLSource, cwl_to_stac
+
+        direct_s3_mode = smart_bool(env.get(EVAL_ENV_KEY.FORCE_S3PROXY, False))
         collection_url = cwl_to_stac(
             context,
             env,
             CwLSource.from_any(cwl),
+            direct_s3_mode=direct_s3_mode,
         )
 
         dry_run_tracer: DryRunDataTracer = env.get(ENV_DRY_RUN_TRACER)
@@ -1118,7 +1121,6 @@ Example usage:
             #       to avoid risk on conflict with "regular" load_stac code flows?
             return dry_run_tracer.load_stac(url=DUMMY_STAC_URL, arguments={})
 
-        direct_s3_mode = False
         if direct_s3_mode:
             load_stac_kwargs = {"stac_io": openeogeotrellis.integrations.stac.S3StacIO()}
         else:
@@ -2671,7 +2673,7 @@ class GpsBatchJobs(backend.BatchJobs):
         level: str = DEFAULT_LOG_LEVEL_RETRIEVAL,
         audience: Optional[str] = None,
     ) -> Iterable[dict]:
-        supported_audiences = [AUDIENCE_USER, AUDIENCE_DEVELOPER, AUDIENCE_ALL]
+        supported_audiences = [AUDIENCE_USER, AUDIENCE_DEVELOPER, "all"]
         if audience and audience not in supported_audiences:
             raise OpenEOApiException(
                 status_code=400,
@@ -2688,7 +2690,8 @@ class GpsBatchJobs(backend.BatchJobs):
             create_time=job_info.created,
             offset=offset,
             level=level,
-            audience=audience or AUDIENCE_ALL,
+            # "developer" already disables audience filtering, so "all" is an alias for it.
+            audience=AUDIENCE_DEVELOPER if audience == "all" else (audience or AUDIENCE_USER),
         )
 
     def cancel_job(self, job_id: str, user_id: str):

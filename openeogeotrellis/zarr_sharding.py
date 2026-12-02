@@ -12,13 +12,13 @@ import dataclasses
 import logging
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar, Union
 
 import geopyspark as gps
 from openeo_driver.backend import LoadParameters
-from openeo_driver.datastructs import StacAsset
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import RasterCubeResult
@@ -255,7 +255,7 @@ class ShardedZarrSaveResult(RasterCubeResult):
         sharded._parallelism = parallelism
         return sharded
 
-    def write_assets(self, directory: Union[str, Path]) -> Dict[str, StacAsset]:
+    def write_assets(self, directory: Union[str, Path]) -> Dict[str, dict]:
         cube: GeopysparkDataCube = self.cube
         format_opts = SaveResultFormatOptions.parse(
             self.format, self.options, has_temporal_dimension=cube.metadata.has_temporal_dimension()
@@ -275,9 +275,13 @@ class ShardedZarrSaveResult(RasterCubeResult):
 
         zarr_file = cube.zarr_path(str(directory), format_opts.filename_prefix)
         self._write_shards(zarr_file, plan)
-        return cube.zarr_assets(str(directory), zarr_file, to_zip=format_opts.to_zip)
+        # TODO: add the bbox and temporal extent that the item of an unsharded write has
+        #   (needs the JVM to describe the whole output)
+        assets = cube.zarr_assets(str(directory), zarr_file, to_zip=format_opts.to_zip)
+        item_id = str(uuid.uuid4())
+        return {item_id: {"id": item_id, "assets": assets}}
 
-    def _write_unsharded(self, directory, reason: str) -> Dict[str, StacAsset]:
+    def _write_unsharded(self, directory, reason: str) -> Dict[str, dict]:
         _log.warning(f"save_result zarr: not computing shard by shard, because {reason}")
         return super().write_assets(directory)
 

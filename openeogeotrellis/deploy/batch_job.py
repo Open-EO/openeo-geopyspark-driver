@@ -24,7 +24,7 @@ from openeo_driver.util.logging import (
     setup_logging,
 )
 from openeogeotrellis.util.audience_logging import AUDIENCE_USER, get_logging_config
-from openeo_driver.utils import EvalEnv
+from openeo_driver.utils import EvalEnv, smart_bool
 from openeo_driver.views import OPENEO_API_VERSION_DEFAULT
 from openeo_driver.workspacerepository import backend_config_workspace_repository
 from py4j.protocol import Py4JError, Py4JJavaError
@@ -316,6 +316,7 @@ def run_job(
             "sentinel_hub_client_alias": sentinel_hub_client_alias,
             "vault_token": vault_token,
             EVAL_ENV_KEY.JOB_DIR: job_dir,
+            EVAL_ENV_KEY.FORCE_S3PROXY: smart_bool(job_options.get("force-s3proxy", False)),
         }
         job_option_whitelist = [
             "data_mask_optimization",

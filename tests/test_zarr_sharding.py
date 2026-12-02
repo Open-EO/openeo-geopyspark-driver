@@ -361,7 +361,7 @@ def _zarr_asset_path(metadata: dict) -> Path:
     assets = metadata["assets"]
     assert len(assets) == 1
     asset = next(iter(assets.values()))
-    assert asset["type"] == "application/x-zarr"
+    assert asset["type"] == "application/vnd+zarr"
     return Path(asset["href"])
 
 
