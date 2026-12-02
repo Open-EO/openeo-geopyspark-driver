@@ -2063,8 +2063,10 @@ class GeopysparkDataCube(DriverDataCube):
                 )
             )
             if output.format == "csv":
-                return AggregateSpatialVectorCube(output_dir, regions=regions, metadata=self.metadata)
-            return AggregateSpatialVectorCubeParquet(output_dir, regions=regions, metadata=self.metadata)
+                return AggregateSpatialVectorCube(output_dir, regions=regions, metadata=self.metadata, cleanup=True)
+            return AggregateSpatialVectorCubeParquet(
+                output_dir, regions=regions, metadata=self.metadata, cleanup=True
+            )
         else:
             from_date = insert_timezone(layer_metadata.bounds.minKey.instant)
             to_date = insert_timezone(layer_metadata.bounds.maxKey.instant)
@@ -2096,8 +2098,12 @@ class GeopysparkDataCube(DriverDataCube):
                         )
                     )
                     if output.format == "csv":
-                        return AggregateSpatialResultCSV(output_dir, regions=regions, metadata=self.metadata)
-                    return AggregateSpatialResultParquet(output_dir, regions=regions, metadata=self.metadata)
+                        return AggregateSpatialResultCSV(
+                            output_dir, regions=regions, metadata=self.metadata, cleanup=True
+                        )
+                    return AggregateSpatialResultParquet(
+                        output_dir, regions=regions, metadata=self.metadata, cleanup=True
+                    )
             else:
                 geometry_wkts = regions_to_wkt(regions)
                 geometries_srs = "EPSG:4326"
@@ -2120,8 +2126,8 @@ class GeopysparkDataCube(DriverDataCube):
                     )
                 )
                 if output.format == "csv":
-                    return AggregateSpatialResultCSV(output_dir, regions=regions, metadata=self.metadata)
-                return AggregateSpatialResultParquet(output_dir, regions=regions, metadata=self.metadata)
+                    return AggregateSpatialResultCSV(output_dir, regions=regions, metadata=self.metadata, cleanup=True)
+                return AggregateSpatialResultParquet(output_dir, regions=regions, metadata=self.metadata, cleanup=True)
 
             return AggregatePolygonResult(
                 timeseries=timeseries,

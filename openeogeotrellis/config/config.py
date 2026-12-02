@@ -102,6 +102,7 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # "file" (default): a directory on the local/shared volume,
     # "distributed": a directory below `aggregate_spatial_distributed_output_root` on the Spark filesystem
     # (no shared volume needed), which is fetched through Spark (using its `fs.s3a.*` configuration) and cleaned up.
+    # The driver-local directories with the result are removed when the result is no longer used.
     aggregate_spatial_output_filesystem: str = "file"
 
     # Root (URI) for "distributed" `aggregate_spatial` output, e.g. "s3a://openeo-tmp/aggregate_spatial".
