@@ -1,6 +1,7 @@
 import glob
 import logging
 import os
+import shutil
 import tempfile
 from typing import List, Optional, Union
 
@@ -12,6 +13,7 @@ from pyspark.mllib.tree import RandomForest
 
 from openeo_driver.errors import ProcessParameterInvalidException
 from openeo_driver.save_result import AggregatePolygonSpatialResult
+from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup
 from openeogeotrellis.ml.geopysparkrandomforestmodel import GeopySparkRandomForestModel
 from openeogeotrellis.ml.geopysparkcatboostmodel import GeopySparkCatBoostModel
 from openeogeotrellis.ml.catboost_spark import Pool, CatBoostClassifier
@@ -27,6 +29,14 @@ logger = logging.getLogger(__name__)
 class AggregateSpatialVectorCube(AggregatePolygonSpatialResult):
     # TODO: This is a temporary class until vector cubes are fully implemented.
     # TODO: move to openeogeotrellis.vectorcube module
+
+    def __init__(self, csv_dir, regions, metadata=None, *, cleanup: bool = False, **kwargs):
+        """
+        :param cleanup: remove `csv_dir` when this result is no longer referenced (see `DirectoryCleanup`).
+            Only for directories created for this result.
+        """
+        super().__init__(csv_dir, regions=regions, metadata=metadata, **kwargs)
+        self._cleanup = DirectoryCleanup(csv_dir) if cleanup else None
 
     @classmethod
     def _check_features_and_labels(cls, features: List[List[float]], labels: List[int]):
@@ -183,5 +193,9 @@ class AggregateSpatialVectorCubeInMemory(AggregateSpatialVectorCube):
         # `toPandas` collects the (small) result in the driver.
         df = pyspark.sql.DataFrame(jdf, SparkSession.builder.getOrCreate()).toPandas()
         csv_dir = tempfile.mkdtemp(prefix="aggregate_spatial_in_memory_")
-        df.to_csv(os.path.join(csv_dir, "in_memory.csv"), index=False)
-        super().__init__(csv_dir, regions=regions, metadata=metadata, **kwargs)
+        try:
+            df.to_csv(os.path.join(csv_dir, "in_memory.csv"), index=False)
+        except BaseException:
+            shutil.rmtree(csv_dir, ignore_errors=True)
+            raise
+        super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True, **kwargs)
