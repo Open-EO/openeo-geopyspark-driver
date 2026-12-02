@@ -3,6 +3,7 @@ import logging
 import math
 import os
 import pathlib
+import re
 import sys
 from datetime import datetime
 from functools import partial
@@ -57,6 +58,10 @@ OLCI_TIE_AZIMUTH_BANDS = ["OAA", "SAA"]
 # points into account for interpolation, so that the tile is always fully covered by the
 # triangulation (avoiding NaN values near the tile edges due to extrapolation).
 OLCI_TIE_POINT_MARGIN = 0.5
+# OLCI per-detector characterisation variables in instrument_data.nc, with dimensions (bands, detectors);
+# exposed as per-pixel bands "<variable>_band_<1..21>" by looking them up through the detector_index variable
+OLCI_INSTRUMENT_DATA_FILE = "instrument_data.nc"
+OLCI_DETECTOR_BAND_PATTERN = re.compile(r"^(solar_flux|lambda0)_band_(\d+)$")
 
 
 logger = logging.getLogger(__name__)
@@ -1359,6 +1364,11 @@ def read_band(in_file, in_band, data_mask, get_data_array=True, var_index: Optio
         the NetCDF band and settings is a dict containing the band's metadata
         (_FillValue, name, dtype, units, etc.)
     """
+    if OLCI_DETECTOR_BAND_PATTERN.match(in_band):
+        return _read_olci_detector_band(
+            os.path.join(os.path.dirname(in_file), OLCI_INSTRUMENT_DATA_FILE), in_band, data_mask, get_data_array
+        )
+
     # can be used to get only the band settings or together with the data
     try:
         logger.debug(f"Reading {in_band} from file {in_file}")
@@ -1431,6 +1441,48 @@ def read_band(in_file, in_band, data_mask, get_data_array=True, var_index: Optio
         data_array = None
     dataset.close()
 
+    return data_array, settings
+
+
+def _read_olci_detector_band(instrument_data_file, in_band, data_mask, get_data_array=True):
+    """
+    Read an OLCI per-detector variable (e.g. "solar_flux_band_1") as a per-pixel band.
+
+    Variables like solar_flux and lambda0 in instrument_data.nc have dimensions (bands, detectors)
+    rather than (rows, columns); the detector_index variable maps each image pixel to the detector
+    that observed it, so the value of a pixel is variable[band - 1, detector_index[row, column]].
+
+    :return: Tuple of (data_array, settings), similar to `read_band`
+    """
+    variable, band_number = OLCI_DETECTOR_BAND_PATTERN.match(in_band).groups()
+    band_index = int(band_number) - 1
+
+    logger.debug(f"Reading {variable} for band {band_number} from file {instrument_data_file}")
+    with xr.open_dataset(instrument_data_file, mask_and_scale=False, cache=False) as dataset:
+        detector_values = dataset[variable]
+        if not 0 <= band_index < detector_values.sizes["bands"]:
+            raise ValueError(
+                f"Invalid band {in_band!r}: band number must be between 1 and {detector_values.sizes['bands']}"
+            )
+
+        fill_value = detector_values.attrs.get("_FillValue", -1.0)
+        settings = {k: v for k, v in detector_values.attrs.items() if k not in ("scale_factor", "add_offset")}
+        settings["_FillValue"] = float(fill_value)
+        settings["dtype"] = "float32"
+        settings["name"] = in_band
+
+        if not get_data_array:
+            return None, settings
+
+        lookup_table = detector_values.isel(bands=band_index).values.astype(np.float32)
+        # `where` converts to float, with NaN outside of the mask
+        detector_index_variable = dataset["detector_index"]
+        detector_index_fill_value = detector_index_variable.attrs.get("_FillValue", -1)
+        detector_index = detector_index_variable.where(data_mask, drop=True).values
+
+    valid = np.isfinite(detector_index) & (detector_index != detector_index_fill_value)
+    data_array = np.full(detector_index.shape, settings["_FillValue"], dtype=np.float32)
+    data_array[valid] = lookup_table[detector_index[valid].astype(np.int64)]
     return data_array, settings
 
 

@@ -577,6 +577,28 @@ def _create_synthetic_olci_product(path: Path) -> Path:
             "humidity": (("tie_rows", "tie_columns", "tie_pressure_levels"), humidity.astype(np.float32)),
         }
     ).to_netcdf(product / "tie_meteo.nc")
+
+    # per-detector values: (bands, detectors), looked up through a per-pixel detector_index
+    n_bands, n_detectors = 21, 8
+    detector_index = np.tile(np.arange(columns, dtype=np.int16) // (columns // n_detectors), (rows, 1))
+    detector_index[:, -1] = -1  # e.g. removed pixels
+    band_offsets = np.arange(n_bands, dtype=np.float32)[:, None]
+    detectors = np.arange(n_detectors, dtype=np.float32)[None, :]
+    xr.Dataset(
+        {
+            "detector_index": (("rows", "columns"), detector_index, {"_FillValue": np.int16(-1)}),
+            "solar_flux": (
+                ("bands", "detectors"),
+                1000.0 + 100.0 * band_offsets + detectors,
+                {"_FillValue": np.float32(-1.0)},
+            ),
+            "lambda0": (
+                ("bands", "detectors"),
+                400.0 + 10.0 * band_offsets + 0.1 * detectors,
+                {"_FillValue": np.float32(-1.0)},
+            ),
+        }
+    ).to_netcdf(product / "instrument_data.nc")
     return product
 
 
@@ -638,4 +660,57 @@ def test_tie_point_bands_not_supported_for_slstr():
     with pytest.raises(ValueError, match="only supported for OLCI"):
         create_s3_toa(
             SLSTR_PRODUCT_TYPE, Path("/does/not/exist"), ["tie_geometries:SZA"], [3.5, 50.5, 5.5, 51.5], digital_numbers=False, final_grid_resolution=0.05
+        )
+
+
+@pytest.mark.parametrize("reprojection_type", [DEFAULT_REPROJECTION_TYPE, REPROJECTION_TYPE_BINNING])
+def test_read_olci_detector_bands(tmp_path, reprojection_type):
+    product = _create_synthetic_olci_product(tmp_path)
+    resolution = 0.05
+    bbox = [3.5, 50.5, 5.5, 51.5]
+    band_names = ["solar_flux_band_1", "Oa01_radiance", "lambda0_band_21", "solar_flux_band_3"]
+
+    result = create_s3_toa(
+        OLCI_PRODUCT_TYPE,
+        product,
+        band_names,
+        bbox,
+        digital_numbers=False,
+        final_grid_resolution=resolution,
+        reprojection_type=reprojection_type,
+    )
+
+    _, tile_shape = create_final_grid(bbox, resolution=resolution)
+    assert result.shape == (len(band_names),) + tile_shape
+
+    solar_flux_1, radiance, lambda0_21, solar_flux_3 = result
+    valid = np.isfinite(radiance)
+    assert np.count_nonzero(valid) > 0
+    # each pixel gets the value of its detector (0..7) for the given band
+    for values, base, detector_step in [
+        (solar_flux_1, 1000.0, 1.0),
+        (lambda0_21, 600.0, 0.1),
+        (solar_flux_3, 1200.0, 1.0),
+    ]:
+        assert np.array_equal(np.isfinite(values), valid)
+        detectors = (values[valid] - base) / detector_step
+        if reprojection_type == DEFAULT_REPROJECTION_TYPE:
+            assert_allclose(detectors, np.round(detectors), atol=1e-3)
+        # binning averages values of neighbouring detectors
+        assert detectors.min() >= -1e-3 and detectors.max() <= 7 + 1e-3
+        assert len(np.unique(np.round(detectors))) > 1
+    # bands differ, detectors are the same
+    assert_allclose(solar_flux_3[valid] - solar_flux_1[valid], 200.0, atol=1e-3)
+
+
+def test_read_olci_detector_band_invalid_band_number(tmp_path):
+    product = _create_synthetic_olci_product(tmp_path)
+    with pytest.raises(ValueError, match="band number must be between 1 and 21"):
+        create_s3_toa(
+            OLCI_PRODUCT_TYPE,
+            product,
+            ["solar_flux_band_22"],
+            [3.5, 50.5, 5.5, 51.5],
+            digital_numbers=False,
+            final_grid_resolution=0.05,
         )

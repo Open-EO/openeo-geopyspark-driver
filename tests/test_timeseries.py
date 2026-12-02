@@ -258,6 +258,102 @@ def test_zonal_statistics_in_memory_with_jvm(imagecollection_with_two_bands_and_
     assert result.get_data() == expected == {"2017-09-25T11:37:00Z": [[1.0, 2.0]]}
 
 
+def _distributed_output_config(root: Path, **kwargs) -> dict:
+    return {
+        "aggregate_spatial_output_filesystem": "distributed",
+        # `file://` is resolved by the same Hadoop filesystem API as `s3a://`
+        "aggregate_spatial_distributed_output_root": f"file://{root}",
+        **kwargs,
+    }
+
+
+@pytest.mark.parametrize(
+    ["output_format", "expected_type"],
+    [("csv", "AggregateSpatialResultCSV"), ("parquet", "AggregateSpatialResultParquet")],
+)
+def test_zonal_statistics_distributed_output_with_jvm(
+    imagecollection_with_two_bands_and_one_date, tmp_path, output_format, expected_type
+):
+    from py4j.java_gateway import JavaClass
+
+    from openeogeotrellis.testing import gps_config_overrides
+    from openeogeotrellis.utils import get_jvm
+
+    if not isinstance(get_jvm().org.openeo.geotrellis.aggregate_polygon.AggregateOutputOptions, JavaClass):
+        pytest.skip("geotrellis-extensions jar without AggregateOutputOptions (#671)")
+
+    cube = imagecollection_with_two_bands_and_one_date
+    polygon = Polygon([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+    root = tmp_path / "distributed"
+    with gps_config_overrides(**_distributed_output_config(root, aggregate_spatial_output_format=output_format)):
+        result = cube.zonal_statistics(polygon, "mean")
+
+    assert type(result).__name__ == expected_type
+    assert result.get_data() == {"2017-09-25T11:37:00Z": [[1.0, 2.0]]}
+    assert list(root.iterdir()) == []
+
+
+def _fake_write_and_fetch(monkeypatch, output_dir) -> list:
+    """Replace the fetching of distributed output: only record what the JVM would be asked to write."""
+    from openeogeotrellis.util.aggregate_spatial_output import AggregateSpatialOutput
+
+    calls = []
+
+    def write_and_fetch(self, write):
+        write(*self.jvm_args())
+        calls.append(self)
+        return str(output_dir)
+
+    monkeypatch.setattr(AggregateSpatialOutput, "write_and_fetch", write_and_fetch)
+    return calls
+
+
+def test_zonal_statistics_distributed_output(imagecollection_with_two_bands_and_one_date, monkeypatch, tmp_path):
+    from unittest import mock
+
+    from openeogeotrellis.testing import gps_config_overrides
+    from openeogeotrellis.vectorcube import AggregateSpatialResultCSV
+
+    cube = imagecollection_with_two_bands_and_one_date
+    polygon = Polygon([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+    jvm_adapter = mock.MagicMock()
+    monkeypatch.setattr(GeopysparkDataCube, "_compute_stats_geotrellis", lambda self: jvm_adapter)
+    outputs = _fake_write_and_fetch(monkeypatch, tmp_path)
+
+    with gps_config_overrides(**_distributed_output_config(Path("/tmp/root"))):
+        result = cube.zonal_statistics(polygon, "mean")
+
+    assert type(result) is AggregateSpatialResultCSV
+    assert result._csv_dir == str(tmp_path)
+    args = jvm_adapter.compute_generic_timeseries_from_datacube.call_args.args
+    assert args[-3:] == (outputs[0].path, "csv", "distributed")
+    assert outputs[0].path.startswith("file:///tmp/root/")
+
+
+def test_zonal_statistics_points_output_options(imagecollection_with_two_bands_and_one_date, monkeypatch):
+    from unittest import mock
+
+    from openeogeotrellis.testing import gps_config_overrides
+    from openeogeotrellis.vectorcube import AggregateSpatialResultCSV, AggregateSpatialResultParquet
+
+    cube = imagecollection_with_two_bands_and_one_date
+    points = GeometryCollection([Point(0.5, 0.5)])
+    jvm_adapter = mock.MagicMock()
+    monkeypatch.setattr(GeopysparkDataCube, "_compute_stats_geotrellis", lambda self: jvm_adapter)
+
+    result = cube.zonal_statistics(points, "mean")
+    assert type(result) is AggregateSpatialResultCSV
+    args = jvm_adapter.compute_generic_timeseries_from_datacube.call_args.args
+    assert args[:4] == ("mean", mock.ANY, ["POINT (0.5 0.5)"], "EPSG:4326")
+    assert len(args) == 5
+
+    with gps_config_overrides(aggregate_spatial_output_format="parquet"):
+        result = cube.zonal_statistics(points, "mean")
+    assert type(result) is AggregateSpatialResultParquet
+    args = jvm_adapter.compute_generic_timeseries_from_datacube.call_args.args
+    assert args[-2:] == ("parquet", "file")
+
+
 def get_near_and_far_polygon_geometry_collection():
     polygon1 = Polygon(shell=[
         (0.0, 0.0),
