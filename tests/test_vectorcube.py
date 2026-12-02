@@ -487,6 +487,22 @@ def test_aggregate_spatial_in_memory_result_removes_its_temp_dir(monkeypatch):
     assert not directory.exists()
 
 
+def test_aggregate_spatial_vector_cube_in_memory_removes_its_temp_dir(monkeypatch):
+    import pandas as pd
+
+    _in_memory_dataframe(monkeypatch, pd.DataFrame({"feature_index": [0, 1], "band_0": [1.0, 2.0]}))
+
+    result = AggregateSpatialVectorCubeInMemory(MagicMock(), regions=_regions())
+    directory = Path(result._csv_dir)
+    assert directory.exists()
+    # the lazily written CSV also ends up in (and is removed with) the temp dir
+    assert Path(result._csv_path()).parent == directory
+
+    del result
+    gc.collect()
+    assert not directory.exists()
+
+
 def test_aggregate_spatial_in_memory_result_removes_temp_dir_when_writing_fails(monkeypatch, tmp_path):
     import pandas as pd
 
