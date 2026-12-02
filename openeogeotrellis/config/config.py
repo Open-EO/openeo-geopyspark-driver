@@ -114,6 +114,10 @@ class GpsBackendConfig(OpenEoBackendConfig):
 
     setup_kerberos_auth: bool = not _is_kube_deploy
 
+    # Schedule Sentinel Hub batch processes and partial job results as job dependencies in `start_job`.
+    # This runs a dry run of the process graph (with JVM usage) at job start.
+    job_dependencies_enabled: bool = not _is_kube_deploy
+
     # TODO: possible to disable enrichment by default?
     # TODO: bad config name: enrichment is not only about opensearch anymore (it's even being phased out completely)
     opensearch_enrich: bool = True

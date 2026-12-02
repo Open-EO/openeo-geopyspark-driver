@@ -1716,6 +1716,15 @@ class GpsBatchJobs(backend.BatchJobs):
             elastic_job_registry=elastic_job_registry,
         )
 
+        self._dry_run_backend_implementation: Optional[backend.OpenEoBackendImplementation] = None
+
+    def set_dry_run_backend_implementation(self, backend_implementation: backend.OpenEoBackendImplementation):
+        """
+        Use this (already built) backend implementation in the `start_job` dry run,
+        instead of constructing a new `GeoPySparkBackendImplementation` (which needs a JVM).
+        """
+        self._dry_run_backend_implementation = backend_implementation
+
     def set_default_sentinel_hub_credentials(self, client_id: str, client_secret: str):
         self._default_sentinel_hub_client_id = client_id
         self._default_sentinel_hub_client_secret = client_secret
@@ -1914,7 +1923,9 @@ class GpsBatchJobs(backend.BatchJobs):
                 # Writes must happen on options_object since job_options is already parsed
                 options.image_name = image_name
 
-        if (dependencies is None
+        if (
+            get_backend_config().job_dependencies_enabled
+            and dependencies is None
             and job_info.get("dependency_status")
             not in [
                 DEPENDENCY_STATUS.AWAITING,
@@ -2326,7 +2337,8 @@ class GpsBatchJobs(backend.BatchJobs):
                 "user": User(user_id),
                 # TODO #285: use original GeoPySparkBackendImplementation instead of recreating a new one
                 #           or at least set all GeoPySparkBackendImplementation arguments correctly (e.g. through a config)
-                "backend_implementation": GeoPySparkBackendImplementation(
+                "backend_implementation": self._dry_run_backend_implementation
+                or GeoPySparkBackendImplementation(
                     use_job_registry=False,
                 ),
             }
@@ -2406,6 +2418,9 @@ class GpsBatchJobs(backend.BatchJobs):
                 return False
             # Same resolution as `apply_process`: anything not found in the backend registry
             # (e.g. "user" namespace or remote URL namespace) is a user-defined process.
+            # On the lite webapp (no JVM) the process registry lacks the processes generated
+            # by CubeProcessRegistry, so graphs using them are never considered small there.
+            # Accepted: they fall back to the default job options, which is the safe direction.
             if not process_registry.contains(process_id, namespace=node.get("namespace") or "backend"):
                 return False
 

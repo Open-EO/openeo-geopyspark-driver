@@ -1,14 +1,14 @@
 """
 Lightweight REST API server for Kubernetes that does NOT start a SparkContext.
 
-This is intended to serve light-weight endpoints (e.g. /conformance, /collections,
-/processes) on dedicated pods. A load balancer routes those requests here, while
-heavier requests that require a SparkContext (e.g. POST /jobs/<id>/results) are
-routed to pods started via kube.py.
+This is intended to serve endpoints that do not evaluate a process graph on Spark
+(e.g. /collections, /jobs, POST /jobs/<id>/results) on dedicated pods.
+A load balancer routes those requests here, while requests that require a SparkContext
+(e.g. POST /result) are routed to pods started via kube.py.
 
 Because GeoPySparkBackendImplementation.__init__ calls get_jvm() and
 SparkContext.getOrCreate() unconditionally, we define a subclass here that
-skips those calls and omits GpsBatchJobs entirely.
+skips those calls.
 """
 
 import logging
@@ -32,8 +32,11 @@ log = logging.getLogger(__name__)
 def create_lite_backend_implementation():
     """
     Build a backend implementation that is safe to construct without a SparkContext
-    or JVM. GpsBatchJobs (which requires both) is intentionally omitted.
+    or JVM.
     """
+    if get_backend_config().setup_kerberos_auth:
+        raise RuntimeError("setup_kerberos_auth requires a JVM and is not supported on the lite webapp")
+
     from openeo_driver import backend as openeo_driver_backend
     from openeo_driver.util.http import requests_with_retry
 
@@ -56,6 +59,9 @@ def create_lite_backend_implementation():
         """
         Subclass of GeoPySparkBackendImplementation that skips JVM/Spark
         initialisation so it can run in a lightweight pod.
+
+        No JVM, so `GpsProcessing` lacks the `CubeProcessRegistry` processes.
+        Jobs using them never get `small_job_options` when started here.
         """
 
         def __init__(self):
@@ -77,7 +83,7 @@ def create_lite_backend_implementation():
             batch_jobs = GpsBatchJobs(
                 catalog=catalog,
                 udf_runtimes=udf_runtimes,
-                jvm=None,  # No JVM in lite pods; start_job will not be called here
+                jvm=None,
                 vault=vault,
                 elastic_job_registry=elastic_job_registry,
                 requests_session=requests_session,
@@ -92,6 +98,8 @@ def create_lite_backend_implementation():
                 processing=GpsProcessing(),
                 udf_runtimes=udf_runtimes,
             )
+            # The start_job dry run must not build a new GeoPySparkBackendImplementation (needs a JVM).
+            batch_jobs.set_dry_run_backend_implementation(self)
 
             # Spark fields. These are set by GeoPySparkBackendImplementation.__init__ normally;
             # provide safe defaults so any inherited method that reads them won't crash.
