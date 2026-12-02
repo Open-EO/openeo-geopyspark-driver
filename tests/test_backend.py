@@ -1681,6 +1681,41 @@ class TestGpsBatchJobs:
         assert job.get("results_metadata_uri") == f"s3://{mock_s3_bucket.name}/batch_jobs/{job_id}/job_metadata.json"
         assert job["infra_id"] == "my-test-dev"
 
+    @pytest.mark.parametrize("job_dependencies_enabled", [False, True])
+    @mock.patch("kubernetes.config.load_kube_config", return_value=mock.MagicMock())
+    @mock.patch("kubernetes.config.load_incluster_config", return_value=mock.MagicMock())
+    @mock.patch("kubernetes.client.CoreV1Api.read_namespaced_pod", return_value=mock.MagicMock())
+    @mock.patch("kubernetes.client.CustomObjectsApi.create_namespaced_custom_object", return_value=mock.MagicMock())
+    @mock.patch(
+        "kubernetes.client.CustomObjectsApi.get_namespaced_custom_object",
+        return_value={"status": {"applicationState": {"state": K8S_SPARK_APP_STATE.SUBMITTED}}},
+    )
+    def test_start_k8s_job_dependencies_enabled(
+        self,
+        mock_get_spark_pod_status,
+        mock_create_spark_pod,
+        mock_get_pod_image,
+        mock_k8s_config_incluster_config,
+        mock_k8s_config_load_kube_config,
+        kube_no_zk,
+        backend_implementation,
+        job_registry,
+        mock_s3_bucket,
+        fast_sleep,
+        job_dependencies_enabled,
+    ):
+        batch_jobs = backend_implementation.batch_jobs
+        with gps_config_overrides(job_dependencies_enabled=job_dependencies_enabled), mock.patch.object(
+            batch_jobs, "_schedule_and_get_dependencies", return_value=[]
+        ) as schedule_and_get_dependencies:
+            self._create_dummy_batch_job(backend_implementation, self._dummy_user)
+            job_id, job = next(iter(job_registry.db.items()))
+            batch_jobs.start_job(job_id, self._dummy_user)
+
+        assert schedule_and_get_dependencies.called is job_dependencies_enabled
+        assert job["status"] == JOB_STATUS.QUEUED
+        mock_create_spark_pod.assert_called_once()
+
     @mock.patch("kubernetes.config.load_kube_config", return_value=mock.MagicMock())
     @mock.patch("kubernetes.config.load_incluster_config", return_value=mock.MagicMock())
     @mock.patch("kubernetes.client.CoreV1Api.read_namespaced_pod", return_value=mock.MagicMock())

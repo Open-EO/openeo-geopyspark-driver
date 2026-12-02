@@ -1914,7 +1914,9 @@ class GpsBatchJobs(backend.BatchJobs):
                 # Writes must happen on options_object since job_options is already parsed
                 options.image_name = image_name
 
-        if (dependencies is None
+        if (
+            get_backend_config().job_dependencies_enabled
+            and dependencies is None
             and job_info.get("dependency_status")
             not in [
                 DEPENDENCY_STATUS.AWAITING,
