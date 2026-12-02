@@ -6,6 +6,7 @@ from openeo_driver.workspace import DiskWorkspace
 
 from openeogeotrellis.workspace import StacApiWorkspace
 from openeogeotrellis.config import GpsBackendConfig
+from openeogeotrellis.config.job_option_tuning import JobOptionTuning, MaxExecutorsTuning, SmallJobCriteria
 from openeogeotrellis.workspace import ObjectStorageWorkspace
 
 oidc_providers = [
@@ -121,13 +122,17 @@ config = GpsBackendConfig(
             "udf_runtime_libraries": {"numpy": "2.3.3", "pandas": "2.3.3"},
         },
     ],
-    small_job_options={"max-executors": 5},
-    small_job_included_collections=[
-        "SENTINEL2_L2A",
-        "SENTINEL2_L1C",
-        "COPERNICUS_30",
-        "COPERNICUS_90",
-        "ESA_WORLDCOVER_10M_2020_V1",
-        "ESA_WORLDCOVER_10M_2021_V2",
-    ],
+    job_option_tuning=JobOptionTuning(
+        small_job=SmallJobCriteria(
+            included_collections=[
+                "SENTINEL2_L2A",
+                "SENTINEL2_L1C",
+                "COPERNICUS_30",
+                "COPERNICUS_90",
+                "ESA_WORLDCOVER_10M_2020_V1",
+                "ESA_WORLDCOVER_10M_2021_V2",
+            ],
+        ),
+        max_executors=MaxExecutorsTuning(enabled=True, small_job_max_executors=5),
+    ),
 )

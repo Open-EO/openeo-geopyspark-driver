@@ -22,7 +22,7 @@ import openeogeotrellis.integrations.freeipa
 from openeo_driver.views import OPENEO_API_VERSION_DEFAULT
 from openeogeotrellis import sentinel_hub
 from openeogeotrellis.config import get_backend_config
-from openeogeotrellis.job_options import JobOptions
+from openeogeotrellis.job_options import JOB_OPTION_DISABLE, JobOptions
 from openeogeotrellis.udf import UDF_PYTHON_DEPENDENCIES_ARCHIVE_NAME, UDF_PYTHON_DEPENDENCIES_FOLDER_NAME
 from openeogeotrellis.udf.udf_runtime_images import UdfRuntimeImageRepository
 from openeogeotrellis.util.byteunit import byte_string_as
@@ -528,7 +528,11 @@ class YARNBatchJobRunner:
                 docker_mounts=docker_mounts,
                 udf_python_dependencies_archive_path=str(job_work_dir / UDF_PYTHON_DEPENDENCIES_ARCHIVE_NAME),
                 propagatable_web_app_driver_envars=os.environ.get("OPENEO_PROPAGATABLE_WEB_APP_DRIVER_ENVARS", ""),
-                python_max_memory=str(byte_string_as(options.python_memory)) if options.python_memory else "-1",
+                python_max_memory=(
+                    str(byte_string_as(options.python_memory))
+                    if options.python_memory and options.python_memory != JOB_OPTION_DISABLE
+                    else "-1"
+                ),
                 spark_eventlog_dir=backend_config.batch_spark_eventlog_dir,
                 spark_history_fs_logdirectory=backend_config.batch_spark_history_fs_logdirectory,
                 spark_yarn_historyserver_address=backend_config.batch_spark_yarn_historyserver_address,

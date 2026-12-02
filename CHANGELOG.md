@@ -12,7 +12,14 @@ without compromising stable operations.
 
 <!-- start-of-changelog -->
 
-## In progress: 0.74.0
+## In progress: 0.75.0
+
+- Automatic tuning of performance job options (`openeogeotrellis.job_option_tuning`), configured through the new backend config `job_option_tuning`:
+  a job profile (process graph, collections, estimated input pixels) is combined with resource hints (per process in backend config, per collection in `_vito.resources` of the layer catalog, with `_vito.data_source.type` fallbacks) and enabled tuners set the job options.
+  Tuners: `max_executors` and `memory` (small jobs without Python: `python-memory: disable`, `executor-memory: 1400m`, `executor-memoryOverhead: 600m` or more when hinted, e.g. `predict_onnx`).
+- YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
+
+## 0.74.0
 
 - Kubernetes batch jobs: new base template `sparkapplication_podtemplate_base.yaml.j2` that configures the driver and executor pods through pod templates (`spec.{driver,executor}.template`) instead of the spark-operator's mutating pod webhook.
   A deployment opts in by having its `sparkapplication.yaml.j2` extend it instead of `sparkapplication_template.yaml.j2`; it has the same blocks, but block overrides start at column 0. Each pod only gets the volumes it mounts, and findings

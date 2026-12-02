@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import logging
 import os
 from pathlib import Path
 from typing import List, Optional, Union, Dict
@@ -15,6 +16,7 @@ from openeo_driver.util.auth import ClientCredentials
 from openeo_driver.utils import smart_bool
 
 from openeogeotrellis import get_backend_version
+from openeogeotrellis.config.job_option_tuning import JobOptionTuning
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.config.integrations.calrissian_config import CalrissianConfig
 
@@ -24,6 +26,8 @@ from openeogeotrellis.deploy import (
     build_gps_backend_deploy_metadata,
     find_geotrellis_jars,
 )
+
+_log = logging.getLogger(__name__)
 
 
 def _default_capabilities_deploy_metadata() -> dict:
@@ -281,15 +285,14 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     default_max_executors: int = 100
 
-    # More small_job_* info here: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
-    # Empty dict disables (default). E.g. `{"max-executors": 5}`.
-    # On Kubernetes, keep max-executors >= minExecutors (2) of the SparkApplication.
-    small_job_options: dict = attrs.Factory(dict)
-    small_job_max_nodes: int = 5
-    small_job_max_estimated_input_pixel: float = 1_000_000
-    # Only collections that are very reliable can get the small_job_options.
-    # E.g. `["SENTINEL2_L2A", "COPERNICUS_30"]`.
-    small_job_included_collections: List[str] = attrs.Factory(list)
+    # Automatic tuning of performance related job options, see `openeogeotrellis.job_option_tuning`.
+    job_option_tuning: JobOptionTuning = attrs.Factory(JobOptionTuning)
+
+    # Deprecated and ignored, replaced by `job_option_tuning`.
+    small_job_options: Optional[dict] = None
+    small_job_max_nodes: Optional[int] = None
+    small_job_max_estimated_input_pixel: Optional[float] = None
+    small_job_included_collections: Optional[List[str]] = None
 
     default_driver_memory: str = "8G"
 

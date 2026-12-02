@@ -10,6 +10,7 @@ from copy import deepcopy
 from typing import Union
 from unittest.mock import MagicMock
 
+import attrs
 import dirty_equals
 import kubernetes.client.exceptions
 import mock
@@ -39,6 +40,14 @@ from openeogeotrellis.backend import (
     GpsUdfRuntimes,
 )
 from openeogeotrellis.job_results.result_metadata import CollectNodesVisitor
+from openeogeotrellis.config.job_option_tuning import (
+    JobOptionTuning,
+    MaxExecutorsTuning,
+    MemoryTuning,
+    SmallJobCriteria,
+)
+from openeogeotrellis.job_option_tuning import TUNERS, JobProfile, MaxExecutorsTuner, determine_auto_job_options
+from openeogeotrellis.job_options import JobOptions
 from openeogeotrellis.config import GpsBackendConfig, get_backend_config
 from openeogeotrellis.config.s3_config import S3Config
 from openeogeotrellis.geopysparkcubemetadata import Band
@@ -322,19 +331,26 @@ class TestSmallJobOptions:
         )
 
     def _determine(self, backend_implementation, process_graph: dict):
-        return backend_implementation.batch_jobs._determine_small_job_options(
+        return backend_implementation.batch_jobs._determine_auto_job_options(
             process_graph=process_graph,
             api_version=self._API_VERSION,
             dry_run=self._dry_run(backend_implementation, process_graph),
             logger_adapter=self._LOGGER_ADAPTER,
         )
 
-    def _check(self, backend_implementation, process_graph: dict) -> bool:
-        return backend_implementation.batch_jobs._check_small_job(
+    def _profile(self, backend_implementation, process_graph: dict, dry_run=None) -> JobProfile:
+        batch_jobs = backend_implementation.batch_jobs
+        return JobProfile(
             process_graph=process_graph,
-            api_version=self._API_VERSION,
-            dry_run=self._dry_run(backend_implementation, process_graph),
+            dry_run=dry_run or self._dry_run(backend_implementation, process_graph),
+            process_registry=GpsProcessing().get_process_registry(api_version=self._API_VERSION),
+            estimate_input_pixel=lambda env, sc: GpsProcessing().calculate_estimated_input_pixel(env, sc, strict=True),
+            get_collection_metadata=batch_jobs._catalog.get_collection_metadata,
+            tuning=get_backend_config().job_option_tuning,
         )
+
+    def _check(self, backend_implementation, process_graph: dict) -> bool:
+        return self._profile(backend_implementation, process_graph).is_small_job
 
     def test_lazy_dry_run(self, backend_implementation):
         batch_jobs = backend_implementation.batch_jobs
@@ -352,12 +368,7 @@ class TestSmallJobOptions:
     def test_no_dry_run_when_too_many_nodes(self, backend_implementation):
         process_graph = self._load_collection_graph(self.SMALL_EXTENT, extra_nodes=9)
         dry_run = mock.Mock()
-        assert (
-            backend_implementation.batch_jobs._check_small_job(
-                process_graph=process_graph, api_version=self._API_VERSION, dry_run=dry_run
-            )
-            is False
-        )
+        assert self._profile(backend_implementation, process_graph, dry_run=dry_run).is_small_job is False
         dry_run.assert_not_called()
 
     def test_small_job(self, backend_implementation):
@@ -371,8 +382,8 @@ class TestSmallJobOptions:
         assert self._check(backend_implementation, process_graph) is False
 
     def test_too_many_nodes(self, backend_implementation):
-        max_nodes = get_backend_config().small_job_max_nodes
-        # A job is small when it has fewer than `small_job_max_nodes` nodes
+        max_nodes = get_backend_config().job_option_tuning.small_job.max_nodes
+        # A job is small when it has fewer than `max_nodes` nodes
         process_graph = self._load_collection_graph(self.SMALL_EXTENT, extra_nodes=max_nodes - 2)
         assert len(CollectNodesVisitor().accept_process_graph(deepcopy(process_graph)).nodes) == max_nodes - 1
         assert self._determine(backend_implementation, process_graph) == {"max-executors": 5}
@@ -450,17 +461,151 @@ class TestSmallJobOptions:
         assert self._determine(backend_implementation, process_graph) == {}
 
     def test_disabled(self, backend_implementation):
-        with gps_config_overrides(small_job_options={}):
+        with gps_config_overrides(job_option_tuning=JobOptionTuning()):
             assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {}
 
     def test_custom_config(self, backend_implementation):
-        with gps_config_overrides(
-            small_job_options={"max-executors": 3, "executor-memory": "1G"}, small_job_max_estimated_input_pixel=1e12
-        ):
+        tuning = JobOptionTuning(
+            small_job=SmallJobCriteria(max_estimated_input_pixel=1e12, included_collections=["COPERNICUS_30"]),
+            max_executors=MaxExecutorsTuning(enabled=True, small_job_max_executors=3),
+        )
+        with gps_config_overrides(job_option_tuning=tuning):
             assert self._determine(backend_implementation, self._load_collection_graph(self.LARGE_EXTENT)) == {
-                "max-executors": 3,
-                "executor-memory": "1G",
+                "max-executors": 3
             }
+
+    def test_deprecated_config_ignored(self, backend_implementation, caplog):
+        with gps_config_overrides(small_job_options={"max-executors": 99}):
+            assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {
+                "max-executors": 5
+            }
+        assert "Ignoring deprecated backend config ['small_job_options']" in caplog.text
+
+
+class TestMemoryTuning:
+    EXTENT = {"west": 5.0, "south": 51.0, "east": 5.01, "north": 51.01}
+    EXPECTED = {"python-memory": "disable", "executor-memory": "1400m", "executor-memoryOverhead": "600m"}
+
+    @staticmethod
+    def _tuning(**kwargs) -> JobOptionTuning:
+        base = get_backend_config().job_option_tuning
+        return attrs.evolve(
+            base, max_executors=MaxExecutorsTuning(enabled=False), memory=MemoryTuning(enabled=True), **kwargs
+        )
+
+    @staticmethod
+    def _graph(extra: dict = None) -> dict:
+        process_graph = TestSmallJobOptions._load_collection_graph(TestMemoryTuning.EXTENT)
+        if extra:
+            del process_graph["lc"]["result"]
+            process_graph.update(extra)
+        return process_graph
+
+    def _determine(self, backend_implementation, process_graph):
+        return TestSmallJobOptions()._determine(backend_implementation, process_graph)
+
+    def test_small_job_without_python(self, backend_implementation):
+        with gps_config_overrides(job_option_tuning=self._tuning()):
+            assert self._determine(backend_implementation, self._graph()) == self.EXPECTED
+
+    def test_both_tuners(self, backend_implementation):
+        tuning = attrs.evolve(self._tuning(), max_executors=MaxExecutorsTuning(enabled=True))
+        with gps_config_overrides(job_option_tuning=tuning):
+            assert self._determine(backend_implementation, self._graph()) == {**self.EXPECTED, "max-executors": 5}
+
+    def test_not_small(self, backend_implementation):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.LARGE_EXTENT)
+        with gps_config_overrides(job_option_tuning=self._tuning()):
+            assert self._determine(backend_implementation, process_graph) == {}
+
+    def test_sar_backscatter_uses_python(self, backend_implementation):
+        process_graph = self._graph(
+            {"sar": {"process_id": "sar_backscatter", "arguments": {"data": {"from_node": "lc"}}, "result": True}}
+        )
+        with gps_config_overrides(job_option_tuning=self._tuning()):
+            assert self._determine(backend_implementation, process_graph) == {}
+
+    def test_predict_onnx_overhead_hint(self, backend_implementation):
+        process_graph = self._graph(
+            {
+                "onnx": {
+                    "process_id": "predict_onnx",
+                    "arguments": {"data": {"from_node": "lc"}, "model": "https://model.test/m.onnx"},
+                    "result": True,
+                }
+            }
+        )
+        with gps_config_overrides(job_option_tuning=self._tuning(), default_executor_memoryOverhead="3G"):
+            assert self._determine(backend_implementation, process_graph) == {
+                **self.EXPECTED,
+                "executor-memoryOverhead": "3072m",
+            }
+
+    @pytest.mark.parametrize(
+        ["resources", "data_source_type", "expected"],
+        [
+            ({"min_executor_memory_overhead": "1G"}, None, {"executor-memoryOverhead": "1024m"}),
+            ({"uses_python": True}, None, {}),
+            (None, "file-s3", {}),
+            (None, "file-s5p", {}),
+            # Explicit catalog hints win over the data source type fallback
+            ({"uses_python": False}, "file-s3", {"executor-memoryOverhead": "600m"}),
+        ],
+    )
+    def test_collection_hints(self, backend_implementation, resources, data_source_type, expected):
+        catalog = backend_implementation.batch_jobs._catalog
+        metadata = deepcopy(catalog.get_collection_metadata("COPERNICUS_30"))
+        vito = metadata.setdefault("_vito", {})
+        if resources is not None:
+            vito["resources"] = resources
+        if data_source_type:
+            vito.setdefault("data_source", {})["type"] = data_source_type
+        with gps_config_overrides(job_option_tuning=self._tuning()), mock.patch.object(
+            catalog, "get_collection_metadata", return_value=metadata
+        ):
+            assert self._determine(backend_implementation, self._graph()) == (
+                {**self.EXPECTED, **expected} if expected else {}
+            )
+
+    def test_merged_collection_hints(self, backend_implementation):
+        catalog = backend_implementation.batch_jobs._catalog
+        real = catalog.get_collection_metadata
+
+        def get_metadata(collection_id):
+            if collection_id == "COPERNICUS_30":
+                return {"_vito": {"data_source": {"merged_collections": ["A", "B"]}}}
+            return {"_vito": {"data_source": {"type": "file-s3" if collection_id == "B" else "stac"}}}
+
+        with gps_config_overrides(job_option_tuning=self._tuning()), mock.patch.object(
+            catalog, "get_collection_metadata", side_effect=get_metadata
+        ):
+            assert self._determine(backend_implementation, self._graph()) == {}
+
+    def test_failure_means_no_tuning(self, backend_implementation):
+        catalog = backend_implementation.batch_jobs._catalog
+        with gps_config_overrides(job_option_tuning=self._tuning()), mock.patch.object(
+            catalog, "get_collection_metadata", side_effect=RuntimeError("boom")
+        ):
+            assert self._determine(backend_implementation, self._graph()) == {}
+
+    def test_tuners_own_disjoint_options(self):
+        owned = [o for t in TUNERS for o in t.owned_options]
+        assert len(owned) == len(set(owned))
+        assert set(owned) <= JobOptions.performance_options()
+
+    def test_conflicting_tuners_means_no_tuning(self, backend_implementation):
+        class Conflicting(MaxExecutorsTuner):
+            name = "conflicting"
+
+        tuning = attrs.evolve(self._tuning(), max_executors=MaxExecutorsTuning(enabled=True))
+        with gps_config_overrides(job_option_tuning=tuning):
+            profile = TestSmallJobOptions()._profile(backend_implementation, self._graph())
+            options = determine_auto_job_options(
+                profile=profile,
+                logger_adapter=TestSmallJobOptions._LOGGER_ADAPTER,
+                tuners=[MaxExecutorsTuner(), Conflicting()],
+            )
+        assert options == {}
 
 
 def test_extra_validation_layer_too_large_copernicus_30(backend_implementation):
