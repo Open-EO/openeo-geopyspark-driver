@@ -1,4 +1,5 @@
 import datetime as dt
+import time
 from pathlib import PurePath, Path
 from typing import Set, List
 from urllib.parse import urlparse
@@ -309,6 +310,60 @@ def test_merge_into_existing(
         if merge_options.merge_derived_from_links
         else []
     )
+
+
+def test_merge_into_existing_does_not_rewrite_existing_items(tmp_path, mock_s3_client, mock_s3_bucket):
+    test_region = "waw3-1"
+    merge = PurePath("some/target/collection.json")
+    bucket = mock_s3_bucket.name
+
+    source_directory = tmp_path / "src"
+    source_directory.mkdir()
+    existing_asset_paths = []
+    for name in ["existing_1.tif", "existing_2.tif"]:
+        path = source_directory / name
+        path.write_text(f"{name}\n")
+        existing_asset_paths.append(str(path))
+    new_asset_path = source_directory / "new.tif"
+    new_asset_path.write_text("new.tif\n")
+
+    existing_collection = _collection(
+        root_path=source_directory / "existing_collection",
+        collection_id="existing_collection",
+        asset_hrefs=existing_asset_paths,
+    )
+    new_collection = _collection(
+        root_path=source_directory / "new_collection",
+        collection_id="new_collection",
+        asset_hrefs=[str(new_asset_path)],
+    )
+
+    workspace = ObjectStorageWorkspace(bucket, region=test_region)
+    workspace.merge(existing_collection, target=merge)
+
+    def existing_item_objects() -> dict:
+        objects = mock_s3_client.list_objects_v2(Bucket=bucket, Prefix=f"{merge}_items/existing_")["Contents"]
+        return {obj["Key"]: (obj["ETag"], obj["LastModified"]) for obj in objects if obj["Key"].endswith(".json")}
+
+    before = existing_item_objects()
+    assert set(before) == {f"{merge}_items/existing_1.tif.json", f"{merge}_items/existing_2.tif.json"}
+
+    time.sleep(1.1)  # LastModified has second resolution; ensures a byte-identical rewrite is detected as well
+    workspace.merge(new_collection, target=merge)
+
+    assert existing_item_objects() == before
+
+    exported_collection = Collection.from_file(f"s3://{bucket}/{merge}", stac_io=CustomStacIO(test_region))
+    assert sorted(item.id for item in exported_collection.get_items()) == [
+        "existing_1.tif",
+        "existing_2.tif",
+        "new.tif",
+    ]
+    assert exported_collection.validate_all() == 3
+
+    new_item = exported_collection.get_item("new.tif")
+    assert new_item.get_self_href() == f"s3://{bucket}/{merge}_items/new.tif.json"
+    assert new_item.collection_id == exported_collection.id
 
 
 @pytest.mark.parametrize(

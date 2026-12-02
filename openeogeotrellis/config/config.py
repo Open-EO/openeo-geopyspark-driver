@@ -98,6 +98,15 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # Intermediate file format of `aggregate_spatial` results: "csv" (default) or "parquet".
     aggregate_spatial_output_format: str = "csv"
 
+    # Where the JVM writes the intermediate `aggregate_spatial` output:
+    # "file" (default): a directory on the local/shared volume,
+    # "distributed": a directory below `aggregate_spatial_distributed_output_root` on the Spark filesystem
+    # (no shared volume needed), which is fetched through Spark (using its `fs.s3a.*` configuration) and cleaned up.
+    aggregate_spatial_output_filesystem: str = "file"
+
+    # Root (URI) for "distributed" `aggregate_spatial` output, e.g. "s3a://openeo-tmp/aggregate_spatial".
+    aggregate_spatial_distributed_output_root: Optional[str] = None
+
     # `aggregate_spatial` with at most this number of polygons collects the result in memory
     # instead of writing files (0 disables).
     aggregate_spatial_in_memory_max_polygons: int = 0
@@ -160,6 +169,10 @@ class GpsBackendConfig(OpenEoBackendConfig):
     #   for synchronous processing. Can they be eliminated?
     default_usage_cpu_seconds: float = 1.5 * 3600
     default_usage_byte_seconds: float = 3 * 1024 * 1024 * 1024 * 3600
+    # Usage charged by the job tracker for a finished batch job when Prometheus has no CPU or memory usage for it
+    # (e.g. very short-lived pods).
+    job_tracker_fallback_usage_cpu_seconds: float = 0.5 * 3600
+    job_tracker_fallback_usage_byte_seconds: float = 1.5 * 1024 * 1024 * 1024 * 3600
     report_usage_sentinelhub_pus: bool = True
     batch_job_base_fee_credits: Optional[float] = None
     use_new_billing_system: bool = False
