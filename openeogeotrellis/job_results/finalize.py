@@ -181,8 +181,20 @@ def finalize_job(
                 keys.add(temp_key)
                 return temp_key
 
+            def to_stac10_asset(item: dict, asset: dict) -> dict:
+                # STAC 1.0 style asset: item level fields are copied onto the asset
+                asset = dict(asset)
+                properties = item.get("properties") or {}
+                for field in ("datetime", "start_datetime", "end_datetime"):
+                    if properties.get(field) is not None:
+                        asset.setdefault(field, properties[field])
+                for field in ("geometry", "bbox"):
+                    if item.get(field) is not None:
+                        asset.setdefault(field, item[field])
+                return asset
+
             assets = {
-                unique_key(asset_key, asset.get("href", None)): asset
+                unique_key(asset_key, asset.get("href", None)): to_stac10_asset(item, asset)
                 for item in written_items.values()
                 for asset_key, asset in item.get("assets", {}).items()
             }

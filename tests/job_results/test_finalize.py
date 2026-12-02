@@ -7,10 +7,9 @@ import pytest
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.save_result import JSONResult, SaveResult
 from openeo_driver.util.utm import area_in_square_meters
-from shapely.geometry import box, shape
+from shapely.geometry import box, mapping, shape
 
 from openeogeotrellis.job_results.finalize import finalize_job, write_failure_metadata
-from openeogeotrellis.job_results.items import WrittenAsset, WrittenItem, build_items
 from openeogeotrellis.job_results.settings import JobResultsSettings, ResultCubeMetadata
 
 
@@ -293,18 +292,24 @@ def test_result_extent_accounts_for_tile_grid_padding(tmp_path, stac11_mode, til
     class _TiledResult(SaveResult):
         def write_assets(self, directory):
             bounds = [(2, 51, 3, 52), (4, 53, 5, 54)]
-            return build_items(
-                [
-                    WrittenItem(
-                        id=f"tile-{i}",
-                        crs=4326,
-                        bbox=bbox,
-                        assets=[WrittenAsset(key="data", path=f"tile-{i}.tif", proj_bbox=bbox, proj_epsg=4326)],
-                    )
-                    for i, bbox in enumerate(bounds)
-                ],
-                format_type="image/tiff",
-            )
+            return {
+                f"tile-{i}": {
+                    "id": f"tile-{i}",
+                    "type": "Feature",
+                    "bbox": list(bbox),
+                    "geometry": mapping(box(*bbox)),
+                    "properties": {"datetime": None},
+                    "assets": {
+                        "data": {
+                            "href": f"tile-{i}.tif",
+                            "type": "image/tiff",
+                            "proj:bbox": list(bbox),
+                            "proj:epsg": 4326,
+                        }
+                    },
+                }
+                for i, bbox in enumerate(bounds)
+            }
 
     job_dir, output_file, metadata_file = _job_paths(tmp_path)
     tracer = DryRunDataTracer()

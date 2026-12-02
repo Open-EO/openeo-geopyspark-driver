@@ -428,6 +428,54 @@ def test_zonal_statistics_spatial_default_still_csv(imagecollection_with_two_ban
     assert len(jvm_adapter.compute_generic_timeseries_from_spatial_datacube.call_args.args) == 5
 
 
+def _point_regions():
+    from shapely.geometry import GeometryCollection, Point
+
+    return GeometryCollection([Point(5.07, 51.21), Point(5.08, 51.22)])
+
+
+def test_zonal_statistics_wkt_parquet_output(imagecollection_with_two_bands_and_one_date, monkeypatch):
+    from openeogeotrellis.testing import gps_config_overrides
+
+    jvm_adapter = MagicMock()
+    monkeypatch.setattr(GeopysparkDataCube, "_compute_stats_geotrellis", lambda self: jvm_adapter)
+
+    with gps_config_overrides(aggregate_spatial_output_format="parquet"):
+        result = imagecollection_with_two_bands_and_one_date.zonal_statistics(_point_regions(), "mean")
+
+    assert isinstance(result, AggregateSpatialResultParquet)
+    args = jvm_adapter.compute_generic_timeseries_from_datacube.call_args.args
+    assert len(args) == 7
+    assert args[-2:] == ("parquet", "file")
+
+
+def test_zonal_statistics_wkt_in_memory_output(imagecollection_with_two_bands_and_one_date, monkeypatch):
+    from openeogeotrellis.testing import gps_config_overrides
+
+    jvm_adapter = MagicMock()
+    monkeypatch.setattr(GeopysparkDataCube, "_compute_stats_geotrellis", lambda self: jvm_adapter)
+    monkeypatch.setattr(
+        "openeogeotrellis.geopysparkdatacube.AggregateSpatialResultInMemory",
+        lambda jdf, regions, metadata=None: ("in-memory", jdf),
+    )
+
+    with gps_config_overrides(aggregate_spatial_in_memory_max_polygons=1000):
+        result = imagecollection_with_two_bands_and_one_date.zonal_statistics(_point_regions(), "mean")
+
+    assert result == ("in-memory", jvm_adapter.compute_generic_timeseries_dataframe_from_datacube.return_value)
+    jvm_adapter.compute_generic_timeseries_from_datacube.assert_not_called()
+
+
+def test_zonal_statistics_wkt_default_still_csv(imagecollection_with_two_bands_and_one_date, monkeypatch):
+    jvm_adapter = MagicMock()
+    monkeypatch.setattr(GeopysparkDataCube, "_compute_stats_geotrellis", lambda self: jvm_adapter)
+
+    result = imagecollection_with_two_bands_and_one_date.zonal_statistics(_point_regions(), "mean")
+
+    assert type(result) is AggregateSpatialResultCSV
+    assert len(jvm_adapter.compute_generic_timeseries_from_datacube.call_args.args) == 5
+
+
 def _skip_without_spatial_output_options_jar():
     from openeogeotrellis.utils import get_jvm
 
@@ -460,3 +508,31 @@ def test_aggregate_spatial_vector_cube_output_options_with_jvm(
 
     assert type(result) is expected_type
     assert result.prepare_for_json() == expected.prepare_for_json()
+
+
+@pytest.mark.parametrize(
+    ["output_format", "expected_type"],
+    [("csv", AggregateSpatialVectorCube), ("parquet", AggregateSpatialVectorCubeParquet)],
+)
+def test_aggregate_spatial_vector_cube_distributed_output_with_jvm(
+    imagecollection_with_two_bands_spatial_only, tmp_path, output_format, expected_type
+):
+    from openeogeotrellis.testing import gps_config_overrides
+
+    _skip_without_spatial_output_options_jar()
+    cube = imagecollection_with_two_bands_spatial_only
+    vector_cube = _feature_collection_vector_cube()
+
+    expected = cube.aggregate_spatial(vector_cube, _SPATIAL_AGGREGATE_PROCESS)
+    root = tmp_path / "distributed"
+    with gps_config_overrides(
+        aggregate_spatial_output_format=output_format,
+        aggregate_spatial_output_filesystem="distributed",
+        # `file://` is resolved by the same Hadoop filesystem API as `s3a://`
+        aggregate_spatial_distributed_output_root=f"file://{root}",
+    ):
+        result = cube.aggregate_spatial(vector_cube, _SPATIAL_AGGREGATE_PROCESS)
+
+    assert type(result) is expected_type
+    assert result.prepare_for_json() == expected.prepare_for_json()
+    assert list(root.iterdir()) == []
