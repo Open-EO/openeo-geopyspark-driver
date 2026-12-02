@@ -44,7 +44,11 @@ def create(load_params: LoadParameters, env: EvalEnv, jvm: JVMView):
     global_extent = None
     if feature_flags.get("global_bounds", True):
         if global_extent := post_dry_run.get_global_extent(load_params=load_params, env=env):
-            logger.debug(f"setGlobalExtent with {global_extent=}")
+            logger.debug(
+                f"Setting global extent {global_extent} on DataCubeParameters for load with "
+                f"spatial_extent={load_params.spatial_extent}, temporal_extent={load_params.temporal_extent}, "
+                f"bands={load_params.bands}"
+            )
             datacubeParams.setGlobalExtent(
                 float(global_extent.west),
                 float(global_extent.south),
