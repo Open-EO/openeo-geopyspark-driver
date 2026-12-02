@@ -75,6 +75,7 @@ WHITELIST = [
     EVAL_ENV_KEY.JOB_DIR,
     # TODO: this linking/allow-listing of job options and eval env keys feels quite cumbersome
     EVAL_ENV_KEY.STAC_API_FILTER_BY_GEOMETRY,
+    EVAL_ENV_KEY.ZARR_SHARD,
 ]
 LARGE_LAYER_THRESHOLD_IN_PIXELS = pow(10, 11)
 LARGE_LAYER_THRESHOLD_IN_PIXELS_SENTINELHUB = pow(10, 10)
@@ -119,6 +120,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                         "Found some issues in the process graph. Disable this check with 'job_options.do_extent_check'. Issues: "
                         + " ".join(issues)
                     )
+
+        if zarr_shard := env.get(EVAL_ENV_KEY.ZARR_SHARD):
+            load_params = zarr_shard.restrict_load_params(load_params)
 
         return self._load_collection_cached(
             collection_id, load_params, WhiteListEvalEnv(env, WHITELIST), pg_node_id=pg_node_id
