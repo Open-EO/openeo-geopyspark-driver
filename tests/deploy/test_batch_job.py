@@ -461,30 +461,19 @@ def test_run_job(evaluate, time_sleep_mock, tmp_path):
     cube_mock = MagicMock()
     time_sleep_mock.return_value = None  # Avoid waiting
 
-    item_meta = {
-        "myItem": {
-            "id": "myItem",
-            # TODO: dirty_equals is for assertions on output, not for building/mocking input
-            "bbox": dirty_equals.IsListOrTuple(length=4),
-            "geometry": dirty_equals.IsPartialDict(type="Polygon"),
-            "assets": {
-                "openEO01-01.tif": {
-                    "href": "openEO01-01.tif",
-                    "roles": ["data"],
-                },
-                "openEO01-05.tif": {
-                    "href": "openEO01-05.tif",
-                    "roles": ["data"],
-                },
-            },
-        }
-    }
-
     # asset_meta is how it previously looked like
     asset_meta = {
         "openEO01-01.tif": {"href": "openEO01-01.tif", "roles": ["data"], "file:local_path": "openEO01-01.tif"},
         "openEO01-05.tif": {"href": "openEO01-05.tif", "roles": ["data"], "file:local_path": "openEO01-05.tif"},
     }
+
+    item_meta = {
+        "myItem": {
+            "id": "myItem",
+            "assets": asset_meta,
+        }
+    }
+
     cube_mock.write_assets.return_value = item_meta
     evaluate.return_value = ImageCollectionResult(cube=cube_mock, format="GTiff", options={"multidate": True})
     global_tracker().clear()
