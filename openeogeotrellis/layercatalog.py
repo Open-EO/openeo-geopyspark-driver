@@ -75,6 +75,7 @@ WHITELIST = [
     EVAL_ENV_KEY.JOB_DIR,
     # TODO: this linking/allow-listing of job options and eval env keys feels quite cumbersome
     EVAL_ENV_KEY.STAC_API_FILTER_BY_GEOMETRY,
+    EVAL_ENV_KEY.ZARR_SHARD,
 ]
 LARGE_LAYER_THRESHOLD_IN_PIXELS = pow(10, 11)
 LARGE_LAYER_THRESHOLD_IN_PIXELS_SENTINELHUB = pow(10, 10)
@@ -119,6 +120,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                         "Found some issues in the process graph. Disable this check with 'job_options.do_extent_check'. Issues: "
                         + " ".join(issues)
                     )
+
+        if zarr_shard := env.get(EVAL_ENV_KEY.ZARR_SHARD):
+            load_params = zarr_shard.restrict_load_params(load_params)
 
         return self._load_collection_cached(
             collection_id, load_params, WhiteListEvalEnv(env, WHITELIST), pg_node_id=pg_node_id
@@ -320,8 +324,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                     if flatten_eqs else all_properties)
 
         def accumulo_pyramid():
-            pyramidFactory = jvm.org.openeo.geotrellisaccumulo.PyramidFactory("hdp-accumulo-instance",
-                                                                              ','.join(ConfigParams().zookeepernodes))
+            pyramidFactory = jvm.org.openeo.geotrellisaccumulo.PyramidFactory(
+                "hdp-accumulo-instance", ",".join(get_backend_config().zookeeper_hosts)
+            )
             if layer_source_info.get("split", False):
                 pyramidFactory.setSplitRanges(True)
 
@@ -601,7 +606,7 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                             f"Sentinel Hub credentials for alias '{sentinel_hub_client_alias}' are not configured."
                         )
 
-                    zookeeper_connection_string = ','.join(ConfigParams().zookeepernodes)
+                    zookeeper_connection_string = ",".join(get_backend_config().zookeeper_hosts)
                     zookeeper_access_token_path = f"/openeo/rlguard/access_token_{sentinel_hub_client_alias}"
 
                     pyramid_factory = jvm.org.openeo.geotrellissentinelhub.PyramidFactory.withoutGuardedRateLimiting(
@@ -693,6 +698,16 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
             )
             return create_pyramid(factory)
 
+
+        if layer_source_type == "creodias-s1-backscatter":
+            #TODO future: gradually replace orfeo by stac based implementation, migrate away from special case handling
+            _sar_args = _get_sar_backscatter_arguments(load_params=load_params, env=env)
+            if (
+                "gamma0" in (_sar_args.coefficient or "")
+                or _sar_args.local_incidence_angle
+                or str(_sar_args.options.get("implementation_version", "2")) == "3"
+            ):
+                layer_source_type = "stac"
 
         if layer_source_type == 'file-s2':
             pyramid = file_s2_pyramid()

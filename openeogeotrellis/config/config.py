@@ -98,6 +98,16 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # Intermediate file format of `aggregate_spatial` results: "csv" (default) or "parquet".
     aggregate_spatial_output_format: str = "csv"
 
+    # Where the JVM writes the intermediate `aggregate_spatial` output:
+    # "file" (default): a directory on the local/shared volume,
+    # "distributed": a directory below `aggregate_spatial_distributed_output_root` on the Spark filesystem
+    # (no shared volume needed), which is fetched through Spark (using its `fs.s3a.*` configuration) and cleaned up.
+    # The driver-local directories with the result are removed when the result is no longer used.
+    aggregate_spatial_output_filesystem: str = "file"
+
+    # Root (URI) for "distributed" `aggregate_spatial` output, e.g. "s3a://openeo-tmp/aggregate_spatial".
+    aggregate_spatial_distributed_output_root: Optional[str] = None
+
     # `aggregate_spatial` with at most this number of polygons collects the result in memory
     # instead of writing files (0 disables).
     aggregate_spatial_in_memory_max_polygons: int = 0
@@ -160,6 +170,10 @@ class GpsBackendConfig(OpenEoBackendConfig):
     #   for synchronous processing. Can they be eliminated?
     default_usage_cpu_seconds: float = 1.5 * 3600
     default_usage_byte_seconds: float = 3 * 1024 * 1024 * 1024 * 3600
+    # Usage charged by the job tracker for a finished batch job when Prometheus has no CPU or memory usage for it
+    # (e.g. very short-lived pods).
+    job_tracker_fallback_usage_cpu_seconds: float = 0.5 * 3600
+    job_tracker_fallback_usage_byte_seconds: float = 1.5 * 1024 * 1024 * 1024 * 3600
     report_usage_sentinelhub_pus: bool = True
     batch_job_base_fee_credits: Optional[float] = None
     use_new_billing_system: bool = False
@@ -315,6 +329,21 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     default_retain_nodata_tiles: bool = False
 
+    """
+    Default width and height (in pixels) of the parts in which a large Zarr output is computed when
+    the "zarr-sharding" job option is enabled.
+    Can be overridden per `save_result` with the "shard_size" format option.
+    It has to be a multiple of the chunk size of the output.
+    """
+    default_zarr_shard_size: int = 2048
+
+    """
+    Default number of parts of a Zarr output (see "zarr-sharding") that are computed at the same time.
+    Can be overridden with the "zarr-shard-parallelism" job option, up to `max_zarr_shard_parallelism`.
+    """
+    default_zarr_shard_parallelism: int = 2
+    max_zarr_shard_parallelism: int = 8
+
     job_dependencies_poll_interval_seconds: float = 60  # poll every x seconds
     job_dependencies_max_poll_delay_seconds: float = 60 * 60 * 24 * 7  # for a maximum delay of y seconds
 
@@ -445,9 +474,6 @@ class GpsBackendConfig(OpenEoBackendConfig):
     credit_check: CreditCheck = AlwaysAllowCreditCheck()
 
     credit_check_name: str = "AlwaysAllowCreditCheck"
-
-    # (Experimental) how job-local asset references should be encoded
-    job_local_href_format: Optional[str] = "s3" if _is_kube_deploy else None
 
 
 def get_zookeeper_auth_data(config: GpsBackendConfig) -> list:
