@@ -2055,7 +2055,6 @@ class GeopysparkDataCube(DriverDataCube):
 
             max_in_memory = get_backend_config().aggregate_spatial_in_memory_max_polygons
             if max_in_memory > 0 and len(geometry_wkts) <= max_in_memory:
-                # Only reachable with an in-memory capable (#969) geotrellis-extensions jar.
                 jdf = self._compute_stats_geotrellis().compute_generic_timeseries_dataframe_from_spatial_datacube(
                     func, wrapped, geometry_wkts, geometries_srs
                 )
@@ -2064,7 +2063,6 @@ class GeopysparkDataCube(DriverDataCube):
             output = AggregateSpatialOutput.from_config(
                 message=f"{type(self).__name__}.zonal_statistics (spatial)"
             )
-            # Parquet and distributed output are only supported by a geotrellis-extensions jar with #969/#971.
             output_dir = output.write_and_fetch(
                 lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
                     func, wrapped, geometry_wkts, geometries_srs, *output_args
@@ -2090,7 +2088,6 @@ class GeopysparkDataCube(DriverDataCube):
                 else:
                     max_in_memory = get_backend_config().aggregate_spatial_in_memory_max_polygons
                     if max_in_memory > 0 and len(projected_polygons.polygons()) <= max_in_memory:
-                        # Only reachable with an in-memory capable (#671) geotrellis-extensions jar.
                         jdf = self._compute_stats_geotrellis().compute_generic_timeseries_dataframe_from_datacube(
                             func, wrapped, projected_polygons
                         )
@@ -2099,7 +2096,6 @@ class GeopysparkDataCube(DriverDataCube):
                         message=f"{type(self).__name__}.zonal_statistics (projected_polygons)"
                     )
                     # TODO: We lose band names while these can be useful in for example "vector_to_raster".
-                    # Parquet and distributed output are only supported by a geotrellis-extensions jar with #671/#971.
                     output_dir = output.write_and_fetch(
                         lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
                             func, wrapped, projected_polygons, *output_args
@@ -2118,7 +2114,6 @@ class GeopysparkDataCube(DriverDataCube):
 
                 max_in_memory = get_backend_config().aggregate_spatial_in_memory_max_polygons
                 if max_in_memory > 0 and len(geometry_wkts) <= max_in_memory:
-                    # Only reachable with an in-memory capable (#970) geotrellis-extensions jar.
                     jdf = self._compute_stats_geotrellis().compute_generic_timeseries_dataframe_from_datacube(
                         func, wrapped, geometry_wkts, geometries_srs
                     )
@@ -2127,7 +2122,6 @@ class GeopysparkDataCube(DriverDataCube):
                 output = AggregateSpatialOutput.from_config(
                     message=f"{type(self).__name__}.zonal_statistics (no projected_polygons)"
                 )
-                # Parquet and distributed output are only supported by a geotrellis-extensions jar with #970/#971.
                 output_dir = output.write_and_fetch(
                     lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
                         func, wrapped, geometry_wkts, geometries_srs, *output_args

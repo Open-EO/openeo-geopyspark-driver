@@ -5,14 +5,18 @@ import shutil
 import tempfile
 from typing import List, Optional, Union
 
+import geopandas as gpd
 import geopyspark as gps
 import pandas as pd
 import pyspark.sql
 from pyspark.mllib.regression import LabeledPoint
 from pyspark.mllib.tree import RandomForest
+from shapely.geometry import GeometryCollection
+from shapely.geometry.base import BaseGeometry
 
-from openeo_driver.errors import ProcessParameterInvalidException
-from openeo_driver.save_result import AggregatePolygonSpatialResult
+from openeo_driver.datacube import DriverVectorCube
+from openeo_driver.errors import OpenEOApiException, ProcessParameterInvalidException
+from openeo_driver.save_result import AggregatePolygonSpatialResult, clean_parquet_column_name, get_temp_file
 from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup
 from openeogeotrellis.ml.geopysparkrandomforestmodel import GeopySparkRandomForestModel
 from openeogeotrellis.ml.geopysparkcatboostmodel import GeopySparkCatBoostModel
@@ -37,6 +41,48 @@ class AggregateSpatialVectorCube(AggregatePolygonSpatialResult):
         """
         super().__init__(csv_dir, regions=regions, metadata=metadata, **kwargs)
         self._cleanup = DirectoryCleanup(csv_dir) if cleanup else None
+
+    def _stats_dataframe(self) -> pd.DataFrame:
+        """The aggregated statistics: one row per feature, identified by the `feature_index` column."""
+        return pd.read_csv(self._csv_path())
+
+    # The three methods below only differ from `AggregatePolygonSpatialResult` in reading the statistics
+    # through `_stats_dataframe()` instead of always reading the CSV file,
+    # so that Parquet and in-memory results do not need a CSV round trip.
+    # TODO: add the `_stats_dataframe` hook to `AggregatePolygonSpatialResult` in openeo-python-driver instead
+
+    def prepare_for_json(self) -> List[List[float]]:
+        return self._band_values_by_geometry(self._stats_dataframe())
+
+    def to_geoparquet(self, destination: Optional[str] = None) -> str:
+        filename = destination or get_temp_file(suffix=".parquet")
+
+        if not isinstance(self._regions, DriverVectorCube):
+            raise NotImplementedError(type(self._regions))
+
+        gdf = self._regions._geometries.copy()
+        gdf["feature_index"] = gdf.index
+        stats = self._stats_dataframe()
+
+        (
+            gdf.join(stats.set_index("feature_index"), on="feature_index")
+            .rename(columns=clean_parquet_column_name)
+            .to_parquet(filename)
+        )
+        return filename
+
+    def _get_geodataframe(self) -> gpd.GeoDataFrame:
+        if isinstance(self._regions, DriverVectorCube):
+            gdf = gpd.GeoDataFrame(geometry=self._regions.get_geometries())
+        elif isinstance(self._regions, GeometryCollection):
+            gdf = gpd.GeoDataFrame(geometry=list(self._regions.geoms))
+        elif isinstance(self._regions, BaseGeometry):
+            gdf = gpd.GeoDataFrame(geometry=[self._regions])
+        else:
+            raise NotImplementedError
+        gdf["feature_index"] = gdf.index
+        gdf = gdf.join(self._stats_dataframe().set_index("feature_index"), on="feature_index")
+        return gdf.drop(columns=["feature_index"])
 
     @classmethod
     def _check_features_and_labels(cls, features: List[List[float]], labels: List[int]):
@@ -162,21 +208,29 @@ class AggregateSpatialVectorCubeParquet(AggregateSpatialVectorCube):
     """
     `aggregate_spatial` result without time dimension, written as Parquet by the JVM.
 
-    The Parquet file(s) are converted once to a CSV file in the same directory,
-    so all CSV based functionality of the parent class is reused.
+    The Parquet file(s) are read directly for the JSON, GeoParquet and vector cube conversions.
+    A CSV file is only generated (once, in the same directory) when the result is requested as CSV.
     """
 
     def __init__(self, parquet_dir, regions, metadata=None, **kwargs):
         super().__init__(parquet_dir, regions=regions, metadata=metadata, **kwargs)
         self._converted = False
 
+    def _stats_dataframe(self) -> pd.DataFrame:
+        parquet_paths = sorted(glob.glob(os.path.join(self._csv_dir, "*.parquet")))
+        if not parquet_paths:
+            raise OpenEOApiException(
+                status_code=500,
+                code="EmptyResult",
+                message="aggregate_spatial did not generate any output,"
+                f" intermediate output path on the server: {self._csv_dir}",
+            )
+        logger.info(f"{type(self).__name__}: reading {len(parquet_paths)} parquet file(s) in {self._csv_dir}")
+        return pd.concat(map(pd.read_parquet, parquet_paths))
+
     def _csv_path(self) -> str:
         if not self._converted:
-            parquet_paths = sorted(glob.glob(os.path.join(self._csv_dir, "*.parquet")))
-            logger.info(f"{type(self).__name__}: converting {len(parquet_paths)} parquet file(s) in {self._csv_dir}")
-            if parquet_paths:
-                df = pd.concat(map(pd.read_parquet, parquet_paths))
-                df.to_csv(os.path.join(self._csv_dir, "converted.csv"), index=False)
+            self._stats_dataframe().to_csv(os.path.join(self._csv_dir, "converted.csv"), index=False)
             self._converted = True
         return super()._csv_path()
 
@@ -185,17 +239,29 @@ class AggregateSpatialVectorCubeInMemory(AggregateSpatialVectorCube):
     """
     `aggregate_spatial` result without time dimension, collected in memory from a (small) JVM DataFrame.
 
-    The data is written to a driver-local temp CSV file (not on a shared volume),
-    so all CSV based functionality of the parent class is reused.
+    The data stays in memory for the JSON, GeoParquet and vector cube conversions.
+    A CSV file is only written (once, to a driver-local temp directory, not on a shared volume)
+    when the result is requested as CSV.
     """
 
     def __init__(self, jdf, regions, metadata=None, **kwargs):
         # `toPandas` collects the (small) result in the driver.
-        df = pyspark.sql.DataFrame(jdf, SparkSession.builder.getOrCreate()).toPandas()
+        self._df = pyspark.sql.DataFrame(jdf, SparkSession.builder.getOrCreate()).toPandas()
+        self._csv_written = False
         csv_dir = tempfile.mkdtemp(prefix="aggregate_spatial_in_memory_")
         try:
-            df.to_csv(os.path.join(csv_dir, "in_memory.csv"), index=False)
+            super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True, **kwargs)
         except BaseException:
             shutil.rmtree(csv_dir, ignore_errors=True)
             raise
-        super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True, **kwargs)
+
+    def _stats_dataframe(self) -> pd.DataFrame:
+        # A copy, because callers (e.g. `_band_values_by_geometry`) modify the dataframe.
+        return self._df.copy()
+
+    def _csv_path(self) -> str:
+        csv_path = os.path.join(self._csv_dir, "in_memory.csv")
+        if not self._csv_written:
+            self._df.to_csv(csv_path, index=False)
+            self._csv_written = True
+        return csv_path
