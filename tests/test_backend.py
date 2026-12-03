@@ -1362,7 +1362,6 @@ class TestK8sBatchJobResultsVolume:
 @pytest.mark.parametrize(
     ["template_kwargs", "expected"],
     [
-        ({}, 2),
         ({"min_executors": 5}, 5),
     ],
 )

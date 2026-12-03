@@ -75,7 +75,7 @@ class TestYARNBatchJobRunner:
     @pytest.mark.parametrize(
         ["job_options", "expected"],
         [
-            ({}, ""),  # Empty: the submit script's default applies
+            ({}, "2"),  # default_min_executors
             ({"min-executors": 3}, "3"),
         ],
     )
