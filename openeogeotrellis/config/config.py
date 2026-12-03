@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import logging
 import os
 from pathlib import Path
 from typing import List, Optional, Union, Dict
@@ -15,6 +16,7 @@ from openeo_driver.util.auth import ClientCredentials
 from openeo_driver.utils import smart_bool
 
 from openeogeotrellis import get_backend_version
+from openeogeotrellis.config.job_option_tuning import JobOptionTuner, validate_disjoint_tuners
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.config.integrations.calrissian_config import CalrissianConfig
 
@@ -24,6 +26,8 @@ from openeogeotrellis.deploy import (
     build_gps_backend_deploy_metadata,
     find_geotrellis_jars,
 )
+
+_log = logging.getLogger(__name__)
 
 
 def _default_capabilities_deploy_metadata() -> dict:
@@ -291,15 +295,46 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     default_min_executors: int = 2
 
-    # More small_job_* info here: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
-    # Empty dict disables (default). E.g. `{"max-executors": 5}`.
-    # Keep max-executors >= min-executors (see `default_min_executors`).
-    small_job_options: dict = attrs.Factory(dict)
-    small_job_max_nodes: int = 5
-    small_job_max_estimated_input_pixel: float = 1_000_000
-    # Only collections that are very reliable can get the small_job_options.
-    # E.g. `["SENTINEL2_L2A", "COPERNICUS_30"]`.
-    small_job_included_collections: List[str] = attrs.Factory(list)
+    """
+    Automatic tuning of performance related job options (see `openeogeotrellis.job_option_tuning`).
+    Only the listed tuners are enabled (empty list: no tuning), each configured through its own settings
+    (see `openeogeotrellis.config.job_option_tuning`). Tuners must own disjoint job options.
+
+    Example:
+
+        from openeogeotrellis.config.job_option_tuning import (
+            BACKEND_DEFAULT, MaxExecutorsTuner, MemoryTuner, ResourceHints, SmallJobCriteria,
+        )
+
+        small_job = SmallJobCriteria(
+            max_nodes=5,
+            max_estimated_input_pixel=1_000_000,
+            included_collections=["SENTINEL2_L2A", "COPERNICUS_30"],
+        )
+        config = GpsBackendConfig(
+            ...,
+            job_option_tuners=[
+                MaxExecutorsTuner(small_job=small_job, max_executors=5),
+                MemoryTuner(
+                    small_job=small_job,
+                    executor_memory="1400m",
+                    min_executor_memory_overhead="600m",
+                    process_hints={
+                        "run_udf": ResourceHints(uses_python=True),
+                        "predict_onnx": ResourceHints(min_executor_memory_overhead=BACKEND_DEFAULT),
+                    },
+                    data_source_type_hints={"file-s3": ResourceHints(uses_python=True)},
+                ),
+            ],
+        )
+    """
+    job_option_tuners: List[JobOptionTuner] = attrs.field(factory=list, validator=validate_disjoint_tuners)
+
+    # Deprecated and ignored, replaced by `job_option_tuners`.
+    small_job_options: Optional[dict] = None
+    small_job_max_nodes: Optional[int] = None
+    small_job_max_estimated_input_pixel: Optional[float] = None
+    small_job_included_collections: Optional[List[str]] = None
 
     default_driver_memory: str = "8G"
 

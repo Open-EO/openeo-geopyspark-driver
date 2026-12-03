@@ -69,6 +69,7 @@ class JobOptions:
     python_memory: str = field(
         default=get_backend_config().default_python_memory,
         metadata={
+            "performance": True,
             "description": "Setting to specifically limit the memory used by python on a worker. "
             "Typical processes that use python-memory are UDF's, sar_backscatter or Sentinel 3 data loading. "
             "Leaving this setting empty will allow Python to use almost all of the executor-memoryOverhead, but may lead to unclear error messages when the memory limit is reached."
