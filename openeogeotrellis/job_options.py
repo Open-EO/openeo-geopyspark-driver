@@ -110,6 +110,7 @@ class JobOptions:
         metadata={
             "performance": True,
             "description": "The minimum number of workers kept assigned to the job, even when idle. Should not exceed max-executors. "
+            "Should rarely be changed. "
             "Increasing this can inflate costs. When not specified, a backend default is used.",
             "minimum": 0,
         },
