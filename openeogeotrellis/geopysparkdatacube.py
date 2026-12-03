@@ -2981,20 +2981,20 @@ class GeopysparkDataCube(DriverDataCube):
         else:
             return jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarrSpatial(wrapped, path, zarr_options)
 
-    def plan_zarr_shards(self, shard_size: int, *, strict_cropping: bool = True):
+    def plan_shards(self, shard_size: int, *, strict_cropping: bool = True):
         """
-        Divide the Zarr output of this cube in shards of `shard_size` pixels, see `ZarrWriter.planShards`.
+        Divide the output of this cube in shards of `shard_size` pixels, see `ShardPlanner.planShards`.
         This does not compute any data. Raises a py4j error if the shard size is not a multiple of the tile size.
         """
         layer = self.get_max_level()
         _, crop_extent = self._crop_bounds_and_extent(layer, strict_cropping)
-        return get_jvm().org.openeo.geotrellis.zarr.ZarrWriter.planShards(
+        return get_jvm().org.openeo.geotrellis.sharding.ShardPlanner.planShards(
             layer.srdd.rdd().metadata(), crop_extent, shard_size
         )
 
     def save_zarr_shard(self, zarr_file: str, plan, shard, *, reference=None):
         """
-        Compute and write one shard (see `plan_zarr_shards`) of the Zarr output at `zarr_file`.
+        Compute and write one shard (see `plan_shards`) of the Zarr output at `zarr_file`.
 
         :param reference: result of the first shard that contained data; None if this is that shard
         :return: the `ZarrShardResult`, which is empty if the shard has no data
