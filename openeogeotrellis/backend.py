@@ -132,6 +132,7 @@ from openeogeotrellis.integrations.job_storage import (
 from openeogeotrellis.integrations.openeo_geopyspark_driver_code_ref import (
     resolve_package as resolve_openeogeotrellis_package,
 )
+from openeogeotrellis.integrations.s3_client import S3ClientBuilder
 from openeogeotrellis.integrations.stac import ResilientStacIO
 from openeogeotrellis.integrations.traefik import Traefik
 from openeogeotrellis.integrations.yarn_jobrunner import YARNBatchJobRunner
@@ -2333,7 +2334,11 @@ class GpsBatchJobs(backend.BatchJobs):
         log.info(f"Using openeogeotrellis code of {ref} (commit {package.sha})")
         key = str(job_work_dir / package.filename).strip("/")
         job_storage.upload_bytes(package.package_zip, key)
-        return job_storage.presigned_url(key, expiration=get_backend_config().udf_dependency_presigned_url_expiration)
+        return S3ClientBuilder.from_bucket(job_storage.bucket).generate_presigned_url(
+            ClientMethod="get_object",
+            Params={"Bucket": job_storage.bucket, "Key": key},
+            ExpiresIn=get_backend_config().udf_dependency_presigned_url_expiration,
+        )
 
     def _determine_container_image_from_process_graph(
         self, process_graph: dict, *, api_version: str = OPENEO_API_VERSION_DEFAULT

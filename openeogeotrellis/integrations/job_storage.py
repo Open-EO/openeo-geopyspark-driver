@@ -75,13 +75,6 @@ class S3JobStorage(JobStorage):
         response = S3ClientBuilder.from_bucket(self.bucket).get_object(Bucket=self.bucket, Key=key)
         return response["Body"].read()
 
-    def presigned_url(self, key: str, expiration: int) -> str:
-        from openeogeotrellis.integrations.s3_client import S3ClientBuilder
-
-        return S3ClientBuilder.from_bucket(self.bucket).generate_presigned_url(
-            ClientMethod="get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expiration
-        )
-
 
 class LocalFileJobStorage(JobStorage):
     """
