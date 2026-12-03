@@ -499,26 +499,18 @@ def drop_empty_from_aggregate_polygon_result(result: dict):
     return {k: v for (k, v) in result.items() if not all(x == [] for x in v)}
 
 
-SHARED_TEMP_PARENT_CANDIDATES = [
-    # TODO: this should come from config instead of trying to detect it
-    "/data/projects/OpenEO/timeseries",
-    "/shared_pod_volume",
-    # TODO: also allow unit tests to inject `tmp_path` based parent here?
-    # TODO: also use batch job specific parent candidate?
-]
-
-
 def temp_shared_dir(prefix: str = "openeo_", suffix: str = "", message: str = "n/a") -> str:
     """
     Create (temporary) work directory on storage that is shared between driver and executors (if available),
     e.g. for output written by executors that has to be picked up by the driver.
+    The parent directory is the first existing one of the `shared_temp_parent_candidates` backend config.
     Falls back on the default system temp dir (e.g. for local mode or unit tests).
     """
-    parent_dir = next((candidate for candidate in SHARED_TEMP_PARENT_CANDIDATES if Path(candidate).exists()), None)
+    # TODO: also use batch job specific parent candidate?
+    candidates = get_backend_config().shared_temp_parent_candidates
+    parent_dir = next((candidate for candidate in candidates if Path(candidate).exists()), None)
     if parent_dir is None:
-        logger.info(
-            f"No shared temp parent dir found (candidates {SHARED_TEMP_PARENT_CANDIDATES}), using system default."
-        )
+        logger.info(f"No shared temp parent dir found (candidates {candidates}), using system default.")
 
     timestamp = datetime.datetime.today().strftime("%Y%m%d_%H%M")
     temp_dir = tempfile.mkdtemp(prefix=f"{timestamp}_{prefix}", suffix=suffix, dir=parent_dir)
