@@ -7,7 +7,7 @@ import pytest
 import requests
 from openeo_driver.errors import OpenEOApiException
 
-from openeogeotrellis.integrations.openeogeotrellis_ref import (
+from openeogeotrellis.integrations.openeo_geopyspark_driver_code_ref import (
     RefSpec,
     parse_ref,
     repack_package,
@@ -67,10 +67,10 @@ def test_parse_ref(ref, expected):
     ],
 )
 def test_parse_ref_invalid(ref):
-    with pytest.raises(OpenEOApiException, match="Invalid openeogeotrellis-ref") as exc:
+    with pytest.raises(OpenEOApiException, match="Invalid openeo-geopyspark-driver-code-ref") as exc:
         parse_ref(ref)
     assert exc.value.status_code == 400
-    assert exc.value.code == "InvalidOpeneogeotrellisRef"
+    assert exc.value.code == "InvalidOpeneoGeopysparkDriverCodeRef"
 
 
 class TestResolveSha:
@@ -187,6 +187,6 @@ class TestResolvePackage:
 
     def test_github_failure(self, requests_mock):
         requests_mock.get(f"{API}/pulls/2043", status_code=403, json={"message": "API rate limit exceeded"})
-        with pytest.raises(OpenEOApiException, match="Failed to resolve openeogeotrellis-ref.*403") as exc:
+        with pytest.raises(OpenEOApiException, match="Failed to resolve openeo-geopyspark-driver-code-ref.*403") as exc:
             resolve_package(f"{REPO_URL}/pull/2043")
         assert exc.value.status_code == 500

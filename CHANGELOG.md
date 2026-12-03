@@ -18,8 +18,8 @@ without compromising stable operations.
   a job profile (process graph, collections, estimated input pixels) is combined with resource hints (per process in backend config, per collection in `_vito.resources` of the layer catalog, with `_vito.data_source.type` fallbacks) and enabled tuners set the job options.
   Tuners: `max_executors` and `memory` (small jobs without Python: `python-memory: disable`, `executor-memory: 1400m`, `executor-memoryOverhead: 600m` or more when hinted, e.g. `predict_onnx`).
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
-- New (non-public) job option `openeogeotrellis-ref` to run a batch job with the `openeogeotrellis` code of a GitHub pull request, branch or commit
-  (passed as Spark py-file), e.g. to try out a pull request on a development cluster. Enabled with backend config `allow_openeogeotrellis_ref`.
+- New (non-public) job option `openeo-geopyspark-driver-code-ref` to run a batch job with the `openeogeotrellis` code of a GitHub pull request, branch or commit
+  (passed as Spark py-file), e.g. to try out a pull request on a development cluster. Enabled with backend config `allow_openeo_geopyspark_driver_code_ref`.
   [#2051](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2051)
 - YARN batch jobs: fix missing separator between the web app's py-files and `udf-dependency-files`.
 

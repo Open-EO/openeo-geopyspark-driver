@@ -103,7 +103,7 @@ class TestYARNBatchJobRunner:
 
         assert yarn_submit_call.command[19] == "lib.zip,https://example.com/a.py,https://example.com/b.zip"
 
-    def test_run_job_openeogeotrellis_ref(self, tmp_path, yarn_mocker, requests_mock):
+    def test_run_job_openeo_geopyspark_driver_code_ref(self, tmp_path, yarn_mocker, requests_mock):
         sha = "0123456789abcdef0123456789abcdef01234567"
         requests_mock.get(
             "https://api.github.com/repos/Open-EO/openeo-geopyspark-driver/branches/feature%2Fx",
@@ -119,7 +119,9 @@ class TestYARNBatchJobRunner:
         job_info = {
             **self.JOB_INFO_MINIMAL,
             "job_options": {
-                "openeogeotrellis-ref": "https://github.com/Open-EO/openeo-geopyspark-driver/tree/feature/x",
+                "openeo-geopyspark-driver-code-ref": (
+                    "https://github.com/Open-EO/openeo-geopyspark-driver/tree/feature/x"
+                ),
                 "udf-dependency-files": ["https://example.com/a.py"],
             },
         }

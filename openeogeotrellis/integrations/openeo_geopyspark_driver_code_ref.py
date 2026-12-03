@@ -1,5 +1,5 @@
 """
-Support for job option `openeogeotrellis-ref`: run a batch job with the `openeogeotrellis` code
+Support for job option `openeo-geopyspark-driver-code-ref`: run a batch job with the `openeogeotrellis` code
 of a pull request, branch or commit of the openeo-geopyspark-driver GitHub repository,
 e.g. to try out a pull request on a dev/staging cluster without building a container image
 (the Python counterpart of job option `openeo-jar-path`).
@@ -30,7 +30,9 @@ _GITHUB_CODELOAD = "https://codeload.github.com"
 
 _REF_URL_REGEX = re.compile(
     r"https://github\.com/" + re.escape(GITHUB_REPO) + r"/"
-    r"(?:pull/(?P<pull>\d+)|commit/(?P<commit>[0-9a-f]{7,40})|tree/(?P<branch>(?!.*\.\.)[\w\-][\w.\-]*(?:/[\w\-][\w.\-]*)*))/?"
+    r"(?:pull/(?P<pull>\d+)"
+    r"|commit/(?P<commit>[0-9a-f]{7,40})"
+    r"|tree/(?P<branch>(?!.*\.\.)[\w\-][\w.\-]*(?:/[\w\-][\w.\-]*)*))/?"
 )
 
 _TIMEOUT = 30
@@ -51,17 +53,17 @@ class ResolvedPackage(NamedTuple):
         return f"{PACKAGE}-{self.sha}.zip"
 
 
-class InvalidOpeneogeotrellisRef(OpenEOApiException):
+class InvalidOpeneoGeopysparkDriverCodeRef(OpenEOApiException):
     status_code = 400
-    code = "InvalidOpeneogeotrellisRef"
+    code = "InvalidOpeneoGeopysparkDriverCodeRef"
 
 
 def parse_ref(ref: str) -> RefSpec:
     """Parse a GitHub URL of a pull request, commit or branch of the openeo-geopyspark-driver repository."""
     match = _REF_URL_REGEX.fullmatch(ref or "")
     if not match:
-        raise InvalidOpeneogeotrellisRef(
-            message=f"Invalid openeogeotrellis-ref {ref!r}: expected a URL like"
+        raise InvalidOpeneoGeopysparkDriverCodeRef(
+            message=f"Invalid openeo-geopyspark-driver-code-ref {ref!r}: expected a URL like"
             f" 'https://github.com/{GITHUB_REPO}/pull/<number>',"
             f" 'https://github.com/{GITHUB_REPO}/tree/<branch>'"
             f" or 'https://github.com/{GITHUB_REPO}/commit/<sha>'."
@@ -74,7 +76,7 @@ def _github_get_json(session: requests.Session, path: str) -> dict:
     url = f"{_GITHUB_API}/repos/{GITHUB_REPO}/{path}"
     resp = session.get(url, headers={"Accept": "application/vnd.github+json"}, timeout=_TIMEOUT)
     if resp.status_code in (404, 422):
-        raise InvalidOpeneogeotrellisRef(message=f"Not found on GitHub: {url}")
+        raise InvalidOpeneoGeopysparkDriverCodeRef(message=f"Not found on GitHub: {url}")
     resp.raise_for_status()
     return resp.json()
 
@@ -92,8 +94,9 @@ def resolve_sha(ref: str, *, session: requests.Session) -> str:
         pull = _github_get_json(session, f"pulls/{spec.value}")
         head_repo = (pull["head"].get("repo") or {}).get("full_name")
         if head_repo != GITHUB_REPO:
-            raise InvalidOpeneogeotrellisRef(
-                message=f"Invalid openeogeotrellis-ref {ref!r}: pull requests from forks ({head_repo}) are not supported."
+            raise InvalidOpeneoGeopysparkDriverCodeRef(
+                message=f"Invalid openeo-geopyspark-driver-code-ref {ref!r}:"
+                f" pull requests from forks ({head_repo}) are not supported."
             )
         return pull["head"]["sha"]
     elif spec.kind == "branch":
@@ -102,9 +105,9 @@ def resolve_sha(ref: str, *, session: requests.Session) -> str:
     elif spec.kind == "commit":
         compare = _github_get_json(session, f"compare/{GITHUB_DEFAULT_BRANCH}...{spec.value}")
         if compare["status"] not in ("identical", "behind"):
-            raise InvalidOpeneogeotrellisRef(
-                message=f"Invalid openeogeotrellis-ref {ref!r}: commit is not part of {GITHUB_DEFAULT_BRANCH!r},"
-                f" use the URL of its pull request or branch instead."
+            raise InvalidOpeneoGeopysparkDriverCodeRef(
+                message=f"Invalid openeo-geopyspark-driver-code-ref {ref!r}:"
+                f" commit is not part of {GITHUB_DEFAULT_BRANCH!r}, use the URL of its pull request or branch instead."
             )
         return compare["merge_base_commit"]["sha"] if compare["status"] == "behind" else compare["base_commit"]["sha"]
     raise ValueError(spec)
@@ -122,7 +125,7 @@ def repack_package(archive: bytes) -> bytes:
             if path.startswith(PACKAGE + "/") and not info.is_dir():
                 dst.writestr(zipfile.ZipInfo(path, date_time=info.date_time), src.read(info))
         if f"{PACKAGE}/__init__.py" not in dst.namelist():
-            raise InvalidOpeneogeotrellisRef(message=f"No {PACKAGE!r} package found in source archive.")
+            raise InvalidOpeneoGeopysparkDriverCodeRef(message=f"No {PACKAGE!r} package found in source archive.")
     return out.getvalue()
 
 
@@ -135,7 +138,11 @@ def resolve_package(ref: str, *, session: requests.Session = None) -> ResolvedPa
         resp.raise_for_status()
     except requests.RequestException as e:
         # E.g. GitHub API rate limiting (60 requests per hour for unauthenticated requests).
-        raise OpenEOApiException(status_code=500, message=f"Failed to resolve openeogeotrellis-ref {ref!r}: {e!r}")
+        raise OpenEOApiException(
+            status_code=500, message=f"Failed to resolve openeo-geopyspark-driver-code-ref {ref!r}: {e!r}"
+        )
     package_zip = repack_package(resp.content)
-    _log.info(f"Resolved openeogeotrellis-ref {ref!r} to commit {sha} ({len(package_zip)} bytes package zip)")
+    _log.info(
+        f"Resolved openeo-geopyspark-driver-code-ref {ref!r} to commit {sha} ({len(package_zip)} bytes package zip)"
+    )
     return ResolvedPackage(ref=ref, sha=sha, package_zip=package_zip)

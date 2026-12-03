@@ -8,7 +8,7 @@ from openeo_driver.constants import DEFAULT_LOG_LEVEL_PROCESSING
 from openeo_driver.errors import OpenEOApiException
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.integrations.credit_check_registry import get_credit_check
-from openeogeotrellis.integrations.openeogeotrellis_ref import parse_ref
+from openeogeotrellis.integrations.openeo_geopyspark_driver_code_ref import parse_ref
 from openeogeotrellis.constants import (
     JOB_OPTION_LOG_LEVEL,
     JOB_OPTION_LOGGING_THRESHOLD,
@@ -143,12 +143,12 @@ class JobOptions:
         metadata={"description": "Custom jar path.", "public":False},
     )
 
-    openeogeotrellis_ref: str = field(
+    openeo_geopyspark_driver_code_ref: str = field(
         default=None,
         metadata={
             "description": "Run the batch job with the openeogeotrellis code of a pull request, branch or commit of"
             " https://github.com/Open-EO/openeo-geopyspark-driver (given as GitHub URL),"
-            " if enabled on the back-end (`allow_openeogeotrellis_ref`).",
+            " if enabled on the back-end (`allow_openeo_geopyspark_driver_code_ref`).",
             "public": False,
         },
     )
@@ -302,14 +302,14 @@ class JobOptions:
                 message=f"Requested invalid openeo jar path {self.openeo_jar_path}",
                 status_code=400)
 
-        if self.openeogeotrellis_ref is not None:
-            if not get_backend_config().allow_openeogeotrellis_ref:
+        if self.openeo_geopyspark_driver_code_ref is not None:
+            if not get_backend_config().allow_openeo_geopyspark_driver_code_ref:
                 raise OpenEOApiException(
-                    code="InvalidOpeneogeotrellisRef",
+                    code="InvalidOpeneoGeopysparkDriverCodeRef",
                     status_code=400,
-                    message="Job option openeogeotrellis-ref is not enabled on this back-end.",
+                    message="Job option openeo-geopyspark-driver-code-ref is not enabled on this back-end.",
                 )
-            parse_ref(self.openeogeotrellis_ref)
+            parse_ref(self.openeo_geopyspark_driver_code_ref)
 
         if self.image_name is not None:
             # TODO: reuse existing UdfRuntimeImageRepository instead of creating a new one?

@@ -509,11 +509,11 @@ class GpsBackendConfig(OpenEoBackendConfig):
     udf_dependency_presigned_url_expiration: int = 12 * 3600
 
     """
-    Allow job option `openeogeotrellis-ref` to run batch jobs with the `openeogeotrellis` code
+    Allow job option `openeo-geopyspark-driver-code-ref` to run batch jobs with the `openeogeotrellis` code
     of a pull request, branch or commit of https://github.com/Open-EO/openeo-geopyspark-driver.
     Intended for development/staging deployments only.
     """
-    allow_openeogeotrellis_ref: bool = False
+    allow_openeo_geopyspark_driver_code_ref: bool = False
 
     # FreeIPA server to use (for user lookup/creation)
     freeipa_server: Optional[str] = os.environ.get("OPENEO_FREEIPA_SERVER", None)

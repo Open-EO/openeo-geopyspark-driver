@@ -91,19 +91,19 @@ Limitations:
 
 ### Run with `openeogeotrellis` code from GitHub (development)
 
-With `openeogeotrellis-ref`, a batch job runs with the `openeogeotrellis` code of a pull request, branch or commit
+With `openeo-geopyspark-driver-code-ref`, a batch job runs with the `openeogeotrellis` code of a pull request, branch or commit
 of [openeo-geopyspark-driver](https://github.com/Open-EO/openeo-geopyspark-driver)
 instead of the code installed in the container image, e.g. to try out a pull request on a development cluster
 without building a new image (the Python counterpart of `openeo-jar-path`).
 
 ```python
 job_options={
-    "openeogeotrellis-ref": "https://github.com/Open-EO/openeo-geopyspark-driver/pull/1234",
+    "openeo-geopyspark-driver-code-ref": "https://github.com/Open-EO/openeo-geopyspark-driver/pull/1234",
     # or ".../tree/<branch>" or ".../commit/<sha>"
 }
 ```
 
-This job option is not public and has to be enabled on the back-end with the backend config `allow_openeogeotrellis_ref`
+This job option is not public and has to be enabled on the back-end with the backend config `allow_openeo_geopyspark_driver_code_ref`
 (intended for development/staging deployments only, as it runs code that has not been reviewed).
 
 When the job is started, the reference is resolved to a commit (logged as "Using openeogeotrellis code of ... (commit ...)"):

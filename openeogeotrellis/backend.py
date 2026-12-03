@@ -129,7 +129,9 @@ from openeogeotrellis.integrations.job_storage import (
     JobStorage,
     S3JobStorage,
 )
-from openeogeotrellis.integrations.openeogeotrellis_ref import resolve_package as resolve_openeogeotrellis_package
+from openeogeotrellis.integrations.openeo_geopyspark_driver_code_ref import (
+    resolve_package as resolve_openeogeotrellis_package,
+)
 from openeogeotrellis.integrations.stac import ResilientStacIO
 from openeogeotrellis.integrations.traefik import Traefik
 from openeogeotrellis.integrations.yarn_jobrunner import YARNBatchJobRunner
@@ -2082,10 +2084,13 @@ class GpsBatchJobs(backend.BatchJobs):
                 options.udf_dependency_archives, job_id=job_id, user_id=user_id
             )
             deps_py_files = []
-            if options.openeogeotrellis_ref:
+            if options.openeo_geopyspark_driver_code_ref:
                 deps_py_files.append(
-                    self._ship_openeogeotrellis_ref_for_k8s(
-                        options.openeogeotrellis_ref, job_storage=job_storage, job_work_dir=job_work_dir, log=log
+                    self._ship_openeo_geopyspark_driver_code_ref_for_k8s(
+                        options.openeo_geopyspark_driver_code_ref,
+                        job_storage=job_storage,
+                        job_work_dir=job_work_dir,
+                        log=log,
                     )
                 )
 
@@ -2309,18 +2314,20 @@ class GpsBatchJobs(backend.BatchJobs):
             # Remaining proxy errors (e.g. no proxy configured, credentials issues) are deployment problems.
             raise OpenEOApiException(status_code=500, message=f"Failed to resolve UDF dependency: {e}") from e
 
-    def _ship_openeogeotrellis_ref_for_k8s(
+    def _ship_openeo_geopyspark_driver_code_ref_for_k8s(
         self, ref: str, *, job_storage: JobStorage, job_work_dir: Path, log: logging.LoggerAdapter
     ) -> str:
         """
-        Upload the `openeogeotrellis` package of the given GitHub reference (job option `openeogeotrellis-ref`)
-        to job storage and return a presigned URL for it (to be used as Spark `pyFiles` dependency).
+        Upload the `openeogeotrellis` package of the given GitHub reference
+        (job option `openeo-geopyspark-driver-code-ref`) to job storage
+        and return a presigned URL for it (to be used as Spark `pyFiles` dependency).
         """
         if not isinstance(job_storage, S3JobStorage):
             raise OpenEOApiException(
-                code="InvalidOpeneogeotrellisRef",
+                code="InvalidOpeneoGeopysparkDriverCodeRef",
                 status_code=400,
-                message=f"Job option openeogeotrellis-ref is not supported with job storage {job_storage!r}.",
+                message=f"Job option openeo-geopyspark-driver-code-ref is not supported"
+                f" with job storage {job_storage!r}.",
             )
         package = resolve_openeogeotrellis_package(ref)
         log.info(f"Using openeogeotrellis code of {ref} (commit {package.sha})")

@@ -1867,7 +1867,7 @@ class TestGpsBatchJobs:
         "kubernetes.client.CustomObjectsApi.get_namespaced_custom_object",
         return_value={"status": {"applicationState": {"state": K8S_SPARK_APP_STATE.SUBMITTED}}},
     )
-    def test_start_k8s_job_openeogeotrellis_ref(
+    def test_start_k8s_job_openeo_geopyspark_driver_code_ref(
         self,
         mock_get_spark_pod_status,
         mock_create_spark_pod,
@@ -1893,13 +1893,15 @@ class TestGpsBatchJobs:
             f"https://codeload.github.com/Open-EO/openeo-geopyspark-driver/zip/{sha}", content=archive.getvalue()
         )
 
-        with gps_config_overrides(allow_openeogeotrellis_ref=True):
+        with gps_config_overrides(allow_openeo_geopyspark_driver_code_ref=True):
             backend_implementation.batch_jobs.create_job(
                 user=self._dummy_user,
                 process={"process_graph": {"pi1": {"process_id": "pi", "result": True}}},
                 api_version="1.2",
                 metadata={},
-                job_options={"openeogeotrellis-ref": "https://github.com/Open-EO/openeo-geopyspark-driver/pull/2043"},
+                job_options={
+                    "openeo-geopyspark-driver-code-ref": "https://github.com/Open-EO/openeo-geopyspark-driver/pull/2043"
+                },
             )
             job_id, job = next(iter(job_registry.db.items()))
             backend_implementation.batch_jobs.start_job(job_id, self._dummy_user)
