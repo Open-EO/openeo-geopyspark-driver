@@ -232,6 +232,9 @@ class BatchJobSubmitArgs:
     executor_stack_size: str
     """JVM thread stack size for executors (e.g., '4m'). Passed as `-Xss` to `spark.executor.extraJavaOptions`."""
 
+    min_executors: str
+    """Minimum number of dynamic executors for the job, e.g. "2". Empty string: use the default of the submit script."""
+
     def to_args_list(self) -> List[str]:
         """Convert the dataclass to a list of string arguments for subprocess."""
         return [
@@ -279,6 +282,7 @@ class BatchJobSubmitArgs:
             self.yarn_container_runtime_docker_client_config,
             self.max_result_size,
             self.executor_stack_size,
+            self.min_executors,
         ]
 
 
@@ -539,6 +543,7 @@ class YARNBatchJobRunner:
                 yarn_container_runtime_docker_client_config=backend_config.batch_yarn_container_runtime_docker_client_config,
                 max_result_size=max_result_size,
                 executor_stack_size=backend_config.default_executor_stack_size,
+                min_executors=str(options.min_executors),
             )
             args = submit_args.to_args_list()
 

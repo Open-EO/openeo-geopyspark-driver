@@ -156,6 +156,7 @@ from openeogeotrellis.service_registry import (
 )
 from openeogeotrellis.stac.own_job import extract_own_job_info
 from openeogeotrellis.stac.partialjobresults import PartialJobResults
+from openeogeotrellis.stac.stac_object_fetching import stac_requests_session
 from openeogeotrellis.udf import (
     run_udf_code,
     UDF_PYTHON_DEPENDENCIES_FOLDER_NAME,
@@ -419,7 +420,6 @@ class GeoPySparkBackendImplementation(backend.OpenEoBackendImplementation):
                 vault=vault,
                 output_root_dir=batch_job_output_root,
                 elastic_job_registry=elastic_job_registry,
-                requests_session=requests_session,
             ),
             user_defined_processes=user_defined_processes,
             processing=GpsProcessing(),
@@ -1708,7 +1708,7 @@ class GpsBatchJobs(backend.BatchJobs):
         self._default_sentinel_hub_client_secret = None
         self._get_terrascope_access_token: Optional[Callable[[User, str], str]] = None
         self._vault = vault
-        self._requests_session = requests_session or requests.Session()
+        self._requests_session = requests_session or stac_requests_session()
 
         # TODO: Generalize assumption that output_dir == local FS? (e.g. results go to non-local S3)
         self._batch_job_work_dir_root = Path(output_root_dir or get_backend_config().batch_job_work_dir_root)
@@ -2099,6 +2099,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 executor_stack_size=get_backend_config().default_executor_stack_size,
                 python_max_memory = byte_string_as(options.python_memory or "0b") if options.python_memory != JOB_OPTION_DISABLE else JOB_OPTION_DISABLE,
                 max_executors=options.max_executors,
+                min_executors=options.min_executors,
                 api_version=api_version,
                 dependencies="[]",  # TODO: use `serialize_dependencies()` here instead? It's probably messy to get that JSON string correctly encoded in the rendered YAML.
                 user_id=user_id,

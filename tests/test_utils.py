@@ -1,6 +1,10 @@
 import collections
 import getpass
 import logging
+import os
+import re
+import stat
+import tempfile
 from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
@@ -27,6 +31,8 @@ from openeogeotrellis.utils import (
     get_jvm,
     to_tuple,
     partition,
+    temp_csv_dir,
+    temp_shared_dir,
     zk_client,
 )
 
@@ -423,3 +429,39 @@ def test_partition():
 
     assert list(even) == [0, 2, 4, 6, 8]
     assert list(odd) == [1, 3, 5, 7, 9]
+
+
+class TestTempSharedDir:
+    def test_first_existing_candidate(self, tmp_path):
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        candidates = [str(tmp_path / "does_not_exist"), str(shared), str(tmp_path)]
+        with gps_config_overrides(shared_temp_parent_candidates=candidates):
+            temp_dir = Path(temp_shared_dir(prefix="zarr_"))
+        assert temp_dir.is_dir()
+        assert temp_dir.parent == shared
+        assert "_zarr_" in temp_dir.name
+
+    def test_fallback_to_system_temp(self, tmp_path, monkeypatch):
+        system_tmp = tmp_path / "system_tmp"
+        system_tmp.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
+        with gps_config_overrides(shared_temp_parent_candidates=[str(tmp_path / "does_not_exist")]):
+            temp_dir = temp_shared_dir()
+        assert Path(temp_dir).parent == system_tmp
+
+    def test_permissions(self, tmp_path):
+        with gps_config_overrides(shared_temp_parent_candidates=[str(tmp_path)]):
+            temp_dir = temp_shared_dir()
+        assert stat.S_IMODE(os.stat(temp_dir).st_mode) == 0o777
+
+    def test_prefix_suffix(self, tmp_path):
+        with gps_config_overrides(shared_temp_parent_candidates=[str(tmp_path)]):
+            temp_dir = Path(temp_shared_dir(prefix="foo_", suffix="_bar"))
+        assert re.fullmatch(r"\d{8}_\d{4}_foo_.*_bar", temp_dir.name)
+
+    def test_temp_csv_dir(self, tmp_path):
+        with gps_config_overrides(shared_temp_parent_candidates=[str(tmp_path)]):
+            temp_dir = Path(temp_csv_dir(message="test"))
+        assert temp_dir.parent == tmp_path
+        assert re.fullmatch(r"\d{8}_\d{4}_timeseries_.*_csv", temp_dir.name)

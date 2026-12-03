@@ -1506,6 +1506,19 @@ class TestK8sBatchJobResultsVolume:
         assert self._results_mounts(app_dict) == []
 
 
+@pytest.mark.parametrize(
+    ["template_kwargs", "expected"],
+    [
+        ({"min_executors": 5}, 5),
+    ],
+)
+def test_k8s_sparkapplication_dict_min_executors(backend_config_path, template_kwargs, expected):
+    app_dict = k8s_render_manifest_template(
+        "sparkapplication.yaml.j2", propagatable_web_app_driver_envars={}, max_executors=10, **template_kwargs
+    )
+    assert app_dict["spec"]["dynamicAllocation"]["minExecutors"] == expected
+
+
 def test_k8s_sparkapplication_dict_custom_open_telemetry_prometheus_port(backend_config_path):
     app_dict = k8s_render_manifest_template(
         "sparkapplication.yaml.j2",

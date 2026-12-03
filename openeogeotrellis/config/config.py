@@ -116,6 +116,11 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # instead of writing files (0 disables).
     aggregate_spatial_in_memory_max_polygons: int = 0
 
+    # TODO: eliminate hardcoded VITO/Terrascope specific defaults?
+    shared_temp_parent_candidates: List[str] = attrs.Factory(
+        lambda: ["/data/projects/OpenEO/timeseries", "/shared_pod_volume"]
+    )
+
     setup_kerberos_auth: bool = not _is_kube_deploy
 
     # TODO: possible to disable enrichment by default?
@@ -284,6 +289,11 @@ class GpsBackendConfig(OpenEoBackendConfig):
     We set this to 20 in kubernetes environments.
     """
     default_max_executors: int = 100
+
+    """
+    The default minimum number of executors for batch jobs (Spark dynamic allocation).
+    """
+    default_min_executors: int = 2
 
     """
     Automatic tuning of performance related job options (see `openeogeotrellis.job_option_tuning`).

@@ -54,6 +54,7 @@ _RENDER_KWARGS = dict(
 _RENDER_OPTIONS = {
     "defaults": {},
     "yunikorn": {"batch_scheduler": "yunikorn", "yunikorn_queue": "root.q", "yunikorn_scheduling_timeout": "60"},
+    "few_executors": {"min_executors": 0, "max_executors": 1},
     "mount_tmp": {"mount_tmp": True},
     "use_pvc": {"use_pvc": True},
     "fuse_mount_per_job_pvc": {"fuse_mount_batchjob_s3_bucket": True},

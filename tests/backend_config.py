@@ -96,6 +96,7 @@ config = GpsBackendConfig(
     enable_basic_auth=True,
     valid_basic_auth=lambda u, p: p == f"{u}123",
     workspaces=workspaces,
+    shared_temp_parent_candidates=[],
     freeipa_server="https://freeipa.test/",
     batch_runtime_to_image={
         "python38": "docker.test/openeo-geopy38:3.5.8",

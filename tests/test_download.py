@@ -1,4 +1,5 @@
 import json
+import zipfile
 from pathlib import Path
 from unittest import skip
 
@@ -475,7 +476,7 @@ class TestDownload:
     def test_zarr(self, tmp_path, to_zip, expected_href_suffix, expected_type):
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
         file_path = str(tmp_path / "res.zarr")
-        items = imagecollection.write_assets(file_path, format="ZARR", format_options={"to_zip": to_zip})
+        items = imagecollection.write_assets(file_path, format="ZARR", format_options={"to_zip": to_zip, "batch_mode": True})
         item_id = _single_item_id(items)
         assert items == {
             item_id: {
@@ -550,6 +551,30 @@ class TestDownload:
         assert (ds_netcdf.y.data == ds.y.values).all()
         assert (ds_netcdf.band_one.data==band1.data[0]).all()
         assert (ds_netcdf.band_two.data == band2.data[0]).all()
+
+        if to_zip:
+            assert Path(file_path + ".zip").exists()
+
+    def test_zarr_sync(self, tmp_path):
+        """Synchronous processing: target is an existing (placeholder) file, result must be a single zip file."""
+        input_layer = layer_with_two_bands_and_one_date()
+        cube = GeopysparkDataCube(pyramid=gps.Pyramid({0: input_layer}))
+        cube.metadata = cube.metadata.add_dimension("band_one", "band_one", "bands")
+        cube.metadata = cube.metadata.append_band(Band("band_two", "", ""))
+        file_path = tmp_path / "openeo-pydrvr-xyz.save_result.zarr"
+        file_path.touch()
+
+        res = cube.save_result(str(file_path), format="ZARR", format_options={"to_zip": False})
+
+        assert res == str(file_path) + ".zip"
+        assert zipfile.is_zipfile(res)
+        extract_dir = tmp_path / "extracted.zarr"
+        with zipfile.ZipFile(res) as zf:
+            zf.extractall(extract_dir)
+        ds = xr.open_zarr(str(extract_dir))
+        assert "band_one" in ds.variables
+        assert "band_two" in ds.variables
+        assert ds.band_one.dims == ("time", "y", "x")
 
     def test_write_assets_png(self, tmp_path):
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")

@@ -47,6 +47,7 @@ without compromising stable operations.
 - Extent validation (`ExtentTooLarge`): include the spatial extent warning in the error message instead of logging it separately, and reject extents touching the poles or exceeding the bounds of a UTM zone when reprojecting to UTM/`Auto42001` ([#1795](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1795))
 - Conservative batch job parameter auto-tuning. Instead of using a fixed default for max-executors, an appropriate value may be selected automatically based on process graph analysis. ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 - Update the pyproj dependency to `~=3.7.2` ([#1897](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1897))
+- Batch jobs: new `min-executors` job option for smaller jobs.
 - Kubernetes batch jobs: remove obsolete Python 3.8 specific `PYTHONPATH` from driver and executor env ([#1899](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1899))
 - Logging: tag log records with an `audience` field (`user` by default, `developer` through `DeveloperLogger` or `extra={"audience": "developer"}`), force `developer` for DEBUG/INFO/WARNING records of external dependencies (except in UDF code, where all logging is `user`), and only return `audience: user` records from `GET /jobs/{id}/logs` ([#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872))
 - Job tracker: when `infra_id` is configured, only list active jobs of that infra, and on `AppNotFound` log an error and set the job status to `error`
@@ -70,11 +71,14 @@ without compromising stable operations.
 - Reduce number of STAC API request retries from 25 to 10 to avoid "hanging" jobs and excessive sleeping (eu-cdse/openeo-cdse-infra#1157, [#1783](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1783))
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection by means of the `export-workspace-merge-derived-from-links` job option (defaults to `true`). ([#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Remove `ConfigParams.zookeepernodes` in favor of `GpsBackendConfig.zookeeper_hosts` (same `ZOOKEEPERNODES` env var default)
+- New backend config `shared_temp_parent_candidates` for the parent directories (on storage shared between driver and executors) of temporary work directories (e.g. intermediate `aggregate_spatial` and synchronous ZARR output), replacing the hardcoded candidates (which remain the default)
 - `save_result`: reject the GTiff `tile_grid` option in synchronous processing requests with HTTP 400, as it is only supported for batch jobs ([#1998](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1998))
 - Job tracker: when Prometheus has no CPU or memory usage for a finished batch job (e.g. very short-lived pods), charge the new `job_tracker_fallback_usage_cpu_seconds`/`job_tracker_fallback_usage_byte_seconds` (default 0.5 cpu-hours, 1.5 GiB-hours) instead of `default_usage_cpu_seconds`/`default_usage_byte_seconds` (1.5 cpu-hours, 3 GiB-hours), which remain in use for synchronous processing requests.
 - `SENTINEL3_OLCI_L1B_RADIANCE`: support `solar_flux` and `lambda0` bands ([#1994](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1994))
 - Batch job results: use the STAC items returned by openeo-geotrellis-extensions as-is, instead of building them in Python ([Open-EO/openeo-geotrellis-extensions#867](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/867))
 - PNG and ZARR results are now proper STAC items
+- `load_stac`: on HTTP 429 from a STAC API without `Retry-After` header, wait for the `X-RateLimit-Reset` header (as sent by CDSE STAC). (CDSE-438)
+- Fix ZARR output in synchronous processing: the Zarr store is now returned as a single zip file.
 
 
 ## 0.73.0
