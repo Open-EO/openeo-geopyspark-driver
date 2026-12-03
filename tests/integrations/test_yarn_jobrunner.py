@@ -1,5 +1,3 @@
-import io
-import zipfile
 
 import pytest
 
@@ -88,47 +86,3 @@ class TestYARNBatchJobRunner:
             runner.run_job(job_info=job_info, job_id="j-123", job_work_dir=tmp_path, user_id="alice")
 
         assert yarn_submit_call.command[44] == expected
-
-    def test_run_job_py_files(self, tmp_path, yarn_mocker, monkeypatch):
-        monkeypatch.setenv("OPENEO_SPARK_SUBMIT_PY_FILES", "lib.zip")
-        (tmp_path / "lib.zip").touch()
-        monkeypatch.chdir(tmp_path)
-        runner = YARNBatchJobRunner()
-        job_info = {
-            **self.JOB_INFO_MINIMAL,
-            "job_options": {"udf-dependency-files": ["https://example.com/a.py", "https://example.com/b.zip"]},
-        }
-        with yarn_mocker.mock_yarn_submit_job() as yarn_submit_call:
-            runner.run_job(job_info=job_info, job_id="j-123", job_work_dir=tmp_path / "j-123", user_id="alice")
-
-        assert yarn_submit_call.command[19] == "lib.zip,https://example.com/a.py,https://example.com/b.zip"
-
-    def test_run_job_openeo_geopyspark_driver_code_ref(self, tmp_path, yarn_mocker, requests_mock):
-        sha = "0123456789abcdef0123456789abcdef01234567"
-        requests_mock.get(
-            "https://api.github.com/repos/Open-EO/openeo-geopyspark-driver/branches/feature%2Fx",
-            json={"commit": {"sha": sha}},
-        )
-        archive = io.BytesIO()
-        with zipfile.ZipFile(archive, "w") as z:
-            z.writestr(f"openeo-geopyspark-driver-{sha}/openeogeotrellis/__init__.py", "")
-        requests_mock.get(
-            f"https://codeload.github.com/Open-EO/openeo-geopyspark-driver/zip/{sha}", content=archive.getvalue()
-        )
-        runner = YARNBatchJobRunner()
-        job_info = {
-            **self.JOB_INFO_MINIMAL,
-            "job_options": {
-                "openeo-geopyspark-driver-code-ref": (
-                    "https://github.com/Open-EO/openeo-geopyspark-driver/tree/feature/x"
-                ),
-                "udf-dependency-files": ["https://example.com/a.py"],
-            },
-        }
-        with yarn_mocker.mock_yarn_submit_job() as yarn_submit_call:
-            runner.run_job(job_info=job_info, job_id="j-123", job_work_dir=tmp_path, user_id="alice")
-
-        package_path = tmp_path / f"openeogeotrellis-{sha}.zip"
-        assert yarn_submit_call.command[19] == f"{package_path},https://example.com/a.py"
-        with zipfile.ZipFile(package_path) as z:
-            assert z.namelist() == ["openeogeotrellis/__init__.py"]

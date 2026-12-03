@@ -8,7 +8,7 @@ from openeo_driver.constants import DEFAULT_LOG_LEVEL_PROCESSING
 from openeo_driver.errors import OpenEOApiException
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.integrations.credit_check_registry import get_credit_check
-from openeogeotrellis.integrations.openeo_geopyspark_driver_code_ref import parse_ref
+from openeogeotrellis.integrations import openeo_geopyspark_driver_code_ref as code_ref
 from openeogeotrellis.constants import (
     JOB_OPTION_LOG_LEVEL,
     JOB_OPTION_LOGGING_THRESHOLD,
@@ -142,15 +142,9 @@ class JobOptions:
         default=None,
         metadata={"description": "Custom jar path.", "public":False},
     )
-
     openeo_geopyspark_driver_code_ref: str = field(
         default=None,
-        metadata={
-            "description": "Run the batch job with the openeogeotrellis code of a pull request, branch or commit of"
-            " https://github.com/Open-EO/openeo-geopyspark-driver (given as GitHub URL),"
-            " if enabled on the back-end (`allow_openeo_geopyspark_driver_code_ref`).",
-            "public": False,
-        },
+        metadata={"description": "GitHub URL of an openeo-geopyspark-driver PR/branch/commit to use.", "public": False},
     )
 
     image_name: str = field(
@@ -301,15 +295,7 @@ class JobOptions:
             raise OpenEOApiException(
                 message=f"Requested invalid openeo jar path {self.openeo_jar_path}",
                 status_code=400)
-
-        if self.openeo_geopyspark_driver_code_ref is not None:
-            if not get_backend_config().allow_openeo_geopyspark_driver_code_ref:
-                raise OpenEOApiException(
-                    code="InvalidOpeneoGeopysparkDriverCodeRef",
-                    status_code=400,
-                    message="Job option openeo-geopyspark-driver-code-ref is not enabled on this back-end.",
-                )
-            parse_ref(self.openeo_geopyspark_driver_code_ref)
+        code_ref.validate(self.openeo_geopyspark_driver_code_ref)
 
         if self.image_name is not None:
             # TODO: reuse existing UdfRuntimeImageRepository instead of creating a new one?

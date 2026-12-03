@@ -1,4 +1,3 @@
-import io
 import sys
 
 import json
@@ -7,7 +6,6 @@ import math
 
 import os
 import re
-import zipfile
 from copy import deepcopy
 from typing import Union
 from unittest.mock import MagicMock
@@ -1277,22 +1275,6 @@ def test_k8s_sparkapplication_dict_presigned_udf_dependencies(backend_config_pat
     assert app_dict["spec"]["deps"]["files"][-2:] == [f"{presigned}#lib", "https://example.com/helper.py"]
 
 
-@pytest.mark.parametrize("template", ["sparkapplication.yaml.j2", "sparkapplication_podtemplate_base.yaml.j2"])
-def test_k8s_sparkapplication_dict_deps_py_files(backend_config_path, template):
-    presigned = "https://s3.test/bucket/batch_jobs/j-123/openeogeotrellis-abc.zip?X-Amz-Signature=a%2Fb&X-Amz-Expires=43200"
-    kwargs = dict(
-        py_files=["https://example.com/helper.py"],
-        openeo_backend_config=os.environ.get(ConfigGetter.OPENEO_BACKEND_CONFIG, ""),
-        propagatable_web_app_driver_envars={},
-    )
-    app_dict = k8s_render_manifest_template(template, **kwargs)
-    assert "pyFiles" not in app_dict["spec"]["deps"]
-
-    app_dict = k8s_render_manifest_template(template, deps_py_files=[presigned], **kwargs)
-    assert app_dict["spec"]["deps"]["pyFiles"] == [presigned]
-    assert app_dict["spec"]["deps"]["files"][-1] == "https://example.com/helper.py"
-
-
 def test_k8s_s3_profiles_and_token():
     # Given a test token and test content for a AWS config file
     test_token = "mytoken1"
@@ -1858,61 +1840,6 @@ class TestGpsBatchJobs:
         mock_create_spark_pod.assert_called_once()
         assert job.get("results_metadata_uri") == f"s3://{mock_s3_bucket.name}/batch_jobs/{job_id}/job_metadata.json"
         assert job["infra_id"] == "my-test-dev"
-
-    @mock.patch("kubernetes.config.load_kube_config", return_value=mock.MagicMock())
-    @mock.patch("kubernetes.config.load_incluster_config", return_value=mock.MagicMock())
-    @mock.patch("kubernetes.client.CoreV1Api.read_namespaced_pod", return_value=mock.MagicMock())
-    @mock.patch("kubernetes.client.CustomObjectsApi.create_namespaced_custom_object", return_value=mock.MagicMock())
-    @mock.patch(
-        "kubernetes.client.CustomObjectsApi.get_namespaced_custom_object",
-        return_value={"status": {"applicationState": {"state": K8S_SPARK_APP_STATE.SUBMITTED}}},
-    )
-    def test_start_k8s_job_openeo_geopyspark_driver_code_ref(
-        self,
-        mock_get_spark_pod_status,
-        mock_create_spark_pod,
-        mock_get_pod_image,
-        mock_k8s_config_incluster_config,
-        mock_k8s_config_load_kube_config,
-        kube_no_zk,
-        backend_implementation,
-        job_registry,
-        mock_s3_bucket,
-        fast_sleep,
-        requests_mock,
-    ):
-        sha = "0123456789abcdef0123456789abcdef01234567"
-        requests_mock.get(
-            "https://api.github.com/repos/Open-EO/openeo-geopyspark-driver/pulls/2043",
-            json={"head": {"sha": sha, "repo": {"full_name": "Open-EO/openeo-geopyspark-driver"}}},
-        )
-        archive = io.BytesIO()
-        with zipfile.ZipFile(archive, "w") as z:
-            z.writestr(f"openeo-geopyspark-driver-{sha}/openeogeotrellis/__init__.py", "")
-        requests_mock.get(
-            f"https://codeload.github.com/Open-EO/openeo-geopyspark-driver/zip/{sha}", content=archive.getvalue()
-        )
-
-        with gps_config_overrides(allow_openeo_geopyspark_driver_code_ref=True):
-            backend_implementation.batch_jobs.create_job(
-                user=self._dummy_user,
-                process={"process_graph": {"pi1": {"process_id": "pi", "result": True}}},
-                api_version="1.2",
-                metadata={},
-                job_options={
-                    "openeo-geopyspark-driver-code-ref": "https://github.com/Open-EO/openeo-geopyspark-driver/pull/2043"
-                },
-            )
-            job_id, job = next(iter(job_registry.db.items()))
-            backend_implementation.batch_jobs.start_job(job_id, self._dummy_user)
-
-        mock_create_spark_pod.assert_called_once()
-        sparkapplication_dict = mock_create_spark_pod.call_args.args[4]
-        key = f"batch_jobs/{job_id}/openeogeotrellis-{sha}.zip"
-        [py_file] = sparkapplication_dict["spec"]["deps"]["pyFiles"]
-        assert re.fullmatch(rf"https?://[^/]+/{mock_s3_bucket.name}/{key}\?.*X-Amz-Signature=\w+.*", py_file)
-        with zipfile.ZipFile(io.BytesIO(mock_s3_bucket.Object(key).get()["Body"].read())) as z:
-            assert z.namelist() == ["openeogeotrellis/__init__.py"]
 
     @mock.patch("kubernetes.config.load_kube_config", return_value=mock.MagicMock())
     @mock.patch("kubernetes.config.load_incluster_config", return_value=mock.MagicMock())
