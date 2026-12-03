@@ -2653,17 +2653,18 @@ class GeopysparkDataCube(DriverDataCube):
                 write_zarr_path = os.path.join(temp_dir, os.path.basename(zarr_file))
 
             set_temporal_extent(zarr_options)
-            java_item = self._save_zarr_executors(max_level, zarr_file, zarr_options)
+            java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
             items = job_items.items_from_java([java_item])
             if to_zip:
                 # TODO: move the zipping to openeo-geotrellis-extensions, so the item is final when it is returned.
-                shutil.make_archive(zarr_file, "zip", write_zarr_path)
-                zip_file = zarr_file + ".zip"
+                shutil.make_archive(write_zarr_path, "zip", write_zarr_path)
+                zip_file = write_zarr_path+ ".zip"
+                href = zarr_file + ".zip"
                 if temp_dir:
-                    shutil.move(write_zarr_path + ".zip", zip_file)
+                    shutil.move(zip_file, href)
                 for item in items.values():
                     for asset in item["assets"].values():
-                        asset.update(href=zip_file, type="application/zip")
+                        asset.update(href=href, type="application/zip")
             return items
 
         elif format == "DEBUG_GENERAL":

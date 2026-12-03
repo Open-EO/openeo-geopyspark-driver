@@ -476,7 +476,7 @@ class TestDownload:
     def test_zarr(self, tmp_path, to_zip, expected_href_suffix, expected_type):
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
         file_path = str(tmp_path / "res.zarr")
-        items = imagecollection.write_assets(file_path, format="ZARR", format_options={"to_zip": to_zip})
+        items = imagecollection.write_assets(file_path, format="ZARR", format_options={"to_zip": to_zip, "batch_mode": True})
         item_id = _single_item_id(items)
         assert items == {
             item_id: {
