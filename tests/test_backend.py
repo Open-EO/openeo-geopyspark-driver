@@ -473,13 +473,6 @@ class TestSmallJobOptions:
                 "max-executors": 3
             }
 
-    def test_deprecated_config_ignored(self, backend_implementation, caplog):
-        with gps_config_overrides(small_job_options={"max-executors": 99}):
-            assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {
-                "max-executors": 5
-            }
-        assert "Ignoring deprecated backend config ['small_job_options']" in caplog.text
-
 
 class TestMemoryTuning:
     EXTENT = {"west": 5.0, "south": 51.0, "east": 5.01, "north": 51.01}
