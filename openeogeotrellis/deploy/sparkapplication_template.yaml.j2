@@ -42,7 +42,7 @@ spec:
 {%- block dynamicAllocation %}
     enabled: true
     initialExecutors: 2
-    minExecutors: 2
+    minExecutors: {{ min_executors | default(2) }}
     maxExecutors: {{ max_executors }}
 {%- endblock %}
   sparkConf:

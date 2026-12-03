@@ -43,6 +43,7 @@ from openeogeotrellis.deploy import load_custom_processes
 from openeogeotrellis.deploy import batch_job_metadata
 from openeogeotrellis.integrations.gdal import localize_s3_asset
 from openeogeotrellis.integrations.hadoop import setup_kerberos_auth
+from openeogeotrellis.integrations.job_storage import get_job_storage
 from openeogeotrellis.integrations.s3proxy.s3_user_context import should_proxy_be_used
 from openeogeotrellis.job_options import JobOptions
 from openeogeotrellis.job_results import finalize
@@ -56,6 +57,7 @@ from openeogeotrellis.udf import (
     install_python_udf_dependencies,
 )
 from openeogeotrellis.util.runtime import get_job_id
+from openeogeotrellis import zarr_sharding
 from openeogeotrellis.utils import (
     S3ClientBuilder,
     add_permissions,
@@ -341,7 +343,22 @@ def run_job(
                 "processing:expression": {"format": "openeo", "expression": pg_copy},
             },
         )
-        result = ProcessGraphDeserializer.evaluate(process_graph, env=env, do_dry_run=tracer)
+        result = None
+        if parsed_job_options.zarr_sharding:
+
+            def evaluate_for_shard(zarr_shard: zarr_sharding.ZarrShard, shard_tracer: DryRunDataTracer):
+                # evaluation modifies the process graph and the dependencies
+                shard_env = env.push({EVAL_ENV_KEY.ZARR_SHARD: zarr_shard, "dependencies": dependencies.copy()})
+                return ProcessGraphDeserializer.evaluate(deepcopy(pg_copy), env=shard_env, do_dry_run=shard_tracer)
+
+            if sharded := zarr_sharding.evaluate_sharded(
+                pg_copy,
+                evaluate=evaluate_for_shard,
+                parallelism=parsed_job_options.zarr_shard_parallelism,
+            ):
+                result, tracer = sharded.result, sharded.tracer
+        if result is None:
+            result = ProcessGraphDeserializer.evaluate(process_graph, env=env, do_dry_run=tracer)
         logger.info("Evaluated process graph, result (type {t}): {r!r}".format(t=type(result), r=result))
     except Exception:
         finalize.write_failure_metadata(metadata_file=metadata_file, settings=settings, hooks=hooks)
@@ -378,8 +395,7 @@ def _build_job_results_settings(
         processing_facility="VITO - SPARK",  # TODO make configurable
         processing_software="openeo-geotrellis-" + __version__,
         provider={},  # filled in once the process graph is available, see run_job
-        job_local_href_format=backend_config.job_local_href_format,
-        s3_bucket_name=backend_config.s3_bucket_name,
+        job_storage=get_job_storage(),
         gdalinfo_from_file=backend_config.gdalinfo_from_file,
         gdalinfo_use_subprocess=backend_config.gdalinfo_use_subprocess,
         item_collection_glob=get_stac_item_collection_filename(pg_node_id="*"),
@@ -562,8 +578,9 @@ class GeoPySparkJobResultsHooks:
         return localize_s3_asset(href, job_dir)
 
     def output_href(self, href: str) -> str:
-        if self._is_kube_deploy:
-            return to_s3_url(str(href).strip("/"))
+        if ConfigParams().use_object_storage:
+            from openeogeotrellis.integrations.job_storage import get_job_storage
+            return get_job_storage().uri(str(href).strip("/"))
         return href
 
     def publish_metadata_file(self, metadata_file: Path) -> None:

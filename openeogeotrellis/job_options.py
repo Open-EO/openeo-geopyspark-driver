@@ -105,6 +105,16 @@ class JobOptions:
             "When not specified, the backend may determine the most appropriate value automatically.",
         },
     )
+    min_executors: int = field(
+        default=get_backend_config().default_min_executors,
+        metadata={
+            "performance": True,
+            "description": "The minimum number of workers kept assigned to the job, even when idle. Should not exceed max-executors. "
+            "Should rarely be changed. "
+            "Increasing this can inflate costs. When not specified, a backend default is used.",
+            "minimum": 0,
+        },
+    )
     executor_threads_jvm: int = field(
         default=get_backend_config().default_executor_threads_jvm,
         metadata={
@@ -202,6 +212,28 @@ class JobOptions:
         },
     )
 
+    zarr_sharding: bool = field(
+        default=False,
+        metadata={
+            "description": "[Experimental] Compute a large Zarr output in separate, smaller parts, to limit the resources "
+            "that are needed at the same time. Only applies to a process graph with a single `save_result` "
+            "with format 'Zarr' and a bounding box in its `load_collection`; otherwise the normal processing is used. "
+            "The size of the parts can be set with the `shard_size` option of `save_result`.",
+            "public": False,
+            "experimental": True,
+        },
+    )
+
+    zarr_shard_parallelism: int = field(
+        default=get_backend_config().default_zarr_shard_parallelism,
+        metadata={
+            "description": "[Experimental] The number of parts of a Zarr output that are computed at the same time "
+            "(see `zarr-sharding`). Higher values need more executors, and more memory on the driver.",
+            "public": False,
+            "experimental": True,
+        },
+    )
+
     @staticmethod
     def as_logging_threshold_arg(value) -> str:
         value = value.upper()
@@ -225,6 +257,13 @@ class JobOptions:
                 code="InvalidLogLevel",
                 status_code=400,
                 message=f"Invalid log level {self.log_level}. Should be one of 'debug', 'info', 'warning' or 'error'.",
+            )
+
+        if self.min_executors is not None and not (0 <= int(self.min_executors) <= int(self.max_executors)):
+            raise OpenEOApiException(
+                code="InvalidMinExecutors",
+                status_code=400,
+                message=f"Invalid min-executors {self.min_executors!r}: should be between 0 and max-executors ({self.max_executors}).",
             )
 
         python_memory = 0 if self.python_memory == JOB_OPTION_DISABLE else byte_string_as(self.python_memory or "0b")
@@ -262,6 +301,14 @@ class JobOptions:
 
         if len(self.credit_plans) > 0:
             get_credit_check().check_format_user_provided_plans(self.credit_plans)
+
+        max_parallelism = get_backend_config().max_zarr_shard_parallelism
+        if not 1 <= self.zarr_shard_parallelism <= max_parallelism:
+            raise OpenEOApiException(
+                code="InvalidZarrShardParallelism",
+                status_code=400,
+                message=f"Invalid zarr-shard-parallelism {self.zarr_shard_parallelism!r}, it should be between 1 and {max_parallelism}.",
+            )
 
     def soft_errors_arg(self) -> str:
         value = self.soft_errors

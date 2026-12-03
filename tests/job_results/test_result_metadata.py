@@ -3,13 +3,17 @@ from pathlib import Path
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.save_result import JSONResult, NullResult
 
+from openeogeotrellis.integrations.job_storage import get_job_storage
 from openeogeotrellis.job_results.result_metadata import (
     CollectNodesVisitor,
+    _extract_temporal_extent_from_items,
     assemble_result_metadata,
     convert_asset_outputs_to_s3_urls,
+    extract_result_metadata,
     href_from_job_local_path,
 )
 from openeogeotrellis.job_results.settings import JobResultsSettings, ResultCubeMetadata
+from openeogeotrellis.testing import gps_config_overrides
 
 
 def _settings(**overrides) -> JobResultsSettings:
@@ -26,11 +30,10 @@ def _settings(**overrides) -> JobResultsSettings:
         processing_facility="VITO - SPARK",
         processing_software="openeo-geotrellis-dummy-version",
         provider={},
-        job_local_href_format="file",
-        s3_bucket_name="openeo-test-bucket",
         gdalinfo_from_file=True,
         gdalinfo_use_subprocess=False,
         item_collection_glob="items_*.json",
+        job_storage=get_job_storage(),
         export_workspace_merge_derived_from_links=True,
     )
     values.update(overrides)
@@ -142,14 +145,24 @@ def test_convert_asset_outputs_to_s3_urls():
 
 
 def test_href_from_job_local_path_file():
-    assert href_from_job_local_path("/tmp/aux.txt", job_local_href_format="file", s3_bucket_name=None) == (
-        "file:///tmp/aux.txt"
-    )
+    href = href_from_job_local_path("/tmp/aux.txt", job_storage=get_job_storage())
+    assert href == "file:///tmp/aux.txt"
 
 
 def test_href_from_job_local_path_s3():
-    href = href_from_job_local_path("/tmp/aux.txt", job_local_href_format="s3", s3_bucket_name="my-bucket")
+    with gps_config_overrides(job_storage_type="aws_s3", job_aws_s3_bucket_name="my-bucket"):
+        href = href_from_job_local_path("/tmp/aux.txt", job_storage=get_job_storage())
     assert href == "s3://my-bucket/tmp/aux.txt"
+
+
+def test_href_from_job_local_path_azure():
+    with gps_config_overrides(
+        job_storage_type="azure_blob",
+        job_azure_storage_account_name="acc",
+        job_azure_storage_container_name="cont",
+    ):
+        href = href_from_job_local_path("/tmp/aux.txt", job_storage=get_job_storage())
+    assert href == "https://acc.blob.core.windows.net/cont/tmp/aux.txt"
 
 
 def test_collect_nodes():
@@ -187,3 +200,82 @@ def test_collect_nodes_shared_node():
         },
     }
     assert len(CollectNodesVisitor().accept_process_graph(process_graph).nodes) == 2
+
+
+class TestExtractTemporalExtentFromItems:
+    def test_range_with_null_datetime(self):
+        items = [
+            {
+                "properties": {
+                    "datetime": None,
+                    "start_datetime": "2020-01-01T00:00:00Z",
+                    "end_datetime": "2020-01-10T00:00:00Z",
+                }
+            }
+        ]
+        start, end = _extract_temporal_extent_from_items(items)
+        assert start.isoformat().startswith("2020-01-01")
+        assert end.isoformat().startswith("2020-01-10")
+
+    def test_item_without_date_is_ignored(self):
+        assert _extract_temporal_extent_from_items([{"properties": {"datetime": None}}]) == (None, None)
+
+    def test_only_datetime(self):
+        start, end = _extract_temporal_extent_from_items([{"properties": {"datetime": "2020-01-05T00:00:00Z"}}])
+        assert start == end
+        assert start.isoformat().startswith("2020-01-05")
+
+    def test_multiple_items_take_min_start_and_max_end(self):
+        items = [
+            {
+                "properties": {
+                    "datetime": None,
+                    "start_datetime": "2020-01-03T00:00:00Z",
+                    "end_datetime": "2020-01-04T00:00:00Z",
+                }
+            },
+            {"properties": {"datetime": "2020-01-01T00:00:00Z"}},
+            {
+                "properties": {
+                    "datetime": None,
+                    "start_datetime": "2020-01-02T00:00:00Z",
+                    "end_datetime": "2020-01-10T00:00:00Z",
+                }
+            },
+        ]
+        start, end = _extract_temporal_extent_from_items(items)
+        assert start.isoformat().startswith("2020-01-01")
+        assert end.isoformat().startswith("2020-01-10")
+
+    def test_partial_range_falls_back_to_datetime(self):
+        items = [{"properties": {"datetime": "2020-01-05T00:00:00Z", "start_datetime": "2020-01-01T00:00:00Z"}}]
+        start, end = _extract_temporal_extent_from_items(items)
+        assert start.isoformat().startswith("2020-01-01")
+        assert end.isoformat().startswith("2020-01-05")
+
+    def test_item_without_properties(self):
+        assert _extract_temporal_extent_from_items([{"id": "a", "assets": {}}]) == (None, None)
+
+
+class TestExtractResultMetadataTemporalExtent:
+    def test_temporal_extent_from_items_without_source_constraints(self):
+        items = [
+            {
+                "properties": {
+                    "datetime": None,
+                    "start_datetime": "2020-01-01T00:00:00Z",
+                    "end_datetime": "2020-01-10T00:00:00Z",
+                }
+            }
+        ]
+        metadata = extract_result_metadata(DryRunDataTracer(), stac_items=items)
+        assert metadata["start_datetime"] == "2020-01-01T00:00:00Z"
+        assert metadata["end_datetime"] == "2020-01-10T00:00:00Z"
+
+    def test_source_constraints_take_precedence_over_items(self):
+        tracer = DryRunDataTracer()
+        tracer.load_collection(collection_id="S2", arguments={"temporal_extent": ["2021-01-01", "2021-02-01"]})
+        items = [{"properties": {"datetime": "2020-01-05T00:00:00Z"}}]
+        metadata = extract_result_metadata(tracer, stac_items=items)
+        assert metadata["start_datetime"] == "2021-01-01T00:00:00Z"
+        assert metadata["end_datetime"] == "2021-02-01T00:00:00Z"

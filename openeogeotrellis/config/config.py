@@ -98,6 +98,16 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # Intermediate file format of `aggregate_spatial` results: "csv" (default) or "parquet".
     aggregate_spatial_output_format: str = "csv"
 
+    # Where the JVM writes the intermediate `aggregate_spatial` output:
+    # "file" (default): a directory on the local/shared volume,
+    # "distributed": a directory below `aggregate_spatial_distributed_output_root` on the Spark filesystem
+    # (no shared volume needed), which is fetched through Spark (using its `fs.s3a.*` configuration) and cleaned up.
+    # The driver-local directories with the result are removed when the result is no longer used.
+    aggregate_spatial_output_filesystem: str = "file"
+
+    # Root (URI) for "distributed" `aggregate_spatial` output, e.g. "s3a://openeo-tmp/aggregate_spatial".
+    aggregate_spatial_distributed_output_root: Optional[str] = None
+
     # `aggregate_spatial` with at most this number of polygons collects the result in memory
     # instead of writing files (0 disables).
     aggregate_spatial_in_memory_max_polygons: int = 0
@@ -271,9 +281,15 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     default_max_executors: int = 100
 
+    """
+    The default minimum number of executors for batch jobs (Spark dynamic allocation).
+    None (default) keeps the deployment default: 2 on Kubernetes, the default of the YARN submit script on YARN.
+    """
+    default_min_executors: Optional[int] = None
+
     # More small_job_* info here: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
     # Empty dict disables (default). E.g. `{"max-executors": 5}`.
-    # On Kubernetes, keep max-executors >= minExecutors (2) of the SparkApplication.
+    # Keep max-executors >= min-executors (2 on Kubernetes by default, see `default_min_executors`).
     small_job_options: dict = attrs.Factory(dict)
     small_job_max_nodes: int = 5
     small_job_max_estimated_input_pixel: float = 1_000_000
@@ -318,6 +334,21 @@ class GpsBackendConfig(OpenEoBackendConfig):
     Can be overridden by the "retain_nodata_tiles" feature flag.
     """
     default_retain_nodata_tiles: bool = False
+
+    """
+    Default width and height (in pixels) of the parts in which a large Zarr output is computed when
+    the "zarr-sharding" job option is enabled.
+    Can be overridden per `save_result` with the "shard_size" format option.
+    It has to be a multiple of the chunk size of the output.
+    """
+    default_zarr_shard_size: int = 2048
+
+    """
+    Default number of parts of a Zarr output (see "zarr-sharding") that are computed at the same time.
+    Can be overridden with the "zarr-shard-parallelism" job option, up to `max_zarr_shard_parallelism`.
+    """
+    default_zarr_shard_parallelism: int = 2
+    max_zarr_shard_parallelism: int = 8
 
     job_dependencies_poll_interval_seconds: float = 60  # poll every x seconds
     job_dependencies_max_poll_delay_seconds: float = 60 * 60 * 24 * 7  # for a maximum delay of y seconds
@@ -449,9 +480,6 @@ class GpsBackendConfig(OpenEoBackendConfig):
     credit_check: CreditCheck = AlwaysAllowCreditCheck()
 
     credit_check_name: str = "AlwaysAllowCreditCheck"
-
-    # (Experimental) how job-local asset references should be encoded
-    job_local_href_format: Optional[str] = "s3" if _is_kube_deploy else None
 
 
 def get_zookeeper_auth_data(config: GpsBackendConfig) -> list:

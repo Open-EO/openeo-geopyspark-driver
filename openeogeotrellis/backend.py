@@ -2098,6 +2098,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 executor_stack_size=get_backend_config().default_executor_stack_size,
                 python_max_memory = byte_string_as(options.python_memory or "0b") if options.python_memory != JOB_OPTION_DISABLE else JOB_OPTION_DISABLE,
                 max_executors=options.max_executors,
+                min_executors=2 if options.min_executors is None else options.min_executors,
                 api_version=api_version,
                 dependencies="[]",  # TODO: use `serialize_dependencies()` here instead? It's probably messy to get that JSON string correctly encoded in the rendered YAML.
                 user_id=user_id,
@@ -2673,7 +2674,7 @@ class GpsBatchJobs(backend.BatchJobs):
         level: str = DEFAULT_LOG_LEVEL_RETRIEVAL,
         audience: Optional[str] = None,
     ) -> Iterable[dict]:
-        supported_audiences = [AUDIENCE_USER, AUDIENCE_DEVELOPER]
+        supported_audiences = [AUDIENCE_USER, AUDIENCE_DEVELOPER, "all"]
         if audience and audience not in supported_audiences:
             raise OpenEOApiException(
                 status_code=400,
@@ -2690,7 +2691,8 @@ class GpsBatchJobs(backend.BatchJobs):
             create_time=job_info.created,
             offset=offset,
             level=level,
-            audience=audience or AUDIENCE_USER,
+            # "developer" already disables audience filtering, so "all" is an alias for it.
+            audience=AUDIENCE_DEVELOPER if audience == "all" else (audience or AUDIENCE_USER),
         )
 
     def cancel_job(self, job_id: str, user_id: str):
