@@ -539,7 +539,7 @@ class YARNBatchJobRunner:
                 yarn_container_runtime_docker_client_config=backend_config.batch_yarn_container_runtime_docker_client_config,
                 max_result_size=max_result_size,
                 executor_stack_size=backend_config.default_executor_stack_size,
-                min_executors="" if options.min_executors is None else str(options.min_executors),
+                min_executors=str(options.min_executors),
             )
             args = submit_args.to_args_list()
 

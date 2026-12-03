@@ -288,13 +288,12 @@ class GpsBackendConfig(OpenEoBackendConfig):
 
     """
     The default minimum number of executors for batch jobs (Spark dynamic allocation).
-    None (default) keeps the deployment default: 2 on Kubernetes, the default of the YARN submit script on YARN.
     """
-    default_min_executors: Optional[int] = None
+    default_min_executors: int = 2
 
     # More small_job_* info here: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
     # Empty dict disables (default). E.g. `{"max-executors": 5}`.
-    # Keep max-executors >= min-executors (2 on Kubernetes by default, see `default_min_executors`).
+    # Keep max-executors >= min-executors (see `default_min_executors`).
     small_job_options: dict = attrs.Factory(dict)
     small_job_max_nodes: int = 5
     small_job_max_estimated_input_pixel: float = 1_000_000

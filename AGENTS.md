@@ -18,6 +18,7 @@ please follow the guidance below.
   per the existing [Keep a Changelog](https://keepachangelog.com)
   format used in that file.
   Append new entries at the *bottom* of the section, not the top.
+  Keep entries short: a single concise line, ideally with a link to the related issue.
 
 ## Scope of changes
 

@@ -259,7 +259,7 @@ class JobOptions:
                 message=f"Invalid log level {self.log_level}. Should be one of 'debug', 'info', 'warning' or 'error'.",
             )
 
-        if self.min_executors is not None and not (0 <= int(self.min_executors) <= int(self.max_executors)):
+        if not (0 <= int(self.min_executors) <= int(self.max_executors)):
             raise OpenEOApiException(
                 code="InvalidMinExecutors",
                 status_code=400,
