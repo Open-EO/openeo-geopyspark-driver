@@ -38,11 +38,17 @@ class ResourceHints:
     min_executor_memory_overhead: Optional[str] = None
 
     @classmethod
-    def from_dict(cls, data: dict) -> ResourceHints:
-        """Parse the `_vito.resources` block of layer catalog metadata."""
+    def from_dict(cls, data: dict, defaults: Optional[ResourceHints] = None) -> ResourceHints:
+        """
+        Parse the `_vito.resources` block of layer catalog metadata.
+        Fields that are not explicitly supplied are taken from `defaults`.
+        """
+        defaults = defaults or cls()
         return cls(
-            uses_python=bool(data.get("uses_python", False)),
-            min_executor_memory_overhead=data.get("min_executor_memory_overhead"),
+            uses_python=bool(data.get("uses_python", defaults.uses_python)),
+            min_executor_memory_overhead=data.get(
+                "min_executor_memory_overhead", defaults.min_executor_memory_overhead
+            ),
         )
 
 
@@ -136,7 +142,7 @@ class MemoryTuner(JobOptionTuner):
     min_executor_memory_overhead: str = "600m"
     # Resource hints per process id. Kept in backend config, so they are not leaked through the process specs.
     process_hints: Dict[str, ResourceHints] = attrs.Factory(_default_process_hints)
-    # Fallback resource hints per `_vito.data_source.type`, for collections without `_vito.resources`.
+    # Default resource hints per `_vito.data_source.type`, for fields not set in `_vito.resources`.
     data_source_type_hints: Dict[str, ResourceHints] = attrs.Factory(_default_data_source_type_hints)
 
     def tune(self, profile: JobProfile) -> Dict[str, object]:
@@ -172,9 +178,11 @@ class MemoryTuner(JobOptionTuner):
         if merged := data_source.get("merged_collections"):
             # Virtual merged collection: combine the hints of the underlying collections.
             return _combine_hints([self._collection_hint(profile, cid, _seen | {collection_id}) for cid in merged])
+        type_hint = self.data_source_type_hints.get(data_source.get("type"), ResourceHints())
         if resources := vito.get("resources"):
-            return ResourceHints.from_dict(resources)
-        return self.data_source_type_hints.get(data_source.get("type"), ResourceHints())
+            # Explicit catalog hints override the data source type fallback field by field.
+            return ResourceHints.from_dict(resources, defaults=type_hint)
+        return type_hint
 
 
 def validate_disjoint_tuners(instance, attribute, tuners: Sequence[JobOptionTuner]):

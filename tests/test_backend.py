@@ -539,6 +539,10 @@ class TestMemoryTuning:
             (None, "file-s5p", {}),
             # Explicit catalog hints win over the data source type fallback
             ({"uses_python": False}, "file-s3", {"executor-memoryOverhead": "600m"}),
+            ({"uses_python": False, "min_executor_memory_overhead": "1G"}, "file-s3", {"executor-memoryOverhead": "1024m"}),
+            # Omitted catalog hint fields fall back to the data source type hints
+            ({"min_executor_memory_overhead": "1G"}, "file-s3", {}),
+            ({"min_executor_memory_overhead": "1G"}, "file-s5p", {}),
         ],
     )
     def test_collection_hints(self, backend_implementation, resources, data_source_type, expected):
