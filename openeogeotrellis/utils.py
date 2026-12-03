@@ -499,31 +499,34 @@ def drop_empty_from_aggregate_polygon_result(result: dict):
     return {k: v for (k, v) in result.items() if not all(x == [] for x in v)}
 
 
-def temp_csv_dir(message: str = "n/a") -> str:
-    """Create (temporary) work directory for CSV output"""
-    # TODO: make this more generic for other file types too
-    parent_dir = None
-    for candidate in [
-        # TODO: this should come from config instead of trying to detect it
-        "/data/projects/OpenEO/timeseries",
-        "/shared_pod_volume",
-        # TODO: also allow unit tests to inject `tmp_path` based parent here?
-        # TODO: also use batch job specific parent candidate?
-    ]:
-        if Path(candidate).exists():
-            parent_dir = candidate
-            break
-    from datetime import datetime
-    timestamp = datetime.today().strftime('%Y%m%d_%H%M')
-    temp_dir = tempfile.mkdtemp(prefix=f"{timestamp}_timeseries_", suffix="_csv", dir=parent_dir)
+def temp_shared_dir(prefix: str = "openeo_", suffix: str = "", message: str = "n/a") -> str:
+    """
+    Create (temporary) work directory on storage that is shared between driver and executors (if available),
+    e.g. for output written by executors that has to be picked up by the driver.
+    The parent directory is the first existing one of the `shared_temp_parent_candidates` backend config.
+    Falls back on the default system temp dir (e.g. for local mode or unit tests).
+    """
+    # TODO: also use batch job specific parent candidate?
+    candidates = get_backend_config().shared_temp_parent_candidates
+    parent_dir = next((candidate for candidate in candidates if Path(candidate).exists()), None)
+    if parent_dir is None:
+        logger.info(f"No shared temp parent dir found (candidates {candidates}), using system default.")
+
+    timestamp = datetime.datetime.today().strftime("%Y%m%d_%H%M")
+    temp_dir = tempfile.mkdtemp(prefix=f"{timestamp}_{prefix}", suffix=suffix, dir=parent_dir)
     try:
         os.chmod(temp_dir, 0o777)
-    except PermissionError as e:
+    except PermissionError:
         logger.warning(
             f"Got permission error while setting up temp dir: {str(temp_dir)}, but will try to continue."
         )
-    logger.info(f"Created temp csv dir {temp_dir!r}: {message}")
+    logger.info(f"Created temp shared dir {temp_dir!r}: {message}")
     return temp_dir
+
+
+def temp_csv_dir(message: str = "n/a") -> str:
+    """Create (temporary) work directory for CSV output"""
+    return temp_shared_dir(prefix="timeseries_", suffix="_csv", message=message)
 
 
 def json_write(

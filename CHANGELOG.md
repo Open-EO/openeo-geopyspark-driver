@@ -64,11 +64,13 @@ without compromising stable operations.
 - Reduce number of STAC API request retries from 25 to 10 to avoid "hanging" jobs and excessive sleeping (eu-cdse/openeo-cdse-infra#1157, [#1783](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1783))
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection by means of the `export-workspace-merge-derived-from-links` job option (defaults to `true`). ([#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Remove `ConfigParams.zookeepernodes` in favor of `GpsBackendConfig.zookeeper_hosts` (same `ZOOKEEPERNODES` env var default)
+- New backend config `shared_temp_parent_candidates` for the parent directories (on storage shared between driver and executors) of temporary work directories (e.g. intermediate `aggregate_spatial` and synchronous ZARR output), replacing the hardcoded candidates (which remain the default)
 - `save_result`: reject the GTiff `tile_grid` option in synchronous processing requests with HTTP 400, as it is only supported for batch jobs ([#1998](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1998))
 - Job tracker: when Prometheus has no CPU or memory usage for a finished batch job (e.g. very short-lived pods), charge the new `job_tracker_fallback_usage_cpu_seconds`/`job_tracker_fallback_usage_byte_seconds` (default 0.5 cpu-hours, 1.5 GiB-hours) instead of `default_usage_cpu_seconds`/`default_usage_byte_seconds` (1.5 cpu-hours, 3 GiB-hours), which remain in use for synchronous processing requests.
 - `SENTINEL3_OLCI_L1B_RADIANCE`: support `solar_flux` and `lambda0` bands ([#1994](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1994))
 - Batch job results: use the STAC items returned by openeo-geotrellis-extensions as-is, instead of building them in Python ([Open-EO/openeo-geotrellis-extensions#867](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/867))
 - PNG and ZARR results are now proper STAC items
+- Fix ZARR output in synchronous processing: the Zarr store is now returned as a single zip file.
 
 
 ## 0.73.0

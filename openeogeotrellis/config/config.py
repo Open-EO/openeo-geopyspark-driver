@@ -112,6 +112,11 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # instead of writing files (0 disables).
     aggregate_spatial_in_memory_max_polygons: int = 0
 
+    # TODO: eliminate hardcoded VITO/Terrascope specific defaults?
+    shared_temp_parent_candidates: List[str] = attrs.Factory(
+        lambda: ["/data/projects/OpenEO/timeseries", "/shared_pod_volume"]
+    )
+
     setup_kerberos_auth: bool = not _is_kube_deploy
 
     # TODO: possible to disable enrichment by default?
