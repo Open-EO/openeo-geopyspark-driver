@@ -287,6 +287,7 @@ def test_fit_class_random_forest_batch_job_metadata(
     assert res["assets"] == DictSubSet(
         {
             "randomforest.model.tar.gz": {
+                "file:local_path": "randomforest.model.tar.gz",
                 "file:size": size,
                 "href": f"http://oeo.net/openeo/1.1.0/jobs/{job_id}/results/assets/randomforest.model.tar.gz",
                 "roles": ["data"],

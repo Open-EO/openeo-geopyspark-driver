@@ -308,10 +308,18 @@ def test_file_local_path(tmp_path, stac11_mode):
                 "B04": asset(str(nested_asset)),
                 "relative": asset("relative.json"),
                 "s3": asset(f"s3://bucket{job_dir}/2024/B08.json"),
+                "s3_other_prefix": asset(f"s3://bucket/other/prefix/{job_dir.name}/2024/B11.json"),
                 "elsewhere": asset(str(tmp_path / "elsewhere" / "outside.json")),
                 "explicit": asset(str(job_dir / "explicit.json"), **{"file:local_path": "custom/explicit.json"}),
             },
-        }
+        },
+        "item-2": {
+            "id": "item-2",
+            "assets": {
+                # same relative path as an asset of item-1
+                "relative": asset("relative.json"),
+            },
+        },
     }
 
     finalize_job(
@@ -329,29 +337,31 @@ def test_file_local_path(tmp_path, stac11_mode):
 
     metadata = _read_metadata(metadata_file)
     if stac11_mode:
-        [item] = metadata["items"]
-        assets = item["assets"]
+        # STAC 1.1: asset keys are left alone
+        assert {
+            item["id"]: {key: asset["file:local_path"] for key, asset in item["assets"].items()}
+            for item in metadata["items"]
+        } == {
+            "item-1": {
+                "B04": "2023/B04.json",
+                "relative": "relative.json",
+                "s3": "2024/B08.json",
+                "s3_other_prefix": "2024/B11.json",
+                "elsewhere": "outside.json",
+                "explicit": "custom/explicit.json",
+            },
+            "item-2": {"relative": "relative.json"},
+        }
     else:
-        assets = metadata["assets"]
-
-    local_paths = {key: asset["file:local_path"] for key, asset in assets.items()}
-    expected_local_paths = {
-        "B04": "2023/B04.json",
-        "relative": "relative.json",
-        "s3": "2024/B08.json",
-        "elsewhere": "outside.json",
-        "explicit": "custom/explicit.json",
-    }
-    if stac11_mode:
-        assert local_paths == expected_local_paths
-    else:
-        # STAC 1.0 asset keys are (still) relative asset paths, independent of "file:local_path"
-        assert local_paths == {
+        # STAC 1.0: asset keys are (still) relative asset paths, so they match "file:local_path"
+        assert {key: asset["file:local_path"] for key, asset in metadata["assets"].items()} == {
             "2023/B04.json": "2023/B04.json",
             "relative.json": "relative.json",
             "2024/B08.json": "2024/B08.json",
+            "2024/B11.json": "2024/B11.json",
             "outside.json": "outside.json",
-            "explicit.json": "custom/explicit.json",
+            "custom/explicit.json": "custom/explicit.json",
+            "relative_0": "relative_0",
         }
 
 

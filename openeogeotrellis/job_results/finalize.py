@@ -14,7 +14,6 @@ from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
 
 from openeo_driver.constants import ITEM_LINK_PROPERTY
 from openeo_driver.dry_run import DryRunDataTracer
@@ -29,7 +28,7 @@ from .result_metadata import (
     href_from_job_local_path,
 )
 from .settings import JobResultsHooks, JobResultsSettings
-from .util import AnnotatedDict, BadlyHashable, json_default, unzip
+from .util import ASSET_LOCAL_PATH, AnnotatedDict, BadlyHashable, json_default, relative_asset_path, unzip
 from .workspace_export import export_result_to_workspaces
 from .wrapping import wrap_evaluation_result
 
@@ -153,11 +152,19 @@ def finalize_job(
                 item_id = str(uuid.uuid4())
                 written_items = {item_id: {"id": item_id, "assets": assets}}
 
+            # openeo-python-driver requires every asset to specify its path relative to the job directory
+            for item in written_items.values():
+                for asset in item.get("assets", {}).values():
+                    if asset.get("href") is not None:
+                        asset.setdefault(
+                            ASSET_LOCAL_PATH, relative_asset_path(str(asset["href"]), base_dir=output_file.parent)
+                        )
+
             keys = set()
 
-            def unique_key(asset_id, href):
+            def unique_key(asset_id, asset: dict):
                 # try to make the key unique, and backwards compatible if possible
-                temp_key = _relative_asset_path(str(href), output_file.parent) if href is not None else asset_id
+                temp_key = asset.get(ASSET_LOCAL_PATH) or asset_id
                 counter = 0
                 while temp_key in keys:
                     temp_key = f"{asset_id}_{counter}"
@@ -165,9 +172,11 @@ def finalize_job(
                 keys.add(temp_key)
                 return temp_key
 
-            def to_stac10_asset(item: dict, asset: dict) -> dict:
+            def to_stac10_asset(item: dict, asset: dict, asset_key: str) -> dict:
                 # STAC 1.0 style asset: item level fields are copied onto the asset
                 asset = dict(asset)
+                # STAC 1.0 asset keys are (backwards compatible) relative asset paths
+                asset[ASSET_LOCAL_PATH] = asset_key
                 properties = item.get("properties") or {}
                 for field in ("datetime", "start_datetime", "end_datetime"):
                     if properties.get(field) is not None:
@@ -175,15 +184,13 @@ def finalize_job(
                 for field in ("geometry", "bbox"):
                     if item.get(field) is not None:
                         asset.setdefault(field, item[field])
-                if asset.get("href") is not None:
-                    asset.setdefault("file:local_path", _relative_asset_path(str(asset["href"]), output_file.parent))
                 return asset
 
-            assets = {
-                unique_key(asset_key, asset.get("href", None)): to_stac10_asset(item, asset)
-                for item in written_items.values()
-                for asset_key, asset in item.get("assets", {}).items()
-            }
+            assets = {}
+            for item in written_items.values():
+                for asset_id, asset in item.get("assets", {}).items():
+                    key = unique_key(asset_id, asset)
+                    assets[key] = to_stac10_asset(item, asset, asset_key=key)
             return assets, written_items
 
         #this is where we write results and trigger spark execution
@@ -298,22 +305,6 @@ def finalize_job(
             {**result_metadata, **tracker_metadata, **{"items": items}} if settings.stac11_mode else {**result_metadata, **tracker_metadata}
         )
         write(meta)
-
-
-def _relative_asset_path(href: str, job_dir: Path) -> str:
-    """
-    Path of an asset relative to the job directory (as exposed in "file:local_path"),
-    falling back to its file name if it's not inside the job directory.
-    """
-    try:
-        if href.startswith("s3://"):
-            relative_path = Path(urlparse(href).path).relative_to(job_dir)
-        else:
-            href_path = Path(href)
-            relative_path = href_path.relative_to(job_dir) if href_path.is_absolute() else href_path
-        return relative_path.as_posix()
-    except ValueError:
-        return urlparse(href).path.split("/")[-1]
 
 
 def _store_detailed_metrics(

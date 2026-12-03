@@ -1,3 +1,5 @@
+import json
+
 from openeo_driver.save_result import JSONResult
 from openeo_driver.workspace import DiskWorkspace
 
@@ -41,7 +43,7 @@ def test_export_pre11_file_by_file(tmp_path):
 
     result = _make_result_with_export()
     result_metadata = {
-        "assets": {"openEO.tif": {"href": str(asset_path)}},
+        "assets": {"openEO.tif": {"href": str(asset_path), "file:local_path": "openEO.tif"}},
         "bbox": [0, 0, 1, 1],
         "start_datetime": "2024-01-01T00:00:00Z",
         "end_datetime": "2024-01-01T00:00:00Z",
@@ -77,7 +79,7 @@ def test_export_pre11_remove_exported_assets(tmp_path):
 
     result = _make_result_with_export()
     result_metadata = {
-        "assets": {"openEO.tif": {"href": str(asset_path)}},
+        "assets": {"openEO.tif": {"href": str(asset_path), "file:local_path": "openEO.tif"}},
         "bbox": [0, 0, 1, 1],
         "start_datetime": "2024-01-01T00:00:00Z",
         "end_datetime": "2024-01-01T00:00:00Z",
@@ -153,7 +155,7 @@ def test_export_merge_uses_workspace_merges_by_default(tmp_path, monkeypatch):
 
     result = _make_result_with_export(merge="collection.json")
     result_metadata = {
-        "assets": {"openEO.tif": {"href": str(asset_path)}},
+        "assets": {"openEO.tif": {"href": str(asset_path), "file:local_path": "openEO.tif"}},
         "bbox": [0, 0, 1, 1],
         "start_datetime": "2024-01-01T00:00:00Z",
         "end_datetime": "2024-01-01T00:00:00Z",
@@ -176,3 +178,44 @@ def test_export_merge_uses_workspace_merges_by_default(tmp_path, monkeypatch):
     assert (workspace_dir / "collection.json").exists()
     alternate = result_metadata["assets"]["openEO.tif"]["alternate"]
     assert list(alternate.keys()) == ["ws/collection.json"]
+
+
+def test_export_pre11_uses_file_local_path_rather_than_asset_key(tmp_path):
+    job_dir = tmp_path / "job"
+    asset_path = job_dir / "2023" / "B04.tif"
+    asset_path.parent.mkdir(parents=True)
+    asset_path.write_bytes(b"dummy")
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir()
+    workspace_repository = _FakeWorkspaceRepository({"ws": DiskWorkspace(root_directory=workspace_dir)})
+
+    result = _make_result_with_export()
+    result_metadata = {
+        "assets": {"B04": {"href": str(asset_path), "file:local_path": "2023/B04.tif"}},
+        "bbox": [0, 0, 1, 1],
+        "start_datetime": "2024-01-01T00:00:00Z",
+        "end_datetime": "2024-01-01T00:00:00Z",
+    }
+
+    export_result_to_workspaces(
+        result,
+        result_metadata,
+        stac11_mode=False,
+        workspace_repository=workspace_repository,
+        job_dir=job_dir,
+        job_id="j-123",
+        remove_exported_assets=False,
+        enable_merge=False,
+        result_assets_metadata=result_metadata["assets"],
+        usage_metadata=_USAGE_METADATA,
+        copy_auxiliary_links=_copy_auxiliary_links,
+    )
+
+    target_dir = workspace_dir / "target"
+    assert (target_dir / "2023" / "B04.tif").exists()
+    collection = json.loads((target_dir / "collection.json").read_text())
+    assert [link["href"] for link in collection["links"] if link["rel"] == "item"] == ["./2023/B04.tif.json"]
+    item = json.loads((target_dir / "2023" / "B04.tif.json").read_text())
+    assert item["id"] == "B04"
+    assert item["assets"]["B04"]["href"] == "B04.tif"  # relative to item file
+    assert list(result_metadata["assets"]["B04"]["alternate"].keys()) == ["ws/target"]

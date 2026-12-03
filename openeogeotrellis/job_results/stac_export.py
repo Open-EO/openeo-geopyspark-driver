@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 from openeo.util import dict_no_none
 
 from .raster_metadata import get_abs_path_of_asset
-from .util import to_jsonable
+from .util import ASSET_LOCAL_PATH, to_jsonable
 
 
 def write_exported_stac_collection(
@@ -23,7 +23,8 @@ def write_exported_stac_collection(
     usage_metadata: dict,
 ) -> List[Path]:  # TODO: change to Set?
     def write_stac_item_file(asset_id: str, asset: dict) -> Path:
-        item_file = get_abs_path_of_asset(Path(f"{asset_id}.json"), job_dir)
+        # item file goes next to the asset file so the latter can be referenced by its file name
+        item_file = get_abs_path_of_asset(Path(f"{asset[ASSET_LOCAL_PATH]}.json"), job_dir)
 
         properties = {"datetime": asset.get("datetime")}
 
