@@ -112,6 +112,11 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # instead of writing files (0 disables).
     aggregate_spatial_in_memory_max_polygons: int = 0
 
+    # TODO: eliminate hardcoded VITO/Terrascope specific defaults?
+    shared_temp_parent_candidates: List[str] = attrs.Factory(
+        lambda: ["/data/projects/OpenEO/timeseries", "/shared_pod_volume"]
+    )
+
     setup_kerberos_auth: bool = not _is_kube_deploy
 
     # TODO: possible to disable enrichment by default?
@@ -281,9 +286,15 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     default_max_executors: int = 100
 
+    """
+    The default minimum number of executors for batch jobs (Spark dynamic allocation).
+    None (default) keeps the deployment default: 2 on Kubernetes, the default of the YARN submit script on YARN.
+    """
+    default_min_executors: Optional[int] = None
+
     # More small_job_* info here: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
     # Empty dict disables (default). E.g. `{"max-executors": 5}`.
-    # On Kubernetes, keep max-executors >= minExecutors (2) of the SparkApplication.
+    # Keep max-executors >= min-executors (2 on Kubernetes by default, see `default_min_executors`).
     small_job_options: dict = attrs.Factory(dict)
     small_job_max_nodes: int = 5
     small_job_max_estimated_input_pixel: float = 1_000_000
