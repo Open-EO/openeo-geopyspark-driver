@@ -155,6 +155,7 @@ from openeogeotrellis.service_registry import (
 )
 from openeogeotrellis.stac.own_job import extract_own_job_info
 from openeogeotrellis.stac.partialjobresults import PartialJobResults
+from openeogeotrellis.stac.stac_object_fetching import stac_requests_session
 from openeogeotrellis.udf import (
     run_udf_code,
     UDF_PYTHON_DEPENDENCIES_FOLDER_NAME,
@@ -418,7 +419,6 @@ class GeoPySparkBackendImplementation(backend.OpenEoBackendImplementation):
                 vault=vault,
                 output_root_dir=batch_job_output_root,
                 elastic_job_registry=elastic_job_registry,
-                requests_session=requests_session,
             ),
             user_defined_processes=user_defined_processes,
             processing=GpsProcessing(),
@@ -1707,7 +1707,7 @@ class GpsBatchJobs(backend.BatchJobs):
         self._default_sentinel_hub_client_secret = None
         self._get_terrascope_access_token: Optional[Callable[[User, str], str]] = None
         self._vault = vault
-        self._requests_session = requests_session or requests.Session()
+        self._requests_session = requests_session or stac_requests_session()
 
         # TODO: Generalize assumption that output_dir == local FS? (e.g. results go to non-local S3)
         self._batch_job_work_dir_root = Path(output_root_dir or get_backend_config().batch_job_work_dir_root)

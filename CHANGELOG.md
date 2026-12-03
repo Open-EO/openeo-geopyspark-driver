@@ -68,6 +68,7 @@ without compromising stable operations.
 - `SENTINEL3_OLCI_L1B_RADIANCE`: support `solar_flux` and `lambda0` bands ([#1994](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1994))
 - Batch job results: use the STAC items returned by openeo-geotrellis-extensions as-is, instead of building them in Python ([Open-EO/openeo-geotrellis-extensions#867](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/867))
 - PNG and ZARR results are now proper STAC items
+- `load_stac`: on HTTP 429 from a STAC API without `Retry-After` header, wait for the `X-RateLimit-Reset` header (as sent by CDSE STAC). When starting a batch job, the `openeo:status` check of `load_stac` URLs now uses the same STAC API retry behavior (more retries, jittered backoff, honoring `Retry-After`) instead of only 3 quick retries, which made starting the job fail with "too many 429 error responses".
 
 
 ## 0.73.0
