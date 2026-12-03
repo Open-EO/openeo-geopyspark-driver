@@ -84,7 +84,7 @@ from openeo_driver.util.geometry import BoundingBox
 from openeo_driver.util.http import requests_with_retry
 from openeo_driver.util.utm import area_in_square_meters
 from openeo_driver.utils import EvalEnv, generate_unique_id, to_hashable, WhiteListEvalEnv, smart_bool
-from openeogeotrellis.job_results.result_metadata import CollectNodesVisitor, CollectUniqueProcessIdsVisitor
+from openeogeotrellis.job_results.result_metadata import CollectUniqueProcessIdsVisitor
 from pandas import Timedelta
 from py4j.java_gateway import JVMView
 from py4j.protocol import Py4JJavaError
@@ -128,6 +128,7 @@ from openeogeotrellis.integrations.stac import ResilientStacIO
 from openeogeotrellis.integrations.traefik import Traefik
 from openeogeotrellis.integrations.yarn_jobrunner import YARNBatchJobRunner
 from openeogeotrellis.job_costs_calculator import CostsDetails, DynamicEtlApiJobCostCalculator
+from openeogeotrellis.job_option_tuning import JobProfile, determine_auto_job_options
 from openeogeotrellis.job_options import JobOptions, K8SOptions, JOB_OPTION_DISABLE
 from openeogeotrellis.job_registry import (
     DoubleJobRegistry,
@@ -155,6 +156,7 @@ from openeogeotrellis.service_registry import (
 )
 from openeogeotrellis.stac.own_job import extract_own_job_info
 from openeogeotrellis.stac.partialjobresults import PartialJobResults
+from openeogeotrellis.stac.stac_object_fetching import stac_requests_session
 from openeogeotrellis.udf import (
     run_udf_code,
     UDF_PYTHON_DEPENDENCIES_FOLDER_NAME,
@@ -418,7 +420,6 @@ class GeoPySparkBackendImplementation(backend.OpenEoBackendImplementation):
                 vault=vault,
                 output_root_dir=batch_job_output_root,
                 elastic_job_registry=elastic_job_registry,
-                requests_session=requests_session,
             ),
             user_defined_processes=user_defined_processes,
             processing=GpsProcessing(),
@@ -1707,7 +1708,7 @@ class GpsBatchJobs(backend.BatchJobs):
         self._default_sentinel_hub_client_secret = None
         self._get_terrascope_access_token: Optional[Callable[[User, str], str]] = None
         self._vault = vault
-        self._requests_session = requests_session or requests.Session()
+        self._requests_session = requests_session or stac_requests_session()
 
         # TODO: Generalize assumption that output_dir == local FS? (e.g. results go to non-local S3)
         self._batch_job_work_dir_root = Path(output_root_dir or get_backend_config().batch_job_work_dir_root)
@@ -1877,17 +1878,17 @@ class GpsBatchJobs(backend.BatchJobs):
         job_options = job_info.get("job_options") or {}  # can be None
         isKube = ConfigParams().is_kube_deploy
         options_class = K8SOptions if isKube else JobOptions
-        # Shared by small job detection and dependency scheduling
+        # Shared by job option tuning and dependency scheduling
         dry_run = self._lazy_dry_run(
             process_graph=job_process_graph, api_version=api_version, user_id=user_id, logger_adapter=log
         )
 
         if not any(k in job_options for k in options_class.performance_options()):
-            small_job_options = self._determine_small_job_options(
+            auto_job_options = self._determine_auto_job_options(
                 process_graph=job_process_graph, api_version=api_version, dry_run=dry_run, logger_adapter=log
             )
             # Explicitly set job options (e.g. by the user or through `default_job_options`) take precedence.
-            job_options = {**small_job_options, **job_options}
+            job_options = {**auto_job_options, **job_options}
             # Some job runners (e.g. YARN) read the job options from job_info again.
             job_info["job_options"] = job_options
 
@@ -2098,6 +2099,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 executor_stack_size=get_backend_config().default_executor_stack_size,
                 python_max_memory = byte_string_as(options.python_memory or "0b") if options.python_memory != JOB_OPTION_DISABLE else JOB_OPTION_DISABLE,
                 max_executors=options.max_executors,
+                min_executors=options.min_executors,
                 api_version=api_version,
                 dependencies="[]",  # TODO: use `serialize_dependencies()` here instead? It's probably messy to get that JSON string correctly encoded in the rendered YAML.
                 user_id=user_id,
@@ -2383,49 +2385,7 @@ class GpsBatchJobs(backend.BatchJobs):
         return dry_run
 
     @typechecked
-    def _check_small_job(
-        self,
-        process_graph: dict,
-        api_version: Union[str, None],
-        dry_run: Callable[[], Tuple[EvalEnv, List[SourceConstraint]]],
-    ) -> bool:
-        """
-        Check whether a job is small: few process graph nodes, no UDFs or user-defined processes,
-        only whitelisted collections and few estimated input pixels.
-        """
-        config = get_backend_config()
-        # deepcopy because the visitor modifies the process graph in place
-        nodes = CollectNodesVisitor().accept_process_graph(deepcopy(process_graph)).nodes
-        if len(nodes) >= config.small_job_max_nodes:
-            return False
-
-        process_registry = GpsProcessing().get_process_registry(api_version=api_version)
-        for node in nodes:
-            process_id = node.get("process_id")
-            if process_id == "run_udf":
-                return False
-            # Same resolution as `apply_process`: anything not found in the backend registry
-            # (e.g. "user" namespace or remote URL namespace) is a user-defined process.
-            if not process_registry.contains(process_id, namespace=node.get("namespace") or "backend"):
-                return False
-
-        env, source_constraints = dry_run()
-        # Input pixels can only be estimated for load_collection, and only reliably for some collections.
-        if any(
-            source_id.process_id != "load_collection"
-            or source_id.arguments[0] not in config.small_job_included_collections
-            for source_id, _ in source_constraints
-        ):
-            return False
-        estimated_input_pixel = GpsProcessing().calculate_estimated_input_pixel(env, source_constraints, strict=True)
-        # Unknown size (some estimate failed) could be large, so don't consider it small.
-        # An estimate of 0 (e.g. no sources found, or a point extent) is suspicious, so don't consider that small either.
-        return (
-            estimated_input_pixel is not None and 0 < estimated_input_pixel < config.small_job_max_estimated_input_pixel
-        )
-
-    @typechecked
-    def _determine_small_job_options(
+    def _determine_auto_job_options(
         self,
         process_graph: dict,
         api_version: Union[str, None],
@@ -2433,21 +2393,21 @@ class GpsBatchJobs(backend.BatchJobs):
         logger_adapter: logging.LoggerAdapter,
     ) -> dict:
         """
-        Return the job options to use when the job is considered small (see `_check_small_job`),
-        or an empty dict when the job is not small.
+        Return the performance related job options determined by the configured `job_option_tuners`
+        (see `openeogeotrellis.job_option_tuning`), or an empty dict when there is nothing to tune.
         """
-        config = get_backend_config()
-        if not config.small_job_options:
-            return {}
-        try:
-            is_small = self._check_small_job(process_graph=process_graph, api_version=api_version, dry_run=dry_run)
-        except Exception as e:
-            logger_adapter.warning(f"Failed to determine whether job is small: {e!r}", exc_info=True)
-            return {}
-        if not is_small:
-            return {}
-        logger_adapter.info(f"Small job detected: using {config.small_job_options=}")
-        return dict(config.small_job_options)
+        profile = JobProfile(
+            process_graph=process_graph,
+            dry_run=dry_run,
+            process_registry=GpsProcessing().get_process_registry(api_version=api_version),
+            estimate_input_pixel=lambda env, source_constraints: GpsProcessing().calculate_estimated_input_pixel(
+                env, source_constraints, strict=True
+            ),
+            get_collection_metadata=self._catalog.get_collection_metadata,
+        )
+        return determine_auto_job_options(
+            profile=profile, tuners=get_backend_config().job_option_tuners, logger_adapter=logger_adapter
+        )
 
     @typechecked
     def _schedule_and_get_dependencies(  # some we schedule ourselves, some already exist

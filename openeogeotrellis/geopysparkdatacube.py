@@ -67,6 +67,7 @@ from openeogeotrellis.utils import (
     log_memory,
     ensure_executor_logging,
     get_jvm,
+    temp_shared_dir,
     reproject_cellsize,
     normalize_temporal_extent,
 )
@@ -2624,23 +2625,46 @@ class GeopysparkDataCube(DriverDataCube):
             XarrayIO.to_json_file(array=result, path=filename)
 
         elif format == "ZARR":
-            zarr_file = self.zarr_path(save_filename, format_opts.filename_prefix)
-            zarr_options = self._zarr_options()
+            zarr_options = get_jvm().org.openeo.geotrellis.zarr.ZarrOptions()
+            if self.metadata.has_band_dimension():
+                band_names = self.metadata.band_names
+                number_bands = len(band_names)
+                zarr_options.setBands(number_bands, band_names)
+            else:
+                zarr_options.setBands(1)
+
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
+            zarr_file = self.zarr_path(save_filename, format_opts.filename_prefix)
+
+            if self.metadata.has_band_dimension():
+                band_names = self.metadata.band_names
+                number_bands = len(band_names)
+                zarr_options.setBands(number_bands, band_names)
+            else:
+                zarr_options.setBands(1)
+            to_zip = format_opts.to_zip or not batch_mode
+            if batch_mode:
+                temp_dir = None
+                write_zarr_path = zarr_file
+            else:
+                # ZARR chunks are written by executors, so stage on storage shared with the driver
+                temp_dir = temp_shared_dir(prefix="zarr_", message="sync ZARR output")
+                write_zarr_path = os.path.join(temp_dir, os.path.basename(zarr_file))
 
             set_temporal_extent(zarr_options)
-            to_zip = format_opts.to_zip
-
-            java_item = self._save_zarr_executors(max_level, zarr_file, zarr_options)
+            java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
             items = job_items.items_from_java([java_item])
             if to_zip:
                 # TODO: move the zipping to openeo-geotrellis-extensions, so the item is final when it is returned.
-                shutil.make_archive(zarr_file, "zip", zarr_file)
-                zip_file = zarr_file + ".zip"
+                shutil.make_archive(write_zarr_path, "zip", write_zarr_path)
+                zip_file = write_zarr_path+ ".zip"
+                href = zarr_file + ".zip"
+                if temp_dir:
+                    shutil.move(zip_file, href)
                 for item in items.values():
                     for asset in item["assets"].values():
-                        asset.update(href=zip_file, type="application/zip")
+                        asset.update(href=href, type="application/zip")
             return items
 
         elif format == "DEBUG_GENERAL":
