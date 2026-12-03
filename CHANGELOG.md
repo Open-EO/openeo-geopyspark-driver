@@ -18,6 +18,7 @@ without compromising stable operations.
   a job profile (process graph, collections, estimated input pixels) is combined with resource hints (per process in backend config, per collection in `_vito.resources` of the layer catalog, with `_vito.data_source.type` fallbacks) and enabled tuners set the job options.
   Tuners: `max_executors` and `memory` (small jobs without Python: `python-memory: disable`, `executor-memory: 1400m`, `executor-memoryOverhead: 600m` or more when hinted, e.g. `predict_onnx`).
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
+- Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs), as required by openeo-python-driver 0.142.0a8, instead of relying on asset keys being file names. For STAC 1.0 results asset keys remain equal to their `file:local_path`. `export_workspace` also uses `file:local_path` instead of the asset key to lay out the exported STAC 1.0 items. ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 
 ## 0.74.0
 

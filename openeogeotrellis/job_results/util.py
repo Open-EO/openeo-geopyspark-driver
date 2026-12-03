@@ -4,13 +4,47 @@ Small, dependency-free helpers shared across the ``job_results`` package.
 import hashlib
 import json
 import math
-from pathlib import Path
+import re
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterable, Iterator, Optional, Union
+from urllib.parse import urlparse
 
 import pyproj
 from shapely.ops import transform
 
 GDALINFO_SUFFIX = "_gdalinfo.json"
+
+# STAC file extension property for the path of an asset relative to the job directory,
+# required by openeo-python-driver (`BatchJobs.ASSET_LOCAL_PATH`).
+ASSET_LOCAL_PATH = "file:local_path"
+
+
+def relative_asset_path(href: str, base_dir: Union[Path, str]) -> str:
+    """
+    Path of an asset (as exposed in "file:local_path") relative to the job directory `base_dir`;
+    both can be local paths or URLs (e.g. "s3://" or "file:", of which only the path is considered).
+
+    If the asset is not inside the job directory, falls back to the part of its path
+    after the job directory's name (typically the job id), or else to its file name.
+    """
+
+    def to_path(path_or_url: str) -> PurePosixPath:
+        is_url = re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", path_or_url) or path_or_url.startswith("file:")
+        return PurePosixPath(urlparse(path_or_url).path if is_url else path_or_url)
+
+    href_path = to_path(href)
+    if not href_path.is_absolute():
+        return href_path.as_posix()
+
+    base_path = to_path(str(base_dir))
+    try:
+        return href_path.relative_to(base_path).as_posix()
+    except ValueError:
+        parent_parts = href_path.parts[:-1]
+        if base_path.name in parent_parts:
+            start = len(parent_parts) - parent_parts[::-1].index(base_path.name)
+            return PurePosixPath(*href_path.parts[start:]).as_posix()
+        return href_path.name
 
 
 def json_default(obj: Any) -> Any:
