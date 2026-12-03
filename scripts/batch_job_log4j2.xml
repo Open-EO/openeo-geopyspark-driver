@@ -12,6 +12,7 @@
         <!-- alphabetically -->
         <Logger name="org.apache.curator" level="warn"/>
         <Logger name="org.apache.hadoop" level="error"/>
+        <Logger name="org.apache.parquet" level="warn"/> <!-- Parquet writer logs every column of every row at debug level: slows down writing parquet 5x and floods the log -->
         <Logger name="org.apache.spark" level="error"/>
         <Logger name="org.apache.spark.deploy.yarn.ApplicationMaster" level="off"/> <!-- Ignore this: "User application exited with status 1" -->
         <Logger name="org.apache.spark.executor.Executor" level="off"/>
