@@ -33,9 +33,8 @@ from openeogeotrellis.backend import JOB_METADATA_FILENAME
 from openeogeotrellis.integrations.s3proxy.asset_urls import PresignedS3AssetUrls
 from openeogeotrellis.integrations.s3proxy.s3_shared_context import _client_cache
 from openeogeotrellis.job_registry import DoubleJobRegistry
-import attrs
 from openeogeotrellis.config import get_backend_config
-from openeogeotrellis.config.job_option_tuning import MaxExecutorsTuning, MemoryTuning
+from openeogeotrellis.config.job_option_tuning import MemoryTuner
 from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.utils import to_s3_url
 
@@ -1328,12 +1327,8 @@ class TestBatchJobs:
         }
         data = api.get_process_graph_dict(process_graph, title="Dummy")
         data["job_options"] = job_options
-        tuning = attrs.evolve(
-            get_backend_config().job_option_tuning,
-            max_executors=MaxExecutorsTuning(enabled=False),
-            memory=MemoryTuning(enabled=True),
-        )
-        with gps_config_overrides(job_option_tuning=tuning):
+        [max_executors_tuner] = get_backend_config().job_option_tuners
+        with gps_config_overrides(job_option_tuners=[MemoryTuner(small_job=max_executors_tuner.small_job)]):
             batch_job_args, job_id, env = self._create_and_start_job_yarn_mode(data, api)
         assert (batch_job_args[11], batch_job_args[12], batch_job_args[37]) == expected
 

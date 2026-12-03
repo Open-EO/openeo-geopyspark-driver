@@ -2392,7 +2392,7 @@ class GpsBatchJobs(backend.BatchJobs):
         logger_adapter: logging.LoggerAdapter,
     ) -> dict:
         """
-        Return the performance related job options determined by the enabled tuners
+        Return the performance related job options determined by the configured `job_option_tuners`
         (see `openeogeotrellis.job_option_tuning`), or an empty dict when there is nothing to tune.
         """
         profile = JobProfile(
@@ -2403,9 +2403,10 @@ class GpsBatchJobs(backend.BatchJobs):
                 env, source_constraints, strict=True
             ),
             get_collection_metadata=self._catalog.get_collection_metadata,
-            tuning=get_backend_config().job_option_tuning,
         )
-        return determine_auto_job_options(profile=profile, logger_adapter=logger_adapter)
+        return determine_auto_job_options(
+            profile=profile, tuners=get_backend_config().job_option_tuners, logger_adapter=logger_adapter
+        )
 
     @typechecked
     def _schedule_and_get_dependencies(  # some we schedule ourselves, some already exist

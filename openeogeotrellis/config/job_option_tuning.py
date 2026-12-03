@@ -1,14 +1,26 @@
 """
-Backend configuration for the automatic tuning of performance related job options
+Job option tuners: automatic tuning of performance related job options
 (see `openeogeotrellis.job_option_tuning`).
+
+A tuner is enabled by listing it in the backend config `job_option_tuners`,
+and is configured through its own attributes, e.g.:
+
+    job_option_tuners=[
+        MaxExecutorsTuner(small_job=SmallJobCriteria(included_collections=["SENTINEL2_L2A"]), max_executors=5),
+    ]
+
 More info on small jobs: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
 """
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+import abc
+from typing import TYPE_CHECKING, ClassVar, Dict, FrozenSet, Optional, Sequence, Tuple
 
 import attrs
+
+if TYPE_CHECKING:
+    from openeogeotrellis.job_option_tuning import JobProfile
 
 # Value for `ResourceHints.min_executor_memory_overhead`: use the backend config `default_executor_memoryOverhead`.
 BACKEND_DEFAULT = "default"
@@ -43,26 +55,56 @@ class SmallJobCriteria:
     max_estimated_input_pixel: float = 1_000_000
     # Only collections that are very reliable can be part of a small job.
     # E.g. `["SENTINEL2_L2A", "COPERNICUS_30"]`.
-    included_collections: List[str] = attrs.Factory(list)
+    included_collections: Tuple[str, ...] = attrs.field(default=(), converter=tuple)
+
+
+def _overhead_bytes(value: str) -> int:
+    from openeogeotrellis.config import get_backend_config
+    from openeogeotrellis.util.byteunit import byte_string_as
+
+    if value == BACKEND_DEFAULT:
+        value = get_backend_config().default_executor_memoryOverhead
+    return byte_string_as(value)
+
+
+def _combine_hints(hints: Sequence[ResourceHints]) -> ResourceHints:
+    overheads = [h.min_executor_memory_overhead for h in hints if h.min_executor_memory_overhead]
+    return ResourceHints(
+        uses_python=any(h.uses_python for h in hints),
+        min_executor_memory_overhead=max(overheads, key=_overhead_bytes, default=None),
+    )
 
 
 @attrs.frozen
-class MaxExecutorsTuning:
+class JobOptionTuner(abc.ABC):
+    """
+    Determines a set of job options (and only those listed in `owned_options`) for a job.
+    Enabled by listing an instance in the backend config `job_option_tuners`.
+    """
+
+    name: ClassVar[str]
+    owned_options: ClassVar[FrozenSet[str]]
+
+    @abc.abstractmethod
+    def tune(self, profile: JobProfile) -> Dict[str, object]:
+        """Job options to set, or an empty dict if the tuner does not apply."""
+
+
+@attrs.frozen
+class MaxExecutorsTuner(JobOptionTuner):
     """Rigid proof of concept: fixed `max-executors` for small jobs.
     On Kubernetes, keep this >= minExecutors (2) of the SparkApplication."""
 
-    enabled: bool = False
-    small_job_max_executors: int = 5
+    name = "max-executors"
+    owned_options = frozenset({"max-executors"})
 
+    small_job: SmallJobCriteria = attrs.Factory(SmallJobCriteria)
+    max_executors: int = 5
 
-@attrs.frozen
-class MemoryTuning:
-    """Lean memory settings for small jobs that don't use Python."""
-
-    enabled: bool = False
-    small_job_executor_memory: str = "1400m"
-    # Lower bound of `executor-memoryOverhead`, hints can only raise it.
-    min_executor_memory_overhead: str = "600m"
+    def tune(self, profile: JobProfile) -> Dict[str, object]:
+        if not profile.is_small_job(self.small_job):
+            return {}
+        return {"max-executors": self.max_executors}
 
 
 def _default_process_hints() -> Dict[str, ResourceHints]:
@@ -82,11 +124,60 @@ def _default_data_source_type_hints() -> Dict[str, ResourceHints]:
 
 
 @attrs.frozen
-class JobOptionTuning:
+class MemoryTuner(JobOptionTuner):
+    """Lean memory settings for small jobs that don't use Python."""
+
+    name = "memory"
+    owned_options = frozenset({"python-memory", "executor-memory", "executor-memoryOverhead"})
+
     small_job: SmallJobCriteria = attrs.Factory(SmallJobCriteria)
-    max_executors: MaxExecutorsTuning = attrs.Factory(MaxExecutorsTuning)
-    memory: MemoryTuning = attrs.Factory(MemoryTuning)
+    executor_memory: str = "1400m"
+    # Lower bound of `executor-memoryOverhead`, hints can only raise it.
+    min_executor_memory_overhead: str = "600m"
     # Resource hints per process id. Kept in backend config, so they are not leaked through the process specs.
     process_hints: Dict[str, ResourceHints] = attrs.Factory(_default_process_hints)
     # Fallback resource hints per `_vito.data_source.type`, for collections without `_vito.resources`.
     data_source_type_hints: Dict[str, ResourceHints] = attrs.Factory(_default_data_source_type_hints)
+
+    def tune(self, profile: JobProfile) -> Dict[str, object]:
+        if not profile.is_small_job(self.small_job):
+            return {}
+        hints = self._resource_hints(profile)
+        if any(h.uses_python for h in hints):
+            return {}
+        # TODO: scale executor-memory (in tiers) with the estimated input pixels
+        overheads = [self.min_executor_memory_overhead]
+        overheads += [h.min_executor_memory_overhead for h in hints if h.min_executor_memory_overhead]
+        overhead_mib = -(-max(_overhead_bytes(v) for v in overheads) // 1024**2)
+        return {
+            "python-memory": "disable",
+            "executor-memory": self.executor_memory,
+            "executor-memoryOverhead": f"{overhead_mib}m",
+        }
+
+    def _resource_hints(self, profile: JobProfile) -> Sequence[ResourceHints]:
+        """Resource hints of all processes and collections in the job."""
+        hints = [h for node in profile.nodes if (h := self.process_hints.get(node.get("process_id")))]
+        for collection_id in profile.collection_ids:
+            hints.append(self._collection_hint(profile, collection_id))
+        return hints
+
+    def _collection_hint(
+        self, profile: JobProfile, collection_id: str, _seen: FrozenSet[str] = frozenset()
+    ) -> ResourceHints:
+        if collection_id in _seen:
+            raise ValueError(f"Circular collection reference {collection_id!r}")
+        vito = profile.get_collection_metadata(collection_id).get("_vito") or {}
+        data_source = vito.get("data_source") or {}
+        if merged := data_source.get("merged_collections"):
+            # Virtual merged collection: combine the hints of the underlying collections.
+            return _combine_hints([self._collection_hint(profile, cid, _seen | {collection_id}) for cid in merged])
+        if resources := vito.get("resources"):
+            return ResourceHints.from_dict(resources)
+        return self.data_source_type_hints.get(data_source.get("type"), ResourceHints())
+
+
+def validate_disjoint_tuners(instance, attribute, tuners: Sequence[JobOptionTuner]):
+    owned = [o for t in tuners for o in t.owned_options]
+    if duplicates := {o for o in owned if owned.count(o) > 1}:
+        raise ValueError(f"Job option tuners must own disjoint options, but {sorted(duplicates)} are shared")

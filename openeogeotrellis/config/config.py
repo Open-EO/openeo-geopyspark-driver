@@ -16,7 +16,7 @@ from openeo_driver.util.auth import ClientCredentials
 from openeo_driver.utils import smart_bool
 
 from openeogeotrellis import get_backend_version
-from openeogeotrellis.config.job_option_tuning import JobOptionTuning
+from openeogeotrellis.config.job_option_tuning import JobOptionTuner, validate_disjoint_tuners
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.config.integrations.calrissian_config import CalrissianConfig
 
@@ -285,10 +285,11 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     default_max_executors: int = 100
 
-    # Automatic tuning of performance related job options, see `openeogeotrellis.job_option_tuning`.
-    job_option_tuning: JobOptionTuning = attrs.Factory(JobOptionTuning)
+    # Automatic tuning of performance related job options: the enabled tuners, each with its own settings
+    # (see `openeogeotrellis.config.job_option_tuning`). Tuners must own disjoint job options.
+    job_option_tuners: List[JobOptionTuner] = attrs.field(factory=list, validator=validate_disjoint_tuners)
 
-    # Deprecated and ignored, replaced by `job_option_tuning`.
+    # Deprecated and ignored, replaced by `job_option_tuners`.
     small_job_options: Optional[dict] = None
     small_job_max_nodes: Optional[int] = None
     small_job_max_estimated_input_pixel: Optional[float] = None
