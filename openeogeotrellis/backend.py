@@ -2098,6 +2098,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 executor_stack_size=get_backend_config().default_executor_stack_size,
                 python_max_memory = byte_string_as(options.python_memory or "0b") if options.python_memory != JOB_OPTION_DISABLE else JOB_OPTION_DISABLE,
                 max_executors=options.max_executors,
+                min_executors=2 if options.min_executors is None else options.min_executors,
                 api_version=api_version,
                 dependencies="[]",  # TODO: use `serialize_dependencies()` here instead? It's probably messy to get that JSON string correctly encoded in the rendered YAML.
                 user_id=user_id,
