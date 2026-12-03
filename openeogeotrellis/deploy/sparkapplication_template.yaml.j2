@@ -511,6 +511,12 @@ spec:
       {%- for line in py_files %}
       - {{ line -}}
       {% endfor %}
+    {%- if deps_py_files %}
+    pyFiles:
+      {%- for line in deps_py_files %}
+      - "{{ line }}"
+      {%- endfor %}
+    {%- endif %}
 {%- endblock %}
   monitoring:
 {%- block monitoring %}

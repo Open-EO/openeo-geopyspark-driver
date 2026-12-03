@@ -75,6 +75,7 @@ _RENDER_OPTIONS = {
         "layer_catalog_init_pull_policy": "IfNotPresent",
         "initdata_dir": "/initdata",
     },
+    "deps_py_files": {"deps_py_files": ["https://s3.test/bucket/j-123/openeogeotrellis-abc.zip?X-Amz-Signature=x&b=c"]},
     "everything": {
         "batch_scheduler": "yunikorn",
         "mount_tmp": True,
@@ -89,6 +90,7 @@ _RENDER_OPTIONS = {
         "initdata_dir": "/initdata",
         "separate_asset_per_band_new_partitioner": "True",
         "force_s3proxy": True,
+        "deps_py_files": ["https://s3.test/bucket/j-123/openeogeotrellis-abc.zip"],
     },
 }
 

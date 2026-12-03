@@ -522,6 +522,12 @@ files:
 {%- for line in py_files %}
   - {{ line }}
 {%- endfor %}
+{%- if deps_py_files %}
+pyFiles:
+{%- for line in deps_py_files %}
+  - "{{ line }}"
+{%- endfor %}
+{%- endif %}
 {%- endblock %}{% endfilter %}
   monitoring:
 {% filter indent(4, first=True) %}{% block monitoring %}

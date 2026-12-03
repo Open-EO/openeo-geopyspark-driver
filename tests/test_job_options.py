@@ -144,6 +144,35 @@ def test_invalid_openeo_jar_path(options_class, jar_path):
     assert exc.value.status_code == 400
 
 
+class TestOpeneogeotrellisRef:
+    REF = "https://github.com/Open-EO/openeo-geopyspark-driver/pull/2043"
+
+    @pytest.mark.parametrize("options_class", [JobOptions, K8SOptions])
+    def test_disabled_by_default(self, options_class):
+        options = options_class.from_dict({"openeogeotrellis-ref": self.REF})
+        assert options.openeogeotrellis_ref == self.REF
+        with pytest.raises(OpenEOApiException, match="openeogeotrellis-ref is not enabled") as exc:
+            options.validate()
+        assert exc.value.status_code == 400
+
+    @pytest.mark.parametrize("options_class", [JobOptions, K8SOptions])
+    def test_enabled(self, options_class):
+        with gps_config_overrides(allow_openeogeotrellis_ref=True):
+            options_class.from_dict({"openeogeotrellis-ref": self.REF}).validate()
+
+    @pytest.mark.parametrize("options_class", [JobOptions, K8SOptions])
+    def test_enabled_invalid(self, options_class):
+        with gps_config_overrides(allow_openeogeotrellis_ref=True):
+            with pytest.raises(OpenEOApiException, match="Invalid openeogeotrellis-ref") as exc:
+                options_class.from_dict({"openeogeotrellis-ref": "https://github.com/someone/fork/pull/1"}).validate()
+        assert exc.value.status_code == 400
+
+    def test_not_set(self):
+        options = JobOptions.from_dict({})
+        assert options.openeogeotrellis_ref is None
+        options.validate()
+
+
 def test_list_options():
     options = JobOptions.list_options(public_only=False)
     assert_listing_shared_options(options)

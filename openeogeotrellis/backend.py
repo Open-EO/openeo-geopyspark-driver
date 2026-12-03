@@ -123,7 +123,13 @@ from openeogeotrellis.integrations.kubernetes import (
 from openeogeotrellis.integrations.s3proxy.asset_urls import PresignedS3AssetUrls
 from openeogeotrellis.integrations.s3proxy.exceptions import ProxyException, S3ProxyUnsupportedBucketType
 from openeogeotrellis.integrations.s3proxy.s3_shared_context import presign_s3_urls_for_internal_usage
-from openeogeotrellis.integrations.job_storage import get_job_storage, get_results_metadata_key, JobStorage
+from openeogeotrellis.integrations.job_storage import (
+    get_job_storage,
+    get_results_metadata_key,
+    JobStorage,
+    S3JobStorage,
+)
+from openeogeotrellis.integrations.openeogeotrellis_ref import resolve_package as resolve_openeogeotrellis_package
 from openeogeotrellis.integrations.stac import ResilientStacIO
 from openeogeotrellis.integrations.traefik import Traefik
 from openeogeotrellis.integrations.yarn_jobrunner import YARNBatchJobRunner
@@ -2075,6 +2081,13 @@ class GpsBatchJobs(backend.BatchJobs):
             archives = self._resolve_udf_dependencies_for_k8s(
                 options.udf_dependency_archives, job_id=job_id, user_id=user_id
             )
+            deps_py_files = []
+            if options.openeogeotrellis_ref:
+                deps_py_files.append(
+                    self._ship_openeogeotrellis_ref_for_k8s(
+                        options.openeogeotrellis_ref, job_storage=job_storage, job_work_dir=job_work_dir, log=log
+                    )
+                )
 
             sparkapplication_dict = k8s_render_manifest_template(
                 "sparkapplication.yaml.j2",
@@ -2124,6 +2137,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 eodata_mount=eodata_mount,
                 archives=",".join(archives),
                 py_files=py_files,
+                deps_py_files=deps_py_files,
                 logging_threshold=options.log_level,
                 mount_tmp=mount_tmp,
                 use_pvc=use_pvc,
@@ -2294,6 +2308,25 @@ class GpsBatchJobs(backend.BatchJobs):
         except ProxyException as e:
             # Remaining proxy errors (e.g. no proxy configured, credentials issues) are deployment problems.
             raise OpenEOApiException(status_code=500, message=f"Failed to resolve UDF dependency: {e}") from e
+
+    def _ship_openeogeotrellis_ref_for_k8s(
+        self, ref: str, *, job_storage: JobStorage, job_work_dir: Path, log: logging.LoggerAdapter
+    ) -> str:
+        """
+        Upload the `openeogeotrellis` package of the given GitHub reference (job option `openeogeotrellis-ref`)
+        to job storage and return a presigned URL for it (to be used as Spark `pyFiles` dependency).
+        """
+        if not isinstance(job_storage, S3JobStorage):
+            raise OpenEOApiException(
+                code="InvalidOpeneogeotrellisRef",
+                status_code=400,
+                message=f"Job option openeogeotrellis-ref is not supported with job storage {job_storage!r}.",
+            )
+        package = resolve_openeogeotrellis_package(ref)
+        log.info(f"Using openeogeotrellis code of {ref} (commit {package.sha})")
+        key = str(job_work_dir / package.filename).strip("/")
+        job_storage.upload_bytes(package.package_zip, key)
+        return job_storage.presigned_url(key, expiration=get_backend_config().udf_dependency_presigned_url_expiration)
 
     def _determine_container_image_from_process_graph(
         self, process_graph: dict, *, api_version: str = OPENEO_API_VERSION_DEFAULT

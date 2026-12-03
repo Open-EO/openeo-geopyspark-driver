@@ -22,6 +22,7 @@ import openeogeotrellis.integrations.freeipa
 from openeo_driver.views import OPENEO_API_VERSION_DEFAULT
 from openeogeotrellis import sentinel_hub
 from openeogeotrellis.config import get_backend_config
+from openeogeotrellis.integrations.openeogeotrellis_ref import resolve_package as resolve_openeogeotrellis_package
 from openeogeotrellis.job_options import JOB_OPTION_DISABLE, JobOptions
 from openeogeotrellis.udf import UDF_PYTHON_DEPENDENCIES_ARCHIVE_NAME, UDF_PYTHON_DEPENDENCIES_FOLDER_NAME
 from openeogeotrellis.udf.udf_runtime_images import UdfRuntimeImageRepository
@@ -440,9 +441,14 @@ class YARNBatchJobRunner:
         )
         log.info(f"Using {image_name=}")
 
-        extra_py_files = ""
-        if options.udf_dependency_files is not None and len(options.udf_dependency_files) > 0:
-            extra_py_files = ",".join(options.udf_dependency_files)
+        py_files = []
+        if options.openeogeotrellis_ref:
+            package = resolve_openeogeotrellis_package(options.openeogeotrellis_ref)
+            log.info(f"Using openeogeotrellis code of {options.openeogeotrellis_ref} (commit {package.sha})")
+            package_path = job_work_dir / package.filename
+            package_path.write_bytes(package.package_zip)
+            py_files.append(str(package_path))
+        py_files.extend(p for p in [self.get_submit_py_files(log=log), *(options.udf_dependency_files or [])] if p)
 
         # TODO: use different root dir for these temp input files than self._output_root_dir (which is for output files)?
         with tempfile.NamedTemporaryFile(
@@ -514,7 +520,7 @@ class YARNBatchJobRunner:
                 queue=queue,
                 profile=profile,
                 dependencies=self.serialize_dependencies(job_info=job_info),
-                py_files=self.get_submit_py_files(log=log) + extra_py_files,
+                py_files=",".join(py_files),
                 max_executors=str(options.max_executors),
                 user_id=user_id,
                 batch_job_id=job_id,
