@@ -43,6 +43,7 @@ from openeogeotrellis.job_results.result_metadata import CollectNodesVisitor
 from openeogeotrellis.config.job_option_tuning import MaxExecutorsTuner, MemoryTuner, SmallJobCriteria
 from openeogeotrellis.job_option_tuning import JobProfile, determine_auto_job_options
 from openeogeotrellis.job_options import JobOptions
+import openeogeotrellis.stac.size_estimation
 from openeogeotrellis.config import GpsBackendConfig, get_backend_config
 from openeogeotrellis.config.s3_config import S3Config
 from openeogeotrellis.geopysparkcubemetadata import Band
@@ -472,6 +473,100 @@ class TestSmallJobOptions:
             assert self._determine(backend_implementation, self._load_collection_graph(self.LARGE_EXTENT)) == {
                 "max-executors": 3
             }
+
+
+class TestShadowStacSizeEstimation:
+    STAC_ROOT_URL = "https://stac.test/v1"
+    STAC_COLLECTION_URL = f"{STAC_ROOT_URL}/collections/dem"
+    STAC_SEARCH_URL = f"{STAC_ROOT_URL}/search"
+
+    @pytest.fixture(autouse=True)
+    def _clear_request_cache(self):
+        openeogeotrellis.stac.size_estimation._request_cache.clear()
+
+    @pytest.fixture
+    def stac(self, requests_mock):
+        requests_mock.get(
+            self.STAC_COLLECTION_URL,
+            json={
+                "type": "Collection",
+                "stac_version": "1.0.0",
+                "id": "dem",
+                "description": "DEM",
+                "license": "proprietary",
+                "extent": {"spatial": {"bbox": [[-180, -90, 180, 90]]}, "temporal": {"interval": [[None, None]]}},
+                "links": [{"rel": "root", "href": self.STAC_ROOT_URL}],
+            },
+        )
+        requests_mock.get(
+            self.STAC_ROOT_URL,
+            json={
+                "type": "Catalog",
+                "stac_version": "1.0.0",
+                "id": "root",
+                "description": "root",
+                "conformsTo": ["https://api.stacspec.org/v1.0.0/item-search"],
+                "links": [{"rel": "search", "href": self.STAC_SEARCH_URL, "method": "POST"}],
+            },
+        )
+        requests_mock.post(
+            self.STAC_SEARCH_URL,
+            json={
+                "features": [
+                    {
+                        "properties": {"datetime": "2020-01-01T00:00:00Z", "proj:code": "EPSG:4326"},
+                        "assets": {"DEM": {"proj:transform": [0.001, 0, 0, 0, -0.001, 0]}},
+                    }
+                ]
+            },
+        )
+        return requests_mock
+
+    @pytest.fixture
+    def catalog_with_stac_link(self, backend_implementation):
+        catalog = backend_implementation.batch_jobs._catalog
+        metadata = deepcopy(catalog.get_collection_metadata("COPERNICUS_30"))
+        metadata.setdefault("links", []).append({"rel": "derived_from", "href": self.STAC_COLLECTION_URL})
+        # Patch on class level: the dry run uses its own catalog instance
+        with mock.patch.object(type(catalog), "get_collection_metadata", return_value=metadata):
+            yield
+
+    def _shadow(self, backend_implementation, process_graph: dict):
+        batch_jobs = backend_implementation.batch_jobs
+        logger_adapter = logging.LoggerAdapter(logging.getLogger(__name__), extra={})
+        dry_run = batch_jobs._lazy_dry_run(
+            process_graph=process_graph, api_version="1.2.0", user_id="john", logger_adapter=logger_adapter
+        )
+        batch_jobs._shadow_stac_size_estimation(dry_run=dry_run, logger_adapter=logger_adapter)
+
+    def test_off(self, backend_implementation, stac, catalog_with_stac_link, caplog):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        with gps_config_overrides(stac_size_estimation="off"):
+            self._shadow(backend_implementation, process_graph)
+        assert stac.call_count == 0
+        assert "STAC size estimation" not in caplog.text
+
+    def test_shadow(self, backend_implementation, stac, catalog_with_stac_link, caplog):
+        caplog.set_level(logging.INFO)
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        with gps_config_overrides(stac_size_estimation="shadow"):
+            self._shadow(backend_implementation, process_graph)
+        [message] = [r.getMessage() for r in caplog.records if "STAC size estimation shadow mode" in r.getMessage()]
+        comparison = json.loads(message.split(": ", 1)[1])
+        assert comparison == {
+            "collection_id": "COPERNICUS_30",
+            "nr_bands": 1,
+            "legacy": {"pixels": dirty_equals.IsPositiveFloat, "t": 1, "message": None},
+            "stac": {"url": self.STAC_COLLECTION_URL, "x": 10, "y": 10, "t": 1, "pixels": 100.0},
+        }
+
+    def test_shadow_failure_is_contained(self, backend_implementation, stac, catalog_with_stac_link, caplog):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        with gps_config_overrides(stac_size_estimation="shadow"), mock.patch(
+            "openeogeotrellis.backend.compare_load_collection_size_estimates", side_effect=RuntimeError("boom")
+        ):
+            self._shadow(backend_implementation, process_graph)
+        assert "STAC size estimation shadow mode: failed for 'COPERNICUS_30': RuntimeError('boom')" in caplog.text
 
 
 class TestMemoryTuning:

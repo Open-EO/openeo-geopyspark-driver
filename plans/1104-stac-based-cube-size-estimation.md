@@ -19,9 +19,10 @@ Consumers:
 1. **Extent check** (block too large requests): `extra_validation_load_collection()` → `is_layer_too_large()`,
    called from `GeoPySparkLayerCatalog.load_collection()` (`do_extent_check`, sync → `ProcessGraphComplexityException`)
    and `GpsProcessing.extra_validation()` (`/validation`). Thresholds `1e11` / `1e10` (SentinelHub) or env override.
-2. **Dynamic job options**: `GpsBatchJobs._is_small_job()` / `_determine_small_job_options()` (backend.py ~L2390)
-   via `GpsProcessing.calculate_estimated_input_pixel(strict=True)` vs `small_job_max_estimated_input_pixel` (1e6),
-   restricted to whitelisted `small_job_included_collections` because estimates are unreliable.
+2. **Dynamic job options**: job option tuning (`openeogeotrellis/job_option_tuning.py`, `JobProfile`, configured
+   with `GpsBackendConfig.job_option_tuners`) via `GpsProcessing.calculate_estimated_input_pixel(strict=True)`
+   vs `SmallJobCriteria.max_estimated_input_pixel`,
+   restricted to whitelisted `SmallJobCriteria.included_collections` because estimates are unreliable.
 3. Not in scope: `GeopysparkDataCube.calculate_layer_size_in_pixels()` (works on the actually loaded layer, not an estimate).
 4. Not covered at all today: `load_stac` sources.
 
@@ -47,23 +48,36 @@ Private module is no concern (we develop both packages), so align the client sid
   useful for driver logging/decisions (e.g. only trust `item` grids for small-job detection).
 - Release, then bump `openeo>=...` in `setup.py` of the driver.
 
-## Phase 1: driver plumbing + shadow mode (no behavior change)
+## Phase 1: driver plumbing + shadow mode (no behavior change) ✅ (shadow at batch job start only)
 
 - New module `openeogeotrellis/stac/size_estimation.py`, next to the existing STAC decision logic
   (`stac/extents.py`, `stac/projection.py`, `stac/target_grid.py`, ...), keeping `layercatalog.py` from growing further:
-  - `resolve_stac_collection_url(metadata_json) -> Optional[str]`, first match:
+  - `get_stac_collection_url(metadata) -> Optional[str]`, first http(s) match of:
     1. `_vito.data_source.url` when `_vito.data_source.type == "stac"`,
-    2. `derived_from` link (http(s)) in collection `links` (same source the client uses → consistent client/server numbers),
-    3. optional explicit override, e.g. `_vito.data_source.size_estimation_stac_url`.
-    None for `merged_by_common_name`/`virtual:merge-by-common-name` and SentinelHub without STAC link → fallback.
-  - `estimate_from_stac(collection_url, bbox, temporal_extent, fallback_grid) -> Optional[StacSizeEstimate(nx, ny, nt)]`,
-    memoized per (url, bbox, interval) for the duration of a request (dry-run, extra_validation, load_collection
-    and small-job detection may all ask the same question; e.g. cache in `EvalEnv` or a small TTL LRU).
+    2. `derived_from` link in collection `links` (same source the client uses → consistent client/server numbers).
+    None for `merged_by_common_name`/`virtual:*` and SentinelHub without STAC link → fallback.
+    (Explicit override like `_vito.data_source.size_estimation_stac_url`: not added yet, only if needed.)
+  - `estimate_load_collection_dimension_sizes(metadata, spatial_extent, temporal_extent, time_budget)
+    -> Optional[DimensionSizeEstimate(x, y, t)]`, with fallback grid from `cube:dimensions` x/y `step`
+    and `t=1` for `consider_as_singular_time_step` collections.
+  - Process-wide `_StacRequestCache` (implements `openeo.utils.caching.BasicCache`, injected in `StacSizeEstimator`):
+    two `BoundedTtlCache`s, successes kept 1h, `_RequestFailure` markers only 5min.
 - Config in `GpsBackendConfig` (`openeogeotrellis/config/config.py`):
-  `stac_size_estimation: str = "off"  # "off" | "shadow" | "on"`, plus timeout/budget settings.
-- In `_get_load_collection_pixel_params()`: in `shadow` mode compute the STAC estimate next to the existing one and
-  log both (structured `extra=`), e.g. `estimated_pixels_legacy`, `estimated_pixels_stac`, `nt_legacy`, `nt_stac`, grid source.
-  This gives production data to compare before switching anything over.
+  `stac_size_estimation: str = "off"` (`"off"` | `"shadow"`, `"on"` comes in Phase 2)
+  and `stac_size_estimation_time_budget: float = 2.0`.
+- `layercatalog.compare_load_collection_size_estimates()`: reuses `_get_load_collection_pixel_params()`
+  (normalized spatial/temporal extent, nr of bands) and returns legacy (pixels, t) and STAC (url, x, y, t, pixels).
+- Shadow hook `GpsBatchJobs._shadow_stac_size_estimation()` in `_start_job`, right after the (shared, lazy) dry run,
+  independent of user performance options: logs `STAC size estimation shadow mode: {json}` per `load_collection`.
+  Fully guarded: failures only log a warning.
+  (Hooking into `JobProfile._check_small_job` was avoided: pixels are only estimated there after the other
+  small-job checks pass, which would give sparse data.)
+- Not (yet) done:
+  - shadow mode in sync requests / `extra_validation` (latency on every request),
+  - request-scoped memoization of estimates (process-wide request cache covers the STAC side),
+  - running shadow estimation in a background thread to avoid job start latency (bounded by the time budget).
+- Caveats of the comparison: STAC estimate is at native resolution (no `resample_*` target resolution)
+  and bbox based (no `aggregate_spatial` geometries), unlike the legacy estimate.
 
 ## Phase 2: use STAC estimates in the pixel computation (`on` mode)
 
@@ -80,8 +94,8 @@ Restructure `estimate_datacube_pixels()` around explicit dimension sizes instead
 
 ## Phase 3: switch consumers, lowest risk first
 
-1. **Small-job detection** (`_is_small_job`): failure → `None` → "not small", so safe.
-   Optionally relax/replace `small_job_included_collections` whitelist with "STAC estimate available with item grid".
+1. **Small-job detection** (`JobProfile` in `openeogeotrellis/job_option_tuning.py`, `SmallJobCriteria` in `openeogeotrellis/config/job_option_tuning.py`): failure → `None` → "not small", so safe.
+   Optionally relax/replace the `SmallJobCriteria.included_collections` whitelist with "STAC estimate available with item grid".
    Latency is added at job start (web app); bounded by budget + cache.
 2. **Extent check** (sync + batch `do_extent_check`): false positives block users, so only switch after shadow data
    shows the new estimate is not systematically higher than the old one near the thresholds

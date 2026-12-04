@@ -1425,6 +1425,65 @@ def estimate_load_collection_pixels(
     return estimated_pixels, None
 
 
+def compare_load_collection_size_estimates(
+    collection_id: str, load_params: LoadParameters, env: EvalEnv, time_budget: float = 2.0
+) -> dict:
+    """
+    Compare the legacy (heuristic) size estimate of a load_collection with the STAC based estimate
+    (see `openeogeotrellis.stac.size_estimation`), e.g. for "shadow mode" logging.
+
+    Note that the STAC based estimate is at native resolution (it does not take resampling into account yet),
+    and is based on the bounding box (it does not take aggregation geometries into account).
+
+    :return: dict with the legacy and STAC based estimates (values None when not available)
+    """
+    # Local import to avoid import time overhead and circularity issues
+    from openeogeotrellis.stac.size_estimation import estimate_load_collection_dimension_sizes, get_stac_collection_url
+
+    params = _get_load_collection_pixel_params(collection_id, load_params, env, strict=True)
+    if isinstance(params, dict):
+        return {"collection_id": collection_id, "error": params}
+    metadata = env.backend_implementation.catalog.get_collection_metadata(collection_id=collection_id)
+    stac_url = get_stac_collection_url(metadata)
+    stac_estimate = estimate_load_collection_dimension_sizes(
+        metadata=metadata,
+        spatial_extent=params.load_params.spatial_extent,
+        temporal_extent=params.load_params.temporal_extent,
+        time_budget=time_budget,
+    )
+    stac_pixels = None
+    if stac_estimate and None not in (stac_estimate.x, stac_estimate.y, stac_estimate.t):
+        stac_pixels = float(stac_estimate.x * stac_estimate.y * stac_estimate.t * params.nr_bands)
+
+    # Note: `estimate_datacube_pixels` modifies the spatial extent in place
+    legacy_pixels, legacy_message = estimate_datacube_pixels(
+        load_params=deepcopy(params.load_params),
+        number_of_temporal_observations=params.number_of_temporal_observations,
+        nr_bands=params.nr_bands,
+        cell_width=params.cell_width,
+        cell_height=params.cell_height,
+        native_crs=params.native_crs,
+        threshold_pixels=params.threshold_pixels,
+        sync_job=params.sync_job,
+    )
+    return {
+        "collection_id": collection_id,
+        "nr_bands": params.nr_bands,
+        "legacy": {
+            "pixels": legacy_pixels,
+            "t": params.number_of_temporal_observations,
+            "message": legacy_message,
+        },
+        "stac": {
+            "url": stac_url,
+            "x": stac_estimate and stac_estimate.x,
+            "y": stac_estimate and stac_estimate.y,
+            "t": stac_estimate and stac_estimate.t,
+            "pixels": stac_pixels,
+        },
+    }
+
+
 def extra_validation_load_collection(collection_id: str, load_params: LoadParameters, env: EvalEnv) -> Iterable[dict]:
     if collection_id == "TestCollection-LonLat4x4":
         # No need to check on artificial debug layer

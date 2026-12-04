@@ -137,6 +137,7 @@ from openeogeotrellis.job_registry import (
 from openeogeotrellis.layercatalog import (
     GeoPySparkLayerCatalog,
     get_layer_catalog,
+    compare_load_collection_size_estimates,
     estimate_load_collection_pixels,
     extra_validation_load_collection,
     WHITELIST,
@@ -1882,7 +1883,7 @@ class GpsBatchJobs(backend.BatchJobs):
         dry_run = self._lazy_dry_run(
             process_graph=job_process_graph, api_version=api_version, user_id=user_id, logger_adapter=log
         )
-
+        self._shadow_stac_size_estimation(dry_run=dry_run, logger_adapter=log)
         if not any(k in job_options for k in options_class.performance_options()):
             auto_job_options = self._determine_auto_job_options(
                 process_graph=job_process_graph, api_version=api_version, dry_run=dry_run, logger_adapter=log
@@ -2383,6 +2384,43 @@ class GpsBatchJobs(backend.BatchJobs):
             )
 
         return dry_run
+
+    @typechecked
+    def _shadow_stac_size_estimation(
+        self,
+        dry_run: Callable[[], Tuple[EvalEnv, List[SourceConstraint]]],
+        logger_adapter: logging.LoggerAdapter,
+    ) -> None:
+        """
+        "Shadow mode" of STAC based size estimation (issue #1104):
+        log the STAC based estimate of each `load_collection` next to the legacy one, without affecting the job.
+        """
+        config = get_backend_config()
+        if config.stac_size_estimation != "shadow":
+            return
+        try:
+            env, source_constraints = dry_run()
+            # copy because _extract_load_parameters is stateful
+            env = env.push({ENV_MAX_BUFFER: {}, ENV_SOURCE_CONSTRAINTS: deepcopy(source_constraints)})
+            for source_id, _constraints in deepcopy(source_constraints):
+                if source_id.process_id != "load_collection":
+                    continue
+                collection_id = source_id.arguments[0]
+                try:
+                    load_params = _extract_load_parameters(env, source_id=source_id)
+                    comparison = compare_load_collection_size_estimates(
+                        collection_id=collection_id,
+                        load_params=load_params,
+                        env=env,
+                        time_budget=config.stac_size_estimation_time_budget,
+                    )
+                    logger_adapter.info(f"STAC size estimation shadow mode: {json.dumps(comparison, default=str)}")
+                except Exception as e:
+                    logger_adapter.warning(
+                        f"STAC size estimation shadow mode: failed for {collection_id!r}: {e!r}", exc_info=True
+                    )
+        except Exception as e:
+            logger_adapter.warning(f"STAC size estimation shadow mode: failed: {e!r}", exc_info=True)
 
     @typechecked
     def _determine_auto_job_options(
