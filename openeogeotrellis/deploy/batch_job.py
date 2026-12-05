@@ -57,7 +57,7 @@ from openeogeotrellis.udf import (
     install_python_udf_dependencies,
 )
 from openeogeotrellis.util.runtime import get_job_id
-from openeogeotrellis import zarr_sharding
+from openeogeotrellis import sharding
 from openeogeotrellis.utils import (
     S3ClientBuilder,
     add_permissions,
@@ -344,17 +344,17 @@ def run_job(
             },
         )
         result = None
-        if parsed_job_options.zarr_sharding:
+        if parsed_job_options.sharding:
 
-            def evaluate_for_shard(zarr_shard: zarr_sharding.ZarrShard, shard_tracer: DryRunDataTracer):
+            def evaluate_for_shard(shard: sharding.Shard, shard_tracer: DryRunDataTracer):
                 # evaluation modifies the process graph and the dependencies
-                shard_env = env.push({EVAL_ENV_KEY.ZARR_SHARD: zarr_shard, "dependencies": dependencies.copy()})
+                shard_env = env.push({EVAL_ENV_KEY.SHARD: shard, "dependencies": dependencies.copy()})
                 return ProcessGraphDeserializer.evaluate(deepcopy(pg_copy), env=shard_env, do_dry_run=shard_tracer)
 
-            if sharded := zarr_sharding.evaluate_sharded(
+            if sharded := sharding.evaluate_sharded(
                 pg_copy,
                 evaluate=evaluate_for_shard,
-                parallelism=parsed_job_options.zarr_shard_parallelism,
+                parallelism=parsed_job_options.shard_parallelism,
             ):
                 result, tracer = sharded.result, sharded.tracer
         if result is None:

@@ -54,11 +54,11 @@ job_options={
 }
 ```
 
-### Sharded Zarr output (experimental)
+### Sharded output (experimental)
 
-With `zarr-sharding` (defaults to `false`), a batch job that exports a single Zarr data cube
+With `sharding` (defaults to `false`), a batch job that exports a single data cube (currently only in Zarr format)
 is computed in parts ("shards") instead of in one go: every shard (a square block of pixels) is computed and written
-by its own Spark job, with at most `zarr-shard-parallelism` (backend default 2, maximum 8) shards in flight at the same time.
+by its own Spark job, with at most `shard-parallelism` (backend default 2, maximum 8) shards in flight at the same time.
 The result is the same as without sharding, only the work is split up.
 
 The size of a shard is a format option of `save_result`: `shard_size`, in pixels (backend default 2048).
@@ -67,8 +67,8 @@ It has to be a multiple of the chunk size.
 ```python
 cube.save_result(format="Zarr", options={"shard_size": 2048})
 job_options={
-    "zarr-sharding": True,
-    "zarr-shard-parallelism": 2,
+    "sharding": True,
+    "shard-parallelism": 2,
 }
 ```
 
