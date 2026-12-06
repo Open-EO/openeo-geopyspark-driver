@@ -465,3 +465,24 @@ class TestTempSharedDir:
             temp_dir = Path(temp_csv_dir(message="test"))
         assert temp_dir.parent == tmp_path
         assert re.fullmatch(r"\d{8}_\d{4}_timeseries_.*_csv", temp_dir.name)
+
+
+def test_ensure_executor_logging_pickle_independent_of_other_decorated_functions():
+    import threading
+
+    from pyspark import cloudpickle
+
+    from openeogeotrellis.utils import ensure_executor_logging
+
+    lock = threading.Lock()
+
+    @ensure_executor_logging
+    def holds_lock(x):
+        return lock
+
+    @ensure_executor_logging
+    def plus_one(x):
+        return x + 1
+
+    restored = cloudpickle.loads(cloudpickle.dumps(plus_one))
+    assert restored(2) == 3
