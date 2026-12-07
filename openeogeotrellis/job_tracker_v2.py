@@ -335,7 +335,10 @@ def _estimate_requested_usage(
         executor_count = len(((spark_app or {}).get("status") or {}).get("executorState") or {})
         executor_cores, executor_memory = pod_requests("executor") if executor_count else (0.0, 0)
     except (KeyError, ValueError, TypeError) as e:
-        _log.warning(f"Failed to estimate requested resources from SparkApplication: {type(e).__name__}: {e}")
+        _log.warning(
+            "Failed to estimate requested resources from SparkApplication",
+            extra={"exc_name": type(e).__name__, "exc_msg": str(e)},
+        )
         return None
 
     cpu_seconds = (driver_cores + executor_count * executor_cores) * application_duration_s
@@ -492,9 +495,13 @@ class K8sStatusGetter(JobMetadataGetterInterface):
                     if requested:
                         requested_cpu_seconds, requested_byte_seconds = requested
                         _log.info(
-                            f"Estimated usage from requested resources of app {application_id}: "
-                            f"{requested_cpu_seconds=}, {requested_byte_seconds=}",
-                            extra={"job_id": job_id, "user_id": user_id},
+                            f"Estimated usage from requested resources of app {application_id}",
+                            extra={
+                                "job_id": job_id,
+                                "user_id": user_id,
+                                "requested_cpu_seconds": requested_cpu_seconds,
+                                "requested_byte_seconds": requested_byte_seconds,
+                            },
                         )
                     else:
                         requested_cpu_seconds = get_backend_config().default_usage_cpu_seconds
