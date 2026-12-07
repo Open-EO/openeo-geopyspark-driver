@@ -353,7 +353,7 @@ def test_file_local_path(tmp_path, stac11_mode):
             "item-2": {"relative": "relative.json"},
         }
     else:
-        # STAC 1.0: asset keys are (still) relative asset paths, so they match "file:local_path"
+        # STAC 1.0: asset keys are (still) relative asset paths, so they match "file:local_path" unless they clash
         assert {key: asset["file:local_path"] for key, asset in metadata["assets"].items()} == {
             "2023/B04.json": "2023/B04.json",
             "relative.json": "relative.json",
@@ -361,7 +361,7 @@ def test_file_local_path(tmp_path, stac11_mode):
             "2024/B11.json": "2024/B11.json",
             "outside.json": "outside.json",
             "custom/explicit.json": "custom/explicit.json",
-            "relative_0": "relative_0",
+            "relative_0": "relative.json",
         }
 
 

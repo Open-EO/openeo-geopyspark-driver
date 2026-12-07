@@ -172,11 +172,9 @@ def finalize_job(
                 keys.add(temp_key)
                 return temp_key
 
-            def to_stac10_asset(item: dict, asset: dict, asset_key: str) -> dict:
+            def to_stac10_asset(item: dict, asset: dict) -> dict:
                 # STAC 1.0 style asset: item level fields are copied onto the asset
                 asset = dict(asset)
-                # STAC 1.0 asset keys are (backwards compatible) relative asset paths
-                asset[ASSET_LOCAL_PATH] = asset_key
                 properties = item.get("properties") or {}
                 for field in ("datetime", "start_datetime", "end_datetime"):
                     if properties.get(field) is not None:
@@ -189,8 +187,9 @@ def finalize_job(
             assets = {}
             for item in written_items.values():
                 for asset_id, asset in item.get("assets", {}).items():
-                    key = unique_key(asset_id, asset)
-                    assets[key] = to_stac10_asset(item, asset, asset_key=key)
+                    # STAC 1.0 asset keys are (backwards compatible) relative asset paths, unless they clash;
+                    # "file:local_path" always is the actual relative asset path
+                    assets[unique_key(asset_id, asset)] = to_stac10_asset(item, asset)
             return assets, written_items
 
         #this is where we write results and trigger spark execution
