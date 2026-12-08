@@ -1,5 +1,6 @@
 import copy
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -390,6 +391,7 @@ def test_sharded_zarr_is_equal_to_unsharded_zarr(tmp_path, caplog, bbox, shard_s
     print(f"{expected_shards} shards: sharded {sharded_seconds:.1f}s, unsharded {unsharded_seconds:.1f}s")
     assert "computing ShardPlan" in caplog.text
     assert f"in {expected_shards} shards" in caplog.text
+    assert re.search(rf"{expected_shards} shards, \d+ tiles written in", caplog.text)
 
     sharded_path = _zarr_asset_path(sharded)
     unsharded_path = _zarr_asset_path(unsharded)

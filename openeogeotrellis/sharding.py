@@ -244,7 +244,7 @@ class ShardedSaveResult(RasterCubeResult):
 
     ``cube`` is the cube of the whole output. It is never computed (but for the fallback to an unsharded write):
     its metadata describes the output and it determines the shards.
-    Subclasses write the shards in their output format, see ``_write_shards``.
+    Subclasses write the shards in their output format, see ``_write_shard`` and ``_finalize``.
     """
 
     _evaluate_shard: Callable[[Shard], Any]
@@ -291,6 +291,63 @@ class ShardedSaveResult(RasterCubeResult):
         """
         Compute (see ``_compute_shards``) and write all shards of the plan (a JVM ``ShardPlan``) to ``directory``.
 
+        The shards are written one by one, until one has data: that shard (the leader) initialises the output.
+        The other shards (the followers) are written against the result of the leader, in parallel.
+        See the JVM ``ShardResult``.
+
+        :return: the items, like ``write_assets``
+        """
+        shards = [plan.shards().get(i) for i in range(plan.shardCount())]
+        start = time.time()
+
+        def write(reference) -> Callable[[GeopysparkDataCube, Any], Any]:
+            return lambda shard_cube, shard_info: self._write_shard(
+                shard_cube, directory, format_opts, plan, shard_info, reference=reference
+            )
+
+        leader = None
+        position = 0
+        while leader is None and position < len(shards):
+            shard_result = self._compute_shards(plan, [shards[position]], write(None), parallelism=1)[0]
+            position += 1
+            if shard_result.initialisedOutput():
+                leader = shard_result
+        if leader is None:
+            raise OpenEOApiException(
+                status_code=400, code="NoDataAvailable", message=f"save_result {self.format}: the output has no data"
+            )
+
+        followers = self._compute_shards(plan, shards[position:], write(leader), parallelism=self._parallelism)
+        tiles = leader.tilesWritten() + sum(f.tilesWritten() for f in followers)
+        items = self._finalize(directory, format_opts, leader)
+        _log.info(
+            f"save_result {self.format}: {len(shards)} shards, {tiles} tiles written in {time.time() - start:.1f}s"
+        )
+        return items
+
+    def _write_shard(
+        self,
+        shard_cube: GeopysparkDataCube,
+        directory: Union[str, Path],
+        format_opts: SaveResultFormatOptions,
+        plan,
+        shard_info,
+        *,
+        reference,
+    ):
+        """
+        Write the cube of one shard (a JVM ``ShardInfo``) of the plan to the output.
+
+        :param reference: the JVM ``ShardResult`` of the leader; None if no shard initialised the output yet
+        :return: the JVM ``ShardResult`` of the shard
+        """
+        raise NotImplementedError
+
+    def _finalize(self, directory: Union[str, Path], format_opts: SaveResultFormatOptions, leader) -> Dict[str, dict]:
+        """
+        Complete the output, once all shards are written.
+
+        :param leader: the JVM ``ShardResult`` of the shard that initialised the output
         :return: the items, like ``write_assets``
         """
         raise NotImplementedError

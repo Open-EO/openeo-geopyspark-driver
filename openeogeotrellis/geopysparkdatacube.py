@@ -2997,7 +2997,7 @@ class GeopysparkDataCube(DriverDataCube):
         Compute and write one shard (see `plan_shards`) of the Zarr output at `zarr_file`.
 
         :param reference: result of the first shard that contained data; None if this is that shard
-        :return: the `ZarrShardResult`, which is empty if the shard has no data
+        :return: the `ZarrShardResult` (a `ShardResult`), which is empty if the shard has no data
         """
         layer = self.get_max_level()
         zarr_options = self._zarr_options()
