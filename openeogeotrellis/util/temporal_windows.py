@@ -9,7 +9,7 @@ import bisect
 import datetime
 import itertools
 import re
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from dateutil.relativedelta import relativedelta
 
@@ -134,3 +134,22 @@ class TemporalWindows:
         first = bisect.bisect_right(self._upper_envelope, instant)
         last = bisect.bisect_right(self._lower_envelope, instant) - 1
         return [i for i in range(first, last + 1) if self._lower[i] <= instant < self._upper[i]]
+
+    def to_epoch_millis(self) -> Tuple[List[int], List[int], List[int]]:
+        """
+        Window bounds, extended (with overlap) window starts and extended window ends in epoch millis
+        (e.g. for `org.openeo.geotrellis.udf.TemporalWindows`).
+        """
+        return (
+            [_epoch_millis_ceil(b) for b in self.bounds],
+            [_epoch_millis_ceil(b) for b in self._lower],
+            [_epoch_millis_ceil(b) for b in self._upper],
+        )
+
+
+_EPOCH = datetime.datetime(1970, 1, 1)
+
+
+def _epoch_millis_ceil(instant: datetime.datetime) -> int:
+    # Round up: an instant in whole millis `t` is `>= instant` (or `< instant`) iff it is `>=` (or `<`) the result.
+    return -((_EPOCH - instant) // datetime.timedelta(milliseconds=1))

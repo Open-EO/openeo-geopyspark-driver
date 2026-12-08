@@ -668,22 +668,44 @@ class GeopysparkDataCube(DriverDataCube):
         _log.info(f"[apply_tiles_spatiotemporal] Setting up for running UDF {str_truncate(udf_code, width=1000)!r}")
         _ = compile(source=udf_code, filename='UDF.py', mode='exec')
 
+        def temporal_windows(bounds: gps.Bounds) -> Optional[TemporalWindows]:
+            """Temporal windows covering the time range of a pyramid level (None for the full time dimension)."""
+            if temporal_window_size is None:
+                return None
+            start = bounds.minKey.instant
+            if self.metadata.has_temporal_dimension() and self.metadata.temporal_dimension.extent:
+                extent_start = self.metadata.temporal_dimension.extent[0]
+                if extent_start:
+                    start = min(start, to_datetime_naive(extent_start))
+            try:
+                window_bounds = temporal_window_bounds(start, bounds.maxKey.instant, temporal_window_size)
+            except ValueError as e:
+                raise ProcessParameterInvalidException(
+                    parameter="size", process="apply_neighborhood", reason=str(e)
+                ) from e
+            windows = TemporalWindows(window_bounds, overlap=temporal_window_overlap)
+            _log.info(f"[apply_tiles_spatiotemporal] {windows!r} of size {temporal_window_size}")
+            return windows
+
         if runtime == "Python-Jep":
-            if temporal_window_size is not None:
-                raise FeatureUnsupportedException(
-                    "Temporal windows (a temporal size other than 'P1D' or null, or a temporal overlap)"
-                    " are not supported for the 'Python-Jep' UDF runtime."
-                )
             band_names = []
             if self.metadata.has_band_dimension():
                 band_names = self.metadata.band_dimension.band_names
             new_bands: Optional[str] = None
 
-            def rdd_function(rdd, _zoom):
+            def rdd_function(rdd, level):
                 nonlocal new_bands  # TODO: Get rid of nonlocal usage
                 jvm = gps.get_spark_context()._jvm
                 udf = jvm.org.openeo.geotrellis.udf.Udf
-                tup = udf.runUserCodeSpatioTemporalWithBands(udf_code, rdd, band_names, udf_context, overlap_x, overlap_y)
+                windows = temporal_windows(float_cube.pyramid.levels[level].layer_metadata.bounds)
+                if windows is None:
+                    tup = udf.runUserCodeSpatioTemporalWithBands(
+                        udf_code, rdd, band_names, udf_context, overlap_x, overlap_y
+                    )
+                else:
+                    tup = udf.runUserCodeSpatioTemporalWindowsWithBands(
+                        udf_code, rdd, band_names, udf_context, overlap_x, overlap_y, *windows.to_epoch_millis()
+                    )
                 if new_bands:
                     assert new_bands == list(tup._2())
                 new_bands = list(tup._2())
@@ -790,21 +812,7 @@ class GeopysparkDataCube(DriverDataCube):
             float_rdd = converted.to_numpy_rdd()
 
             b = rdd.layer_metadata.bounds
-            windows = None
-            if temporal_window_size is not None:
-                start = b.minKey.instant
-                if openeo_metadata.has_temporal_dimension() and openeo_metadata.temporal_dimension.extent:
-                    extent_start = openeo_metadata.temporal_dimension.extent[0]
-                    if extent_start:
-                        start = min(start, to_datetime_naive(extent_start))
-                try:
-                    window_bounds = temporal_window_bounds(start, b.maxKey.instant, temporal_window_size)
-                except ValueError as e:
-                    raise ProcessParameterInvalidException(
-                        parameter="size", process="apply_neighborhood", reason=str(e)
-                    ) from e
-                windows = TemporalWindows(window_bounds, overlap=temporal_window_overlap)
-                _log.info(f"[apply_tiles_spatiotemporal] {windows!r} of size {temporal_window_size}")
+            windows = temporal_windows(b)
 
             def to_group_keys(tile: Tuple[SpaceTimeKey, Tile]):
                 key: SpaceTimeKey = tile[0]
@@ -1586,7 +1594,7 @@ class GeopysparkDataCube(DriverDataCube):
                 # without temporal dimension, for backwards compatibility (see #2066).
                 squeeze_single_time_step = temporal_size_value == "P1D" and temporal_window_overlap is None
                 if squeeze_single_time_step and runtime == "Python-Jep":
-                    # TODO: Python-Jep does not support temporal windows yet: still per time step
+                    # TODO: Python-Jep can't pass single time steps without temporal dimension yet: still per time step
                     result_collection = retiled_collection.apply_tiles(
                         udf_code=udf,
                         context=udf_context,
