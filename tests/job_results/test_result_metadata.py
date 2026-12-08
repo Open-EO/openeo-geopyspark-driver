@@ -202,6 +202,20 @@ def test_collect_nodes_shared_node():
     assert len(CollectNodesVisitor().accept_process_graph(process_graph).nodes) == 2
 
 
+def test_collect_nodes_nested_reference():
+    """A node referenced from a nested dict/list argument is collected."""
+    process_graph = {
+        "lc": {"process_id": "load_collection", "arguments": {"id": "S2"}},
+        "save": {
+            "process_id": "save_result",
+            "arguments": {"data": 1, "options": {"cubes": [{"from_node": "lc"}]}},
+            "result": True,
+        },
+    }
+    nodes = CollectNodesVisitor().accept_process_graph(process_graph).nodes
+    assert sorted(n["process_id"] for n in nodes) == ["load_collection", "save_result"]
+
+
 class TestExtractTemporalExtentFromItems:
     def test_range_with_null_datetime(self):
         items = [

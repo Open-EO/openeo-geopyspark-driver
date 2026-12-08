@@ -40,6 +40,9 @@ spec:
 {%- endblock %}
   dynamicAllocation:
 {%- block dynamicAllocation %}
+{%- if max_executors | string == "0" %}
+    enabled: false
+{%- else %}
     enabled: true
 {%- set _initial_executors = 2 %}
 {%- if min_executors is number %}{% set _initial_executors = [_initial_executors, min_executors] | max %}{% endif %}
@@ -47,6 +50,7 @@ spec:
     initialExecutors: {{ _initial_executors }}
     minExecutors: {{ min_executors }}
     maxExecutors: {{ max_executors }}
+{%- endif %}
 {%- endblock %}
   sparkConf:
 {%- block sparkConf %}
@@ -66,7 +70,12 @@ spec:
     "spark.kryo.classesToRegister": "org.openeo.geotrellis.layers.BandCompositeRasterSource,geotrellis.raster.RasterRegion,geotrellis.raster.geotiff.GeoTiffResampleRasterSource,geotrellis.raster.RasterSource,geotrellis.raster.SourceName,geotrellis.raster.geotiff.GeoTiffPath"
     "spark.serializer": "org.apache.spark.serializer.KryoSerializer"
     "spark.extraListeners": "org.openeo.sparklisteners.LogErrorSparkListener,org.openeo.sparklisteners.BatchJobProgressListener"
+{%- if max_executors | string == "0" %}
+    "spark.dynamicAllocation.enabled": "false"
+    "spark.executor.instances": "0"
+{%- else %}
     "spark.dynamicAllocation.enabled": "true"
+{%- endif %}
     "spark.dynamicAllocation.shuffleTracking.enabled": "true"
     "spark.dynamicAllocation.executorIdleTimeout": "240s"
     "spark.decommission.enabled": "true"

@@ -55,6 +55,7 @@ _RENDER_OPTIONS = {
     "defaults": {},
     "yunikorn": {"batch_scheduler": "yunikorn", "yunikorn_queue": "root.q", "yunikorn_scheduling_timeout": "60"},
     "few_executors": {"min_executors": 0, "max_executors": 1},
+    "no_executors": {"min_executors": 0, "max_executors": 0},
     "mount_tmp": {"mount_tmp": True},
     "use_pvc": {"use_pvc": True},
     "fuse_mount_per_job_pvc": {"fuse_mount_batchjob_s3_bucket": True},
@@ -138,6 +139,28 @@ def test_podtemplate_base_parity_with_legacy_base(options):
     new = k8s_render_manifest_template(PODTEMPLATE_BASE, **kwargs)
     k8s_finalize_pod_templates(new)
     assert new == legacy
+
+
+@pytest.mark.parametrize("template", [PODTEMPLATE_BASE, LEGACY_BASE])
+@pytest.mark.parametrize(
+    ["max_executors", "expected_dynamic_allocation", "expected_executor_instances"],
+    [
+        (0, {"enabled": False}, "0"),
+        ("0", {"enabled": False}, "0"),
+        (1, {"enabled": True, "initialExecutors": 1, "minExecutors": 0, "maxExecutors": 1}, None),
+    ],
+)
+def test_sparkapplication_no_executors(
+    template, max_executors, expected_dynamic_allocation, expected_executor_instances
+):
+    # Spark refuses spark.dynamicAllocation.maxExecutors=0, so dynamic allocation has to be disabled.
+    app = k8s_render_manifest_template(
+        template, **{**_RENDER_KWARGS, "min_executors": 0, "max_executors": max_executors}
+    )
+    assert app["spec"]["dynamicAllocation"] == expected_dynamic_allocation
+    spark_conf = app["spec"]["sparkConf"]
+    assert spark_conf["spark.dynamicAllocation.enabled"] == str(expected_dynamic_allocation["enabled"]).lower()
+    assert spark_conf.get("spark.executor.instances") == expected_executor_instances
 
 
 @pytest.mark.parametrize("options", _RENDER_OPTIONS.values(), ids=_RENDER_OPTIONS.keys())

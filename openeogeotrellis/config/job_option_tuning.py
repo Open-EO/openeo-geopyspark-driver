@@ -6,8 +6,12 @@ A tuner is enabled by listing it in the backend config `job_option_tuners`,
 and is configured through its own attributes, e.g.:
 
     job_option_tuners=[
+        # Driver-only CWL jobs: no executors, and no further tuning
+        NoExecutorsTuner(skip_later_tuners=True),
         MaxExecutorsTuner(small_job=SmallJobCriteria(included_collections=["SENTINEL2_L2A"]), max_executors=5),
     ]
+
+Tuners are applied in order. If multiple applied tuners set the same option, no tuning is done at all.
 
 More info on small jobs: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
 """
@@ -86,10 +90,14 @@ class JobOptionTuner(abc.ABC):
     """
     Determines a set of job options (and only those listed in `owned_options`) for a job.
     Enabled by listing an instance in the backend config `job_option_tuners`.
+    Tuners are applied in order. Tuners that apply to the same job must not set the same options.
     """
 
     name: ClassVar[str]
     owned_options: ClassVar[FrozenSet[str]]
+
+    # When this tuner applies to a job, the tuners listed after it are skipped.
+    skip_later_tuners: bool = attrs.field(default=False, kw_only=True)
 
     @abc.abstractmethod
     def tune(self, profile: JobProfile) -> Dict[str, object]:
@@ -111,6 +119,31 @@ class MaxExecutorsTuner(JobOptionTuner):
         if not profile.is_small_job(self.small_job):
             return {}
         return {"max-executors": self.max_executors}
+
+
+@attrs.frozen
+class NoExecutorsTuner(JobOptionTuner):
+    """
+    No Spark executors (driver only) for jobs that, after expanding user-defined processes,
+    only use processes that run without executors, e.g. `run_cwl_to_stac`
+    (the CWL runs in separate pods, the driver copies the resulting STAC catalog).
+    Requires a SparkApplication template that disables dynamic allocation when max-executors is 0.
+    """
+
+    name = "no-executors"
+    owned_options = frozenset({"min-executors", "max-executors"})
+
+    # The job must use at least one of these processes ...
+    driver_only_processes: Tuple[str, ...] = attrs.field(default=("run_cwl_to_stac",), converter=tuple)
+    # ... and can additionally only use these processes.
+    allowed_processes: Tuple[str, ...] = attrs.field(default=("save_result",), converter=tuple)
+
+    def tune(self, profile: JobProfile) -> Dict[str, object]:
+        process_ids = {node.get("process_id") for node in profile.expanded_nodes}
+        driver_only = set(self.driver_only_processes)
+        if not (process_ids & driver_only) or not process_ids <= driver_only | set(self.allowed_processes):
+            return {}
+        return {"min-executors": 0, "max-executors": 0}
 
 
 def _default_process_hints() -> Dict[str, ResourceHints]:
@@ -183,9 +216,3 @@ class MemoryTuner(JobOptionTuner):
             # Explicit catalog hints override the data source type fallback field by field.
             return ResourceHints.from_dict(resources, defaults=type_hint)
         return type_hint
-
-
-def validate_disjoint_tuners(instance, attribute, tuners: Sequence[JobOptionTuner]):
-    owned = [o for t in tuners for o in t.owned_options]
-    if duplicates := {o for o in owned if owned.count(o) > 1}:
-        raise ValueError(f"Job option tuners must own disjoint options, but {sorted(duplicates)} are shared")

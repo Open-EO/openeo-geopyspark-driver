@@ -13,10 +13,13 @@ from __future__ import annotations
 import logging
 from copy import deepcopy
 from functools import cached_property
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
+from openeo_driver.backend import UserDefinedProcessMetadata
 from openeo_driver.dry_run import SourceConstraint
 from openeo_driver.processes import ProcessRegistry
+from openeo_driver.processgraph import get_process_definition_from_url
+from openeo_driver.util.http import is_http_url
 from openeo_driver.utils import EvalEnv
 
 from openeogeotrellis.config.job_option_tuning import JobOptionTuner, SmallJobCriteria
@@ -38,8 +41,10 @@ class JobProfile:
         process_registry: ProcessRegistry,
         estimate_input_pixel: Callable[[EvalEnv, List[SourceConstraint]], Optional[float]],
         get_collection_metadata: Callable[[str], dict],
+        get_user_defined_process: Callable[[str], Optional[UserDefinedProcessMetadata]] = lambda process_id: None,
     ):
         self._process_graph = process_graph
+        self._get_user_defined_process = get_user_defined_process
         self._dry_run = dry_run
         self._process_registry = process_registry
         self._estimate_input_pixel = estimate_input_pixel
@@ -48,8 +53,40 @@ class JobProfile:
 
     @cached_property
     def nodes(self) -> List[dict]:
-        # deepcopy because the visitor modifies the process graph in place
-        return CollectNodesVisitor().accept_process_graph(deepcopy(self._process_graph)).nodes
+        return _collect_nodes(self._process_graph)
+
+    @cached_property
+    def expanded_nodes(self) -> List[dict]:
+        """
+        Like `nodes`, but with user-defined processes (remote URL or "user" namespace)
+        recursively replaced by the nodes of their process graph.
+        Fails for processes that can not be resolved.
+        """
+        return self._expand(self.nodes, seen=frozenset())
+
+    def _expand(self, nodes: List[dict], seen: FrozenSet[Tuple[str, Optional[str]]]) -> List[dict]:
+        expanded = []
+        for node in nodes:
+            process_id = node.get("process_id")
+            namespace = node.get("namespace")
+            process_graph = self._get_udp_process_graph(process_id, namespace)
+            if process_graph is None:
+                expanded.append(node)
+                continue
+            if (process_id, namespace) in seen:
+                raise ValueError(f"Recursive user-defined process {process_id!r}")
+            expanded.extend(self._expand(_collect_nodes(process_graph), seen=seen | {(process_id, namespace)}))
+        return expanded
+
+    def _get_udp_process_graph(self, process_id: str, namespace: Optional[str]) -> Optional[dict]:
+        """Process graph of a user-defined process, or None for a predefined process. Same resolution as `apply_process`."""
+        if is_http_url(namespace):
+            return get_process_definition_from_url(process_id=process_id, url=namespace).process_graph
+        if self._process_registry.contains(process_id, namespace=namespace or "backend"):
+            return None
+        if namespace in (None, "user") and (udp := self._get_user_defined_process(process_id)):
+            return udp.process_graph
+        raise ValueError(f"Unknown process {process_id!r} (namespace {namespace!r})")
 
     @cached_property
     def estimated_input_pixel(self) -> Optional[float]:
@@ -101,6 +138,11 @@ class JobProfile:
         return estimated_input_pixel is not None and 0 < estimated_input_pixel < criteria.max_estimated_input_pixel
 
 
+def _collect_nodes(process_graph: dict) -> List[dict]:
+    # deepcopy because the visitor modifies the process graph in place
+    return CollectNodesVisitor().accept_process_graph(deepcopy(process_graph)).nodes
+
+
 def determine_auto_job_options(
     *,
     profile: JobProfile,
@@ -125,6 +167,8 @@ def determine_auto_job_options(
             if tuned:
                 job_options.update(tuned)
                 reasons.append(tuner.name)
+                if tuner.skip_later_tuners:
+                    break
     except Exception as e:
         logger_adapter.warning(f"Failed to determine automatic job options, not tuning: {e!r}", exc_info=True)
         return {}

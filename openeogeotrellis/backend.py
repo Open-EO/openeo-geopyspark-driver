@@ -420,6 +420,7 @@ class GeoPySparkBackendImplementation(backend.OpenEoBackendImplementation):
                 vault=vault,
                 output_root_dir=batch_job_output_root,
                 elastic_job_registry=elastic_job_registry,
+                user_defined_processes=user_defined_processes,
             ),
             user_defined_processes=user_defined_processes,
             processing=GpsProcessing(),
@@ -1697,9 +1698,11 @@ class GpsBatchJobs(backend.BatchJobs):
         output_root_dir: Optional[Union[str, Path]] = None,
         elastic_job_registry: Optional[ElasticJobRegistry] = None,
         requests_session: Optional[requests.Session] = None,
+        user_defined_processes: Optional[backend.UserDefinedProcesses] = None,
     ):
         super().__init__()
         self._catalog = catalog
+        self._user_defined_processes = user_defined_processes
         self._udf_runtimes = udf_runtimes
         self._jvm = jvm
         self._principal = principal
@@ -1885,7 +1888,11 @@ class GpsBatchJobs(backend.BatchJobs):
 
         if not any(k in job_options for k in options_class.performance_options()):
             auto_job_options = self._determine_auto_job_options(
-                process_graph=job_process_graph, api_version=api_version, dry_run=dry_run, logger_adapter=log
+                process_graph=job_process_graph,
+                api_version=api_version,
+                user_id=user_id,
+                dry_run=dry_run,
+                logger_adapter=log,
             )
             # Explicitly set job options (e.g. by the user or through `default_job_options`) take precedence.
             job_options = {**auto_job_options, **job_options}
@@ -2389,6 +2396,7 @@ class GpsBatchJobs(backend.BatchJobs):
         self,
         process_graph: dict,
         api_version: Union[str, None],
+        user_id: str,
         dry_run: Callable[[], Tuple[EvalEnv, List[SourceConstraint]]],
         logger_adapter: logging.LoggerAdapter,
     ) -> dict:
@@ -2404,6 +2412,11 @@ class GpsBatchJobs(backend.BatchJobs):
                 env, source_constraints, strict=True
             ),
             get_collection_metadata=self._catalog.get_collection_metadata,
+            get_user_defined_process=lambda process_id: (
+                self._user_defined_processes.get(user_id=user_id, process_id=process_id)
+                if self._user_defined_processes
+                else None
+            ),
         )
         return determine_auto_job_options(
             profile=profile, tuners=get_backend_config().job_option_tuners, logger_adapter=logger_adapter

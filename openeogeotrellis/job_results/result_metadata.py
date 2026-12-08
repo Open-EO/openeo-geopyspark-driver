@@ -53,10 +53,18 @@ class CollectNodesVisitor(ProcessGraphVisitor):
         super().__init__()
         # Keyed on object identity: a node referenced multiple times is visited multiple times.
         self._nodes: Dict[int, dict] = {}
+        self._graphs: List[dict] = []
 
     @property
     def nodes(self) -> List[dict]:
         return list(self._nodes.values())
+
+    def accept_process_graph(self, graph: dict) -> "CollectNodesVisitor":
+        self._graphs.append(graph)
+        try:
+            return super().accept_process_graph(graph)
+        finally:
+            self._graphs.pop()
 
     def accept_node(self, node: dict):
         self._nodes.setdefault(id(node), node)
@@ -66,10 +74,22 @@ class CollectNodesVisitor(ProcessGraphVisitor):
         if "process_graph" in value:
             self.accept_process_graph(value["process_graph"])
         else:
-            # Callbacks can be nested deeper, e.g. `load_collection` properties.
+            # Callbacks and node references can be nested deeper, e.g. `load_collection` properties.
             for v in value.values():
-                if isinstance(v, dict):
-                    self._accept_dict(v)
+                self._accept_nested(v)
+
+    def _accept_nested(self, value):
+        if isinstance(value, dict):
+            if isinstance(value.get("from_node"), str) and "node" not in value:
+                # Deeply nested references are not dereferenced by `dereference_from_node_arguments`
+                node = self._graphs[-1].get(value["from_node"])
+                if node is not None:
+                    self.accept_node(node)
+            else:
+                self._accept_argument_dict(value)
+        elif isinstance(value, list):
+            for v in value:
+                self._accept_nested(v)
 
 
 def _bbox_to_geojson(bbox: Union[Tuple, List]) -> dict:

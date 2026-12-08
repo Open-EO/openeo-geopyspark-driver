@@ -19,7 +19,7 @@ import shapely
 
 from geopyspark import Pyramid, TiledRasterLayer, LayerType
 from openeo.utils.version import ComparableVersion
-from openeo_driver.backend import BatchJobMetadata
+from openeo_driver.backend import BatchJobMetadata, UserDefinedProcessMetadata
 from openeo_driver.config.load import ConfigGetter
 from openeo_driver.constants import JOB_STATUS
 from openeo_driver.datacube import DriverVectorCube
@@ -40,7 +40,13 @@ from openeogeotrellis.backend import (
     GpsUdfRuntimes,
 )
 from openeogeotrellis.job_results.result_metadata import CollectNodesVisitor
-from openeogeotrellis.config.job_option_tuning import MaxExecutorsTuner, MemoryTuner, SmallJobCriteria
+from openeogeotrellis.config.job_option_tuning import (
+    JobOptionTuner,
+    MaxExecutorsTuner,
+    MemoryTuner,
+    NoExecutorsTuner,
+    SmallJobCriteria,
+)
 from openeogeotrellis.job_option_tuning import JobProfile, determine_auto_job_options
 from openeogeotrellis.job_options import JobOptions
 from openeogeotrellis.config import GpsBackendConfig, get_backend_config
@@ -329,6 +335,7 @@ class TestSmallJobOptions:
         return backend_implementation.batch_jobs._determine_auto_job_options(
             process_graph=process_graph,
             api_version=self._API_VERSION,
+            user_id="john",
             dry_run=self._dry_run(backend_implementation, process_graph),
             logger_adapter=self._LOGGER_ADAPTER,
         )
@@ -581,14 +588,9 @@ class TestMemoryTuning:
         ):
             assert self._determine(backend_implementation, self._graph()) == {}
 
-    def test_tuners_own_disjoint_options(self):
-        owned = [o for t in [MaxExecutorsTuner, MemoryTuner] for o in t.owned_options]
-        assert len(owned) == len(set(owned))
-        assert set(owned) <= JobOptions.performance_options()
-
-    def test_config_rejects_overlapping_tuners(self):
-        with pytest.raises(ValueError, match=r"must own disjoint options, but \['max-executors'\] are shared"):
-            GpsBackendConfig(job_option_tuners=[MaxExecutorsTuner(), MaxExecutorsTuner(max_executors=3)])
+    def test_tuners_own_performance_options(self):
+        owned = {o for t in [MaxExecutorsTuner, MemoryTuner, NoExecutorsTuner] for o in t.owned_options}
+        assert owned <= JobOptions.performance_options()
 
     def test_conflicting_tuners_means_no_tuning(self, backend_implementation):
         criteria = TestSmallJobOptions._criteria()
@@ -608,6 +610,120 @@ class TestMemoryTuning:
             assert profile.is_small_job(SmallJobCriteria(included_collections=list(criteria.included_collections)))
             assert profile.is_small_job(attrs.evolve(criteria, max_nodes=1)) is False
         assert check.call_count == 2
+
+
+@attrs.frozen
+class _FixedMaxExecutorsTuner(JobOptionTuner):
+    name = "fixed-max-executors"
+    owned_options = frozenset({"max-executors"})
+
+    def tune(self, profile: JobProfile) -> dict:
+        return {"max-executors": 5}
+
+
+class TestNoExecutorsTuning:
+    UDP_URL = "https://share.test/udp/cwl_udp.json"
+    EXPECTED = {"min-executors": 0, "max-executors": 0}
+
+    @staticmethod
+    def _graph(process_id="run_cwl_to_stac", namespace=None) -> dict:
+        return {
+            "cwl": {"process_id": process_id, "namespace": namespace, "arguments": {}},
+            "save": {
+                "process_id": "save_result",
+                "arguments": {"data": {"from_node": "cwl"}, "format": "GTiff"},
+                "result": True,
+            },
+        }
+
+    @staticmethod
+    def _udp(process_graph: dict) -> dict:
+        return {"id": "cwl_udp", "process_graph": process_graph, "parameters": []}
+
+    def _determine(self, process_graph: dict, tuners=None, user_udps: dict = None) -> dict:
+        # `run_cwl_to_stac` is a deployment specific process, so fake its registration
+        process_registry = mock.Mock()
+        process_registry.contains.side_effect = lambda process_id, namespace: namespace == "backend" and (
+            process_id in {"run_cwl_to_stac", "save_result", "load_collection"}
+        )
+        profile = JobProfile(
+            process_graph=process_graph,
+            dry_run=mock.Mock(side_effect=AssertionError("unexpected dry run")),
+            process_registry=process_registry,
+            estimate_input_pixel=mock.Mock(),
+            get_collection_metadata=mock.Mock(),
+            get_user_defined_process=lambda process_id: (user_udps or {}).get(process_id),
+        )
+        return determine_auto_job_options(
+            profile=profile,
+            tuners=tuners or [NoExecutorsTuner()],
+            logger_adapter=TestSmallJobOptions._LOGGER_ADAPTER,
+        )
+
+    def test_run_cwl_to_stac(self):
+        assert self._determine(self._graph()) == self.EXPECTED
+
+    def test_remote_udp(self, requests_mock):
+        requests_mock.get(self.UDP_URL, json=self._udp(self._graph()))
+        assert self._determine(self._graph(process_id="cwl_udp", namespace=self.UDP_URL)) == self.EXPECTED
+
+    @pytest.mark.parametrize("namespace", [None, "user"])
+    def test_user_udp(self, namespace):
+        udp = UserDefinedProcessMetadata.from_dict(self._udp(self._graph()))
+        process_graph = self._graph(process_id="cwl_udp", namespace=namespace)
+        assert self._determine(process_graph, user_udps={"cwl_udp": udp}) == self.EXPECTED
+
+    def test_udp_with_load_collection(self, requests_mock):
+        udp_graph = self._graph()
+        udp_graph["lc"] = {"process_id": "load_collection", "arguments": {"id": "S2"}}
+        udp_graph["save"]["arguments"]["options"] = {"cube": {"from_node": "lc"}}
+        requests_mock.get(self.UDP_URL, json=self._udp(udp_graph))
+        assert self._determine(self._graph(process_id="cwl_udp", namespace=self.UDP_URL)) == {}
+
+    def test_without_run_cwl_to_stac(self):
+        process_graph = {"save": {"process_id": "save_result", "arguments": {"data": 1}, "result": True}}
+        assert self._determine(process_graph) == {}
+
+    def test_unknown_process(self):
+        assert self._determine(self._graph(process_id="unknown")) == {}
+
+    def test_unreachable_remote_udp(self, requests_mock):
+        requests_mock.get(self.UDP_URL, status_code=404)
+        assert self._determine(self._graph(process_id="cwl_udp", namespace=self.UDP_URL)) == {}
+
+    def test_recursive_udp(self, requests_mock):
+        requests_mock.get(self.UDP_URL, json=self._udp(self._graph(process_id="cwl_udp", namespace=self.UDP_URL)))
+        assert self._determine(self._graph(process_id="cwl_udp", namespace=self.UDP_URL)) == {}
+
+    @pytest.mark.parametrize(
+        ["skip_later_tuners", "expected"],
+        [
+            (True, EXPECTED),
+            # Both tuners set max-executors: conflict, so no tuning at all
+            (False, {}),
+        ],
+    )
+    def test_skip_later_tuners(self, skip_later_tuners, expected):
+        tuners = [NoExecutorsTuner(skip_later_tuners=skip_later_tuners), _FixedMaxExecutorsTuner()]
+        assert self._determine(self._graph(), tuners=tuners) == expected
+
+    def test_later_tuners_apply_when_not_tuned(self):
+        tuners = [NoExecutorsTuner(skip_later_tuners=True), _FixedMaxExecutorsTuner()]
+        assert self._determine(self._graph(process_id="load_collection"), tuners=tuners) == {"max-executors": 5}
+
+    def test_backend_user_udp(self, backend_implementation):
+        # Builtin `add` stands in for the deployment specific `run_cwl_to_stac`
+        backend_implementation.user_defined_processes.save(
+            user_id="john",
+            process_id="my_add",
+            spec={
+                "id": "my_add",
+                "process_graph": {"add": {"process_id": "add", "arguments": {"x": 1, "y": 2}, "result": True}},
+            },
+        )
+        process_graph = {"udp": {"process_id": "my_add", "arguments": {}, "result": True}}
+        with gps_config_overrides(job_option_tuners=[NoExecutorsTuner(driver_only_processes=("add",))]):
+            assert TestSmallJobOptions()._determine(backend_implementation, process_graph) == self.EXPECTED
 
 
 def test_extra_validation_layer_too_large_copernicus_30(backend_implementation):

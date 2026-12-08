@@ -16,7 +16,7 @@ from openeo_driver.util.auth import ClientCredentials
 from openeo_driver.utils import smart_bool
 
 from openeogeotrellis import get_backend_version
-from openeogeotrellis.config.job_option_tuning import JobOptionTuner, validate_disjoint_tuners
+from openeogeotrellis.config.job_option_tuning import JobOptionTuner
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.config.integrations.calrissian_config import CalrissianConfig
 
@@ -298,12 +298,13 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     Automatic tuning of performance related job options (see `openeogeotrellis.job_option_tuning`).
     Only the listed tuners are enabled (empty list: no tuning), each configured through its own settings
-    (see `openeogeotrellis.config.job_option_tuning`). Tuners must own disjoint job options.
+    (see `openeogeotrellis.config.job_option_tuning`). Tuners are applied in order,
+    tuners with `skip_later_tuners=True` skip the tuners after them when they apply.
 
     Example:
 
         from openeogeotrellis.config.job_option_tuning import (
-            BACKEND_DEFAULT, MaxExecutorsTuner, MemoryTuner, ResourceHints, SmallJobCriteria,
+            BACKEND_DEFAULT, MaxExecutorsTuner, MemoryTuner, NoExecutorsTuner, ResourceHints, SmallJobCriteria,
         )
 
         small_job = SmallJobCriteria(
@@ -314,6 +315,7 @@ class GpsBackendConfig(OpenEoBackendConfig):
         config = GpsBackendConfig(
             ...,
             job_option_tuners=[
+                NoExecutorsTuner(skip_later_tuners=True),
                 MaxExecutorsTuner(small_job=small_job, max_executors=5),
                 MemoryTuner(
                     small_job=small_job,
@@ -328,7 +330,7 @@ class GpsBackendConfig(OpenEoBackendConfig):
             ],
         )
     """
-    job_option_tuners: List[JobOptionTuner] = attrs.field(factory=list, validator=validate_disjoint_tuners)
+    job_option_tuners: List[JobOptionTuner] = attrs.field(factory=list)
 
     # Deprecated and ignored, replaced by `job_option_tuners`.
     small_job_options: Optional[dict] = None
