@@ -375,19 +375,19 @@ class GpsBackendConfig(OpenEoBackendConfig):
     default_retain_nodata_tiles: bool = False
 
     """
-    Default width and height (in pixels) of the parts in which a large Zarr output is computed when
-    the "zarr-sharding" job option is enabled.
+    Default width and height (in pixels) of the parts in which a large output is computed when
+    the "sharding" job option is enabled.
     Can be overridden per `save_result` with the "shard_size" format option.
-    It has to be a multiple of the chunk size of the output.
+    It has to be a multiple of the tile size (Zarr: chunk size) of the output.
     """
-    default_zarr_shard_size: int = 2048
+    default_shard_size: int = 2048
 
     """
-    Default number of parts of a Zarr output (see "zarr-sharding") that are computed at the same time.
-    Can be overridden with the "zarr-shard-parallelism" job option, up to `max_zarr_shard_parallelism`.
+    Default number of parts of an output (see "sharding") that are computed at the same time.
+    Can be overridden with the "shard-parallelism" job option, up to `max_shard_parallelism`.
     """
-    default_zarr_shard_parallelism: int = 2
-    max_zarr_shard_parallelism: int = 8
+    default_shard_parallelism: int = 2
+    max_shard_parallelism: int = 8
 
     job_dependencies_poll_interval_seconds: float = 60  # poll every x seconds
     job_dependencies_max_poll_delay_seconds: float = 60 * 60 * 24 * 7  # for a maximum delay of y seconds

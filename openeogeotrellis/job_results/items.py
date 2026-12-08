@@ -117,7 +117,7 @@ class SaveResultFormatOptions:
             not isinstance(options.shard_size, int) or isinstance(options.shard_size, bool) or options.shard_size < 1
         ):
             raise OpenEOApiException(
-                code="InvalidZarrShardSize",
+                code="InvalidShardSize",
                 status_code=400,
                 message=f"Invalid shard_size {options.shard_size!r}, it should be a positive number of pixels.",
             )
