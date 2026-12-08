@@ -3,7 +3,7 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import pytest
 import xarray
@@ -11,7 +11,7 @@ from openeo.util import ensure_dir
 from openeo_driver.backend import LoadParameters
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.errors import OpenEOApiException
-from openeo_driver.save_result import RasterCubeResult
+from openeo_driver.save_result import JSONResult
 from py4j.protocol import Py4JJavaError
 from pyspark.errors.exceptions.captured import convert_exception
 
@@ -19,14 +19,16 @@ from openeogeotrellis.deploy.batch_job import run_job
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
 from openeogeotrellis.job_results.items import SaveResultFormatOptions
 from openeogeotrellis.testing import gps_config_overrides
-from openeogeotrellis.zarr_sharding import (
-    ShardedZarrSaveResult,
-    ZarrShard,
-    ZarrShardingNotPossible,
-    evaluate_sharded,
-    ineligibility_reason,
-    run_bounded,
-)
+from openeogeotrellis.sharding import runner as sharding_runner
+from openeogeotrellis.sharding.eligibility import ineligibility_reason as _ineligibility_reason
+from openeogeotrellis.sharding.execution import run_bounded
+from openeogeotrellis.sharding.plan import Shard, ShardingNotPossible
+from openeogeotrellis.sharding.runner import ShardedJobRunner
+from openeogeotrellis.sharding.writers import shardable_formats
+
+
+def ineligibility_reason(process_graph: dict) -> Optional[str]:
+    return _ineligibility_reason(process_graph, formats=shardable_formats())
 
 
 def _graph(
@@ -107,12 +109,16 @@ class TestIneligibilityReason:
         assert ineligibility_reason(graph) is None
 
     def test_other_format(self):
-        assert "not zarr" in ineligibility_reason(_graph(format="GTiff"))
+        assert "format 'GTiff' can not be written shard by shard" in ineligibility_reason(_graph(format="GTiff"))
+
+    def test_formats_are_given(self):
+        assert _ineligibility_reason(_graph(format="GTiff"), formats={"gtiff"}) is None
+        assert "can not be written shard by shard" in _ineligibility_reason(_graph(), formats={"gtiff"})
 
     def test_without_save_result(self):
         graph = _graph()
         del graph["save"]
-        assert "exactly one save_result" in ineligibility_reason(graph)
+        assert "no save_result" in ineligibility_reason(graph)
 
     def test_two_save_results(self):
         graph = _graph()
@@ -120,7 +126,15 @@ class TestIneligibilityReason:
             "process_id": "save_result",
             "arguments": {"data": {"from_node": "lc"}, "format": "zarr"},
         }
-        assert "exactly one save_result" in ineligibility_reason(graph)
+        assert ineligibility_reason(graph) is None
+
+    def test_two_save_results_with_one_other_format(self):
+        graph = _graph()
+        graph["save2"] = {
+            "process_id": "save_result",
+            "arguments": {"data": {"from_node": "lc"}, "format": "netCDF"},
+        }
+        assert "format 'netCDF'" in ineligibility_reason(graph)
 
     @pytest.mark.parametrize("process_id", ["resample_spatial", "apply_kernel", "filter_spatial", "aggregate_spatial"])
     def test_process_that_needs_neighbours_or_geometries(self, process_id):
@@ -172,14 +186,14 @@ class TestIneligibilityReason:
         assert "run_udf" in ineligibility_reason(graph)
 
 
-class TestZarrShard:
+class TestShard:
     def test_restricts_spatial_extent_only(self):
         load_params = LoadParameters(
             temporal_extent=("2021-01-05", "2021-01-07"),
             spatial_extent={"west": 0.0, "south": 0.0, "east": 4.0, "north": 4.0, "crs": "EPSG:4326"},
             bands=["Flat:1"],
         )
-        restricted = ZarrShard(index=1, count=4, bbox=(1.0, 2.0, 3.0, 4.0), epsg=32631).restrict_load_params(
+        restricted = Shard(index=1, count=4, bbox=(1.0, 2.0, 3.0, 4.0), epsg=32631).restrict_load_params(
             load_params
         )
         assert restricted.spatial_extent == {
@@ -195,11 +209,11 @@ class TestZarrShard:
 
     def test_without_bbox_does_not_restrict(self):
         load_params = LoadParameters(spatial_extent={"west": 0.0, "south": 0.0, "east": 4.0, "north": 4.0})
-        assert ZarrShard.whole_output().restrict_load_params(load_params) is load_params
+        assert Shard.whole_output().restrict_load_params(load_params) is load_params
 
     def test_equality_for_the_load_collection_cache(self):
-        assert ZarrShard(1, 4, (1.0, 2.0, 3.0, 4.0), 4326) == ZarrShard(1, 4, (1.0, 2.0, 3.0, 4.0), 4326)
-        assert ZarrShard(1, 4, (1.0, 2.0, 3.0, 4.0), 4326) != ZarrShard(2, 4, (3.0, 2.0, 5.0, 4.0), 4326)
+        assert Shard(1, 4, (1.0, 2.0, 3.0, 4.0), 4326) == Shard(1, 4, (1.0, 2.0, 3.0, 4.0), 4326)
+        assert Shard(1, 4, (1.0, 2.0, 3.0, 4.0), 4326) != Shard(2, 4, (3.0, 2.0, 5.0, 4.0), 4326)
 
 
 class TestRunBounded:
@@ -290,12 +304,13 @@ class TestRunBounded:
             run_bounded([0, 1], work, parallelism=2, cancel=cancel)
 
 
-class TestEvaluateSharded:
+class TestTryCreate:
     def test_ineligible_graph_is_not_evaluated(self):
         evaluated = []
-        result = evaluate_sharded(
+        result = ShardedJobRunner.try_create(
             _graph(format="GTiff"),
             evaluate=lambda shard, tracer: evaluated.append(shard),
+            wrap=lambda result: [result],
             parallelism=2,
         )
         assert result is None
@@ -303,43 +318,49 @@ class TestEvaluateSharded:
 
     def test_sharding_not_possible_during_evaluation(self):
         def evaluate(shard, tracer):
-            raise ZarrShardingNotPossible("no global extent")
+            raise ShardingNotPossible("no global extent")
 
-        assert evaluate_sharded(_graph(), evaluate=evaluate, parallelism=2) is None
+        assert ShardedJobRunner.try_create(_graph(), evaluate=evaluate, wrap=lambda r: [r], parallelism=2) is None
 
     def test_other_errors_are_not_swallowed(self):
         def evaluate(shard, tracer):
             raise ValueError("bad process graph")
 
         with pytest.raises(ValueError, match="bad process graph"):
-            evaluate_sharded(_graph(), evaluate=evaluate, parallelism=2)
+            ShardedJobRunner.try_create(_graph(), evaluate=evaluate, wrap=lambda r: [r], parallelism=2)
 
-    def test_result_that_is_not_a_zarr_cube_is_kept(self):
+    def test_whole_output_is_evaluated_with_the_returned_tracer(self):
         calls = []
 
         def evaluate(shard, tracer):
             calls.append((shard, tracer))
             return {"a": "json result"}
 
-        evaluation = evaluate_sharded(_graph(), evaluate=evaluate, parallelism=2)
+        evaluation = ShardedJobRunner.try_create(_graph(), evaluate=evaluate, wrap=lambda r: [r], parallelism=2)
         assert evaluation.result == {"a": "json result"}
-        assert calls == [(ZarrShard.whole_output(), evaluation.tracer)]
+        assert calls == [(Shard.whole_output(), evaluation.tracer)]
         assert isinstance(evaluation.tracer, DryRunDataTracer)
 
-    def test_cube_result_is_wrapped(self):
-        from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
+    def test_shards_are_evaluated_with_their_own_tracer_and_wrapped(self):
+        calls = []
 
-        cube = GeopysparkDataCube.__new__(GeopysparkDataCube)
-        plain = RasterCubeResult(cube, format="Zarr", options={"to_zip": False})
-        plain.options["extra"] = 1
+        def evaluate(shard, tracer):
+            calls.append((shard, tracer))
+            return f"result of {shard.index}"
 
-        evaluation = evaluate_sharded(_graph(), evaluate=lambda shard, tracer: plain, parallelism=3)
-        sharded = evaluation.result
-        assert isinstance(sharded, ShardedZarrSaveResult)
-        assert sharded.cube is cube
-        assert sharded.format == "Zarr"
-        assert sharded.options is plain.options
-        assert sharded._parallelism == 3
+        evaluation = ShardedJobRunner.try_create(
+            _graph(), evaluate=evaluate, wrap=lambda r: [r, r], parallelism=2
+        )
+        shard = Shard(index=1, count=4, bbox=(1.0, 2.0, 3.0, 4.0), epsg=4326)
+        assert evaluation.runner._evaluate_shard(shard) == ["result of 1", "result of 1"]
+        assert calls[-1][0] == shard
+        assert calls[-1][1] is not evaluation.tracer
+
+    def test_results_that_are_not_cubes_are_not_sharded(self, tmp_path):
+        evaluated = []
+        runner = ShardedJobRunner(evaluate_shard=evaluated.append, parallelism=2)
+        assert runner.write_all([JSONResult({"a": 1})], str(tmp_path)) is False
+        assert evaluated == []
 
 
 def _run_job(tmp_path: Path, name: str, graph: dict, job_options: Optional[dict] = None) -> dict:
@@ -357,12 +378,15 @@ def _run_job(tmp_path: Path, name: str, graph: dict, job_options: Optional[dict]
     return json.loads(metadata_file.read_text())
 
 
-def _zarr_asset_path(metadata: dict) -> Path:
+def _zarr_asset_paths(metadata: dict) -> List[Path]:
     assets = metadata["assets"]
-    assert len(assets) == 1
-    asset = next(iter(assets.values()))
-    assert asset["type"] == "application/vnd+zarr"
-    return Path(asset["href"])
+    assert all(asset["type"] == "application/vnd+zarr" for asset in assets.values())
+    return sorted(Path(asset["href"]) for asset in assets.values())
+
+
+def _zarr_asset_path(metadata: dict) -> Path:
+    [path] = _zarr_asset_paths(metadata)
+    return path
 
 
 def _zarr_files(path: Path) -> dict:
@@ -387,10 +411,10 @@ def test_sharded_zarr_is_equal_to_unsharded_zarr(tmp_path, caplog, bbox, shard_s
     unsharded = _run_job(tmp_path, "unsharded", graph)
     unsharded_seconds = time.time() - start
     start = time.time()
-    sharded = _run_job(tmp_path, "sharded", graph, job_options={"zarr-sharding": True, "zarr-shard-parallelism": 2})
+    sharded = _run_job(tmp_path, "sharded", graph, job_options={"sharding": True, "shard-parallelism": 2})
     sharded_seconds = time.time() - start
     print(f"{expected_shards} shards: sharded {sharded_seconds:.1f}s, unsharded {unsharded_seconds:.1f}s")
-    assert f"computing ZarrShardPlan" in caplog.text
+    assert "sharding: computing ShardPlan" in caplog.text
     assert f"in {expected_shards} shards" in caplog.text
 
     sharded_path = _zarr_asset_path(sharded)
@@ -410,6 +434,40 @@ def test_sharded_zarr_is_equal_to_unsharded_zarr(tmp_path, caplog, bbox, shard_s
     assert sharded["start_datetime"] == unsharded["start_datetime"]
     assert sharded["end_datetime"] == unsharded["end_datetime"]
     assert sharded["bbox"] == unsharded["bbox"]
+    assert sharded["geometry"] == unsharded["geometry"]
+    assert _assets_without_href(sharded) == _assets_without_href(unsharded)
+
+
+def _assets_without_href(metadata: dict) -> dict:
+    return {
+        key: {k: v for k, v in asset.items() if k != "href"} for key, asset in metadata["assets"].items()
+    }
+
+
+def test_sharded_zarr_without_time_dimension(tmp_path, caplog):
+    caplog.set_level("INFO")
+    reduce = {
+        "process_id": "reduce_dimension",
+        "arguments": {
+            "data": {"from_node": "lc"},
+            "dimension": "t",
+            "reducer": {
+                "process_graph": {
+                    "max": {"process_id": "max", "arguments": {"data": {"from_parameter": "data"}}, "result": True}
+                }
+            },
+        },
+    }
+    graph = _graph(extra_nodes={"reduce": reduce}, data_node="reduce", shard_size=32)
+    unsharded = _run_job(tmp_path, "unsharded", graph)
+    sharded = _run_job(tmp_path, "sharded", graph, job_options={"sharding": True, "shard-parallelism": 2})
+    assert "in 4 shards" in caplog.text
+
+    assert _zarr_files(_zarr_asset_path(sharded)) == _zarr_files(_zarr_asset_path(unsharded))
+    assets = _assets_without_href(sharded)
+    assert assets == _assets_without_href(unsharded)
+    [asset] = assets.values()
+    assert asset["start_datetime"] and asset["end_datetime"]
 
 
 def test_no_sharding_by_default(tmp_path, caplog):
@@ -422,7 +480,7 @@ def test_no_sharding_by_default(tmp_path, caplog):
 @pytest.mark.parametrize(
     ["graph", "expected_log"],
     [
-        (_graph(format="GTiff", shard_size=256), "not zarr"),
+        (_graph(format="GTiff", shard_size=256), "can not be written shard by shard"),
         (
             _graph(bbox={"west": 0.0, "south": 0.0, "east": 4.0, "north": 4.0}, shard_size=256),
             "fits in a single shard",
@@ -431,42 +489,44 @@ def test_no_sharding_by_default(tmp_path, caplog):
 )
 def test_falls_back_to_unsharded(tmp_path, caplog, graph, expected_log):
     caplog.set_level("WARNING")
-    metadata = _run_job(tmp_path, "fallback", graph, job_options={"zarr-sharding": True})
+    metadata = _run_job(tmp_path, "fallback", graph, job_options={"sharding": True})
     assert expected_log in caplog.text
     assert metadata["assets"]
 
 
-def test_shard_size_that_is_not_a_multiple_of_the_chunk_size_falls_back(tmp_path, caplog):
-    caplog.set_level("WARNING")
-    job_options = {"zarr-sharding": True, "zarr-shard-parallelism": 2}
-    metadata = _run_job(tmp_path, "fallback", _graph(shard_size=24), job_options=job_options)
-    assert "not a multiple of the chunk size" in caplog.text
-    assert _zarr_asset_path(metadata).exists()
+def test_shard_size_is_rounded_up_to_whole_tiles(tmp_path, caplog):
+    caplog.set_level("INFO")
+    graph = _graph(shard_size=24)
+    unsharded = _run_job(tmp_path, "unsharded", graph)
+    sharded = _run_job(tmp_path, "sharded", graph, job_options={"sharding": True, "shard-parallelism": 2})
+    assert "32 pixel shards" in caplog.text
+    assert "in 4 shards" in caplog.text
+    assert _zarr_files(_zarr_asset_path(sharded)) == _zarr_files(_zarr_asset_path(unsharded))
 
 
 def test_planning_error_converted_by_pyspark_falls_back(tmp_path, caplog, monkeypatch):
     # pyspark converts JVM exceptions once a SparkSession was created in the process (e.g. by other tests)
-    plan_zarr_shards = GeopysparkDataCube.plan_zarr_shards
+    plan_shards = sharding_runner.plan_shards
 
-    def converting_plan_zarr_shards(self, shard_size, **kwargs):
+    def converting_plan_shards(cube, **kwargs):
         try:
-            return plan_zarr_shards(self, shard_size, **kwargs)
+            return plan_shards(cube, **{**kwargs, "shard_size": -1})
         except Py4JJavaError as e:
             raise convert_exception(e.java_exception) from None
 
-    monkeypatch.setattr(GeopysparkDataCube, "plan_zarr_shards", converting_plan_zarr_shards)
+    monkeypatch.setattr(sharding_runner, "plan_shards", converting_plan_shards)
     caplog.set_level("WARNING")
-    job_options = {"zarr-sharding": True, "zarr-shard-parallelism": 2}
-    metadata = _run_job(tmp_path, "fallback", _graph(shard_size=24), job_options=job_options)
-    assert "not a multiple of the chunk size 16x16" in caplog.text
+    job_options = {"sharding": True, "shard-parallelism": 2}
+    metadata = _run_job(tmp_path, "fallback", _graph(shard_size=32), job_options=job_options)
+    assert "the shard size -1 is not positive" in caplog.text
     assert "JVM stacktrace" not in caplog.text
     assert _zarr_asset_path(metadata).exists()
 
 
 def test_shard_size_defaults_to_backend_config(tmp_path, caplog):
     caplog.set_level("INFO")
-    with gps_config_overrides(default_zarr_shard_size=32):
-        _run_job(tmp_path, "sharded", _graph(), job_options={"zarr-sharding": True})
+    with gps_config_overrides(default_shard_size=32):
+        _run_job(tmp_path, "sharded", _graph(), job_options={"sharding": True})
     assert "in 4 shards" in caplog.text
 
 
@@ -501,7 +561,7 @@ def test_filter_bbox(tmp_path, caplog, extent, expected_log):
         shard_size=32,
     )
     unsharded = _run_job(tmp_path, "unsharded", graph)
-    sharded = _run_job(tmp_path, "sharded", graph, job_options={"zarr-sharding": True, "zarr-shard-parallelism": 2})
+    sharded = _run_job(tmp_path, "sharded", graph, job_options={"sharding": True, "shard-parallelism": 2})
     assert expected_log in caplog.text
 
     sharded_path = _zarr_asset_path(sharded)
@@ -513,21 +573,49 @@ def test_filter_bbox(tmp_path, caplog, extent, expected_log):
     )
 
 
+def test_two_save_results(tmp_path, caplog):
+    caplog.set_level("INFO")
+    graph = _graph(shard_size=32)
+    graph["save"]["arguments"]["options"]["filename_prefix"] = "first"
+    graph["ndvi"] = {
+        "process_id": "ndvi",
+        "arguments": {"data": {"from_node": "lc"}, "red": "Longitude", "nir": "Latitude"},
+    }
+    graph["save2"] = {
+        "process_id": "save_result",
+        "arguments": {
+            "data": {"from_node": "ndvi"},
+            "format": "zarr",
+            "options": {"to_zip": False, "shard_size": 32, "filename_prefix": "second"},
+        },
+    }
+    unsharded = _run_job(tmp_path, "unsharded", graph)
+    sharded = _run_job(tmp_path, "sharded", graph, job_options={"sharding": True, "shard-parallelism": 2})
+    assert "in 4 shards" in caplog.text
+
+    unsharded_paths = _zarr_asset_paths(unsharded)
+    sharded_paths = _zarr_asset_paths(sharded)
+    assert [p.name for p in sharded_paths] == [p.name for p in unsharded_paths]
+    assert len(sharded_paths) == 2
+    for sharded_path, unsharded_path in zip(sharded_paths, unsharded_paths):
+        assert _zarr_files(sharded_path) == _zarr_files(unsharded_path)
+
+
 def test_shard_failure_fails_the_job(tmp_path, monkeypatch):
-    from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
+    original = GeopysparkDataCube.write_zarr_region
+    calls = []
 
-    original = GeopysparkDataCube.save_zarr_shard
-
-    def failing(self, zarr_file, plan, shard, **kwargs):
-        if shard.index() == 2:
+    def failing(self, *args, **kwargs):
+        calls.append(args)
+        if len(calls) == 3:
             raise RuntimeError("shard 2 failed")
-        return original(self, zarr_file, plan, shard, **kwargs)
+        return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", failing)
+    monkeypatch.setattr(GeopysparkDataCube, "write_zarr_region", failing)
     with pytest.raises(RuntimeError, match="shard 2 failed"):
         _run_job(
             tmp_path,
             "failing",
             _graph(shard_size=16),
-            job_options={"zarr-sharding": True, "zarr-shard-parallelism": 1},
+            job_options={"sharding": True, "shard-parallelism": 1},
         )

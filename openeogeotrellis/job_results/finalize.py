@@ -13,7 +13,7 @@ import uuid
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from openeo_driver.constants import ITEM_LINK_PROPERTY
@@ -50,7 +50,12 @@ def finalize_job(
     settings: JobResultsSettings,
     hooks: JobResultsHooks,
     workspace_repository: WorkspaceRepository,
+    write_sharded: Optional[Callable[[List[SaveResult], str], Any]] = None,
 ) -> None:
+    """
+    :param write_sharded: computes the data of the results shard by shard (e.g. ``ShardedJobRunner.write_all``),
+        before ``SaveResult.write_assets``, which then only completes the outputs
+    """
     result_metadata: dict = {}
     tracker_metadata: dict = {}
     items: List[dict] = []
@@ -200,6 +205,8 @@ def finalize_job(
             return assets, written_items
 
         #this is where we write results and trigger spark execution
+        if write_sharded:
+            write_sharded(results, str(output_file))
         if settings.concurrent_save_results == 1:
             assets_metadata, results_items = unzip(*map(result_write_assets, results))
         elif settings.concurrent_save_results > 1:

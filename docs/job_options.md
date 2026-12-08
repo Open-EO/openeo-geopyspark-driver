@@ -54,29 +54,29 @@ job_options={
 }
 ```
 
-### Sharded Zarr output (experimental)
+### Sharding (experimental)
 
-With `zarr-sharding` (defaults to `false`), a batch job that exports a single Zarr data cube
+With `sharding` (defaults to `false`), a batch job that exports Zarr data cubes
 is computed in parts ("shards") instead of in one go: every shard (a square block of pixels) is computed and written
-by its own Spark job, with at most `zarr-shard-parallelism` (backend default 2, maximum 8) shards in flight at the same time.
+by its own Spark job, with at most `shard-parallelism` (backend default 2, maximum 8) shards in flight at the same time.
 The result is the same as without sharding, only the work is split up.
 
 The size of a shard is a format option of `save_result`: `shard_size`, in pixels (backend default 2048).
-It has to be a multiple of the chunk size.
+It is rounded up to a multiple of the chunk size.
 
 ```python
 cube.save_result(format="Zarr", options={"shard_size": 2048})
 job_options={
-    "zarr-sharding": True,
-    "zarr-shard-parallelism": 2,
+    "sharding": True,
+    "shard-parallelism": 2,
 }
 ```
 
-Sharding is used when the process graph has exactly one `save_result` with format `zarr`,
+Sharding is used when all `save_result`s of the process graph have format `zarr` and the same shards,
 only consists of the processes that are known to be safe to compute per spatial block
 (`load_collection`, `filter_*`, `apply`, `apply_dimension` and `reduce_dimension` over a non-spatial dimension, `ndvi`, ...)
 and has a known spatial extent. In all other cases, and also when the output fits in a single shard,
-when the shard size is not a multiple of the chunk size, when the output is not aligned with the chunk grid
+when the output is not aligned with the chunk grid
 (e.g. a `filter_bbox` that does not follow the chunks), or when the Zarr is written to the S3 job bucket,
 the job silently falls back to the normal, unsharded path.
 The chunk size follows from the size of the extent (usually 256, 512 or 1024 pixels), the default shard size fits all of these.

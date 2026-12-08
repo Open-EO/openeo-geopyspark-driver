@@ -8,7 +8,7 @@ from openeogeotrellis._backend import post_dry_run
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
-from openeogeotrellis.zarr_sharding import ZarrShardingNotPossible
+from openeogeotrellis.sharding.plan import ShardingNotPossible
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +57,10 @@ def create(load_params: LoadParameters, env: EvalEnv, jvm: JVMView):
                 str(global_extent.crs),
             )
 
-    if env.get(EVAL_ENV_KEY.ZARR_SHARD):
-        # All shards of a Zarr output have to be chunked on the same grid: it can not depend on the shard.
+    if env.get(EVAL_ENV_KEY.SHARD):
+        # All shards of an output have to be tiled on the same grid: it can not depend on the shard.
         if not global_extent:
-            raise ZarrShardingNotPossible("no global extent to base a common chunk grid on")
+            raise ShardingNotPossible("no global extent to base a common tile grid on")
         datacubeParams.setFixedLayout(True)
 
     single_level = env.get(EVAL_ENV_KEY.PYRAMID_LEVELS, "all") != "all"

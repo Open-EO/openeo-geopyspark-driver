@@ -83,6 +83,10 @@ from openeogeotrellis.vectorcube import (
 
 _log = logging.getLogger(__name__)
 
+# Internal save_result format option: a function (path, ZarrOptions) -> JVM Item that writes the Zarr store of
+# ``write_assets`` instead of computing the whole cube in one go, e.g. to complete a store that was written shard by shard.
+ZARR_STORE_WRITER_OPTION = "zarr_store_writer"
+
 SpatialExtent = collections.namedtuple("SpatialExtent", ["top", "bottom", "right", "left", "height", "width"])
 
 def callsite(func):
@@ -2243,7 +2247,7 @@ class GeopysparkDataCube(DriverDataCube):
 
         crop_bounds, crop_extent = self._crop_bounds_and_extent(max_level, strict_cropping)
 
-        loggable_options = {k: v for k, v in format_options.items() if k != "s3_client"}
+        loggable_options = {k: v for k, v in format_options.items() if k not in {"s3_client", ZARR_STORE_WRITER_OPTION}}
         _log.info(f"save_result format {format} with bounds {crop_bounds} and options {loggable_options}")
         if self.metadata.temporal_extent:
             date_from, date_to = self.metadata.temporal_extent
@@ -2625,24 +2629,10 @@ class GeopysparkDataCube(DriverDataCube):
             XarrayIO.to_json_file(array=result, path=filename)
 
         elif format == "ZARR":
-            zarr_options = get_jvm().org.openeo.geotrellis.zarr.ZarrOptions()
-            if self.metadata.has_band_dimension():
-                band_names = self.metadata.band_names
-                number_bands = len(band_names)
-                zarr_options.setBands(number_bands, band_names)
-            else:
-                zarr_options.setBands(1)
-
+            zarr_options = self._zarr_options()
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
             zarr_file = self.zarr_path(save_filename, format_opts.filename_prefix)
-
-            if self.metadata.has_band_dimension():
-                band_names = self.metadata.band_names
-                number_bands = len(band_names)
-                zarr_options.setBands(number_bands, band_names)
-            else:
-                zarr_options.setBands(1)
             to_zip = format_opts.to_zip or not batch_mode
             if batch_mode:
                 temp_dir = None
@@ -2653,7 +2643,11 @@ class GeopysparkDataCube(DriverDataCube):
                 write_zarr_path = os.path.join(temp_dir, os.path.basename(zarr_file))
 
             set_temporal_extent(zarr_options)
-            java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
+            # the data can already be written, e.g. shard by shard, then the store writer only completes the store
+            write_store = format_options.get(ZARR_STORE_WRITER_OPTION) or (
+                lambda path, options: self._save_zarr_executors(max_level, path, options)
+            )
+            java_item = write_store(write_zarr_path, zarr_options)
             items = job_items.items_from_java([java_item])
             if to_zip:
                 # TODO: move the zipping to openeo-geotrellis-extensions, so the item is final when it is returned.
@@ -2954,25 +2948,6 @@ class GeopysparkDataCube(DriverDataCube):
             zarr_options.setBands(1)
         return zarr_options
 
-    @staticmethod
-    def zarr_assets(save_filename: str, zarr_file: str, *, to_zip: bool) -> Dict[str, StacAsset]:
-        if to_zip:
-            shutil.make_archive(zarr_file, "zip", zarr_file)
-            return {
-                str(os.path.basename(zarr_file + ".zip")): {
-                    "href": zarr_file + ".zip",
-                    "roles": ["data"],
-                    "type": "application/zip",
-                }
-            }
-        return {
-            str(save_filename): {
-                "href": zarr_file,
-                "roles": ["data"],
-                "type": "application/vnd+zarr",
-            }
-        }
-
     def _save_zarr_executors(self, layer: TiledRasterLayer, path, zarr_options):
         jvm = get_jvm()
         wrapped = self._wrap_with_band_names(layer.srdd.rdd())
@@ -2981,34 +2956,20 @@ class GeopysparkDataCube(DriverDataCube):
         else:
             return jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarrSpatial(wrapped, path, zarr_options)
 
-    def plan_zarr_shards(self, shard_size: int, *, strict_cropping: bool = True):
+    def write_zarr_region(self, zarr_file: str, zarr_options, grid, tile_bounds, reference=None):
         """
-        Divide the Zarr output of this cube in shards of `shard_size` pixels, see `ZarrWriter.planShards`.
-        This does not compute any data. Raises a py4j error if the shard size is not a multiple of the tile size.
+        Compute this cube and write the part of it at `tile_bounds` of `grid` (a JVM `OutputGrid`) into the Zarr store
+        at `zarr_file`, see `ZarrWriter.writeRegion`.
+
+        :param reference: the `ZarrRegionResult` of the region that initialised the store; None to initialise it
+        :return: the `ZarrRegionResult`, which is empty if the region has no data
         """
         layer = self.get_max_level()
-        _, crop_extent = self._crop_bounds_and_extent(layer, strict_cropping)
-        return get_jvm().org.openeo.geotrellis.zarr.ZarrWriter.planShards(
-            layer.srdd.rdd().metadata(), crop_extent, shard_size
-        )
-
-    def save_zarr_shard(self, zarr_file: str, plan, shard, *, reference=None):
-        """
-        Compute and write one shard (see `plan_zarr_shards`) of the Zarr output at `zarr_file`.
-
-        :param reference: result of the first shard that contained data; None if this is that shard
-        :return: the `ZarrShardResult`, which is empty if the shard has no data
-        """
-        layer = self.get_max_level()
-        zarr_options = self._zarr_options()
-        zarr_options.setShard(plan, shard)
-        if reference is not None:
-            zarr_options.setReference(reference)
         wrapped = self._wrap_with_band_names(layer.srdd.rdd())
         writer = get_jvm().org.openeo.geotrellis.zarr.ZarrWriter
         if layer.layer_type != gps.LayerType.SPATIAL:
-            return writer.saveZarrShard(wrapped, zarr_file, zarr_options)
-        return writer.saveZarrShardSpatial(wrapped, zarr_file, zarr_options)
+            return writer.writeRegion(wrapped, zarr_file, zarr_options, grid, tile_bounds, reference)
+        return writer.writeRegionSpatial(wrapped, zarr_file, zarr_options, grid, tile_bounds, reference)
 
     @callsite
     def ndvi(self, **kwargs) -> 'GeopysparkDataCube':

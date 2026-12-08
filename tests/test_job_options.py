@@ -266,29 +266,29 @@ def test_performance_options():
     assert "executor-request-cores" in K8SOptions.performance_options()
 
 
-class TestZarrShardingJobOptions:
+class TestShardingJobOptions:
     def test_defaults(self):
         job_options = JobOptions.from_dict({})
-        assert job_options.zarr_sharding is False
-        assert job_options.zarr_shard_parallelism == get_backend_config().default_zarr_shard_parallelism
+        assert job_options.sharding is False
+        assert job_options.shard_parallelism == get_backend_config().default_shard_parallelism
         job_options.validate()
 
     def test_from_dict(self):
-        job_options = JobOptions.from_dict({"zarr-sharding": True, "zarr-shard-parallelism": 4})
-        assert job_options.zarr_sharding is True
-        assert job_options.zarr_shard_parallelism == 4
+        job_options = JobOptions.from_dict({"sharding": True, "shard-parallelism": 4})
+        assert job_options.sharding is True
+        assert job_options.shard_parallelism == 4
         job_options.validate()
 
     def test_shard_size_is_not_a_job_option(self):
-        assert "zarr-shard-size" not in {option["name"] for option in JobOptions.list_options(public_only=False)}
+        assert "shard-size" not in {option["name"] for option in JobOptions.list_options(public_only=False)}
 
     @pytest.mark.parametrize("parallelism", [0, -1, 9])
     def test_invalid_shard_parallelism(self, parallelism):
-        with pytest.raises(OpenEOApiException, match="zarr-shard-parallelism"):
-            JobOptions.from_dict({"zarr-shard-parallelism": parallelism}).validate()
+        with pytest.raises(OpenEOApiException, match="shard-parallelism"):
+            JobOptions.from_dict({"shard-parallelism": parallelism}).validate()
 
     def test_max_shard_parallelism_from_backend_config(self):
-        with gps_config_overrides(max_zarr_shard_parallelism=16):
-            JobOptions.from_dict({"zarr-shard-parallelism": 16}).validate()
-            with pytest.raises(OpenEOApiException, match="zarr-shard-parallelism"):
-                JobOptions.from_dict({"zarr-shard-parallelism": 17}).validate()
+        with gps_config_overrides(max_shard_parallelism=16):
+            JobOptions.from_dict({"shard-parallelism": 16}).validate()
+            with pytest.raises(OpenEOApiException, match="shard-parallelism"):
+                JobOptions.from_dict({"shard-parallelism": 17}).validate()

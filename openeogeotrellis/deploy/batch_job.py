@@ -47,6 +47,7 @@ from openeogeotrellis.integrations.job_storage import get_job_storage
 from openeogeotrellis.integrations.s3proxy.s3_user_context import should_proxy_be_used
 from openeogeotrellis.job_options import JobOptions
 from openeogeotrellis.job_results import finalize
+from openeogeotrellis.job_results.wrapping import wrap_evaluation_result
 from openeogeotrellis.job_results.raster_metadata import get_abs_path_of_asset
 from openeogeotrellis.job_results.settings import JobResultsSettings
 from openeogeotrellis.load_stac import get_stac_item_collection_filename
@@ -57,7 +58,8 @@ from openeogeotrellis.udf import (
     install_python_udf_dependencies,
 )
 from openeogeotrellis.util.runtime import get_job_id
-from openeogeotrellis import zarr_sharding
+from openeogeotrellis.sharding.plan import Shard
+from openeogeotrellis.sharding.runner import ShardedJobRunner
 from openeogeotrellis.utils import (
     S3ClientBuilder,
     add_permissions,
@@ -344,19 +346,21 @@ def run_job(
             },
         )
         result = None
-        if parsed_job_options.zarr_sharding:
+        sharded_runner = None
+        if parsed_job_options.sharding:
 
-            def evaluate_for_shard(zarr_shard: zarr_sharding.ZarrShard, shard_tracer: DryRunDataTracer):
+            def evaluate_for_shard(shard: Shard, shard_tracer: DryRunDataTracer):
                 # evaluation modifies the process graph and the dependencies
-                shard_env = env.push({EVAL_ENV_KEY.ZARR_SHARD: zarr_shard, "dependencies": dependencies.copy()})
+                shard_env = env.push({EVAL_ENV_KEY.SHARD: shard, "dependencies": dependencies.copy()})
                 return ProcessGraphDeserializer.evaluate(deepcopy(pg_copy), env=shard_env, do_dry_run=shard_tracer)
 
-            if sharded := zarr_sharding.evaluate_sharded(
+            if sharded := ShardedJobRunner.try_create(
                 pg_copy,
                 evaluate=evaluate_for_shard,
-                parallelism=parsed_job_options.zarr_shard_parallelism,
+                wrap=lambda r: wrap_evaluation_result(r, job_specification=job_specification),
+                parallelism=parsed_job_options.shard_parallelism,
             ):
-                result, tracer = sharded.result, sharded.tracer
+                result, tracer, sharded_runner = sharded.result, sharded.tracer, sharded.runner
         if result is None:
             result = ProcessGraphDeserializer.evaluate(process_graph, env=env, do_dry_run=tracer)
         logger.info("Evaluated process graph, result (type {t}): {r!r}".format(t=type(result), r=result))
@@ -375,6 +379,7 @@ def run_job(
         settings=settings,
         hooks=hooks,
         workspace_repository=backend_config_workspace_repository,
+        write_sharded=sharded_runner.write_all if sharded_runner else None,
     )
 
 
