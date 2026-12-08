@@ -21,6 +21,7 @@ import pytz
 import shapely.geometry
 import shapely.validation
 import xarray as xr
+from dateutil.relativedelta import relativedelta
 from geopyspark import TiledRasterLayer, Pyramid, Tile, SpaceTimeKey, SpatialKey, Metadata, zfactor_lat_lng_calculator
 from geopyspark.geotrellis import Extent, ResampleMethod
 from geopyspark.geotrellis.constants import CellType, Unit
@@ -58,8 +59,9 @@ from openeogeotrellis.ml.aggregatespatialvectorcube import (
     AggregateSpatialVectorCubeParquet,
 )
 from openeogeotrellis.util.aggregate_spatial_output import AggregateSpatialOutput
-from openeogeotrellis.util.datetime import to_datetime_utc
+from openeogeotrellis.util.datetime import to_datetime_naive, to_datetime_utc
 from openeogeotrellis.util.geometry import bbox_to_geojson
+from openeogeotrellis.util.temporal_windows import parse_iso8601_duration, temporal_window_bounds, window_index
 from openeogeotrellis.job_results import items as job_items
 from openeogeotrellis.job_results.util import reproject_geometry
 from openeogeotrellis.utils import (
@@ -646,10 +648,13 @@ class GeopysparkDataCube(DriverDataCube):
         overlap_x: int = 0,
         overlap_y: int = 0,
         node_id: Optional[str] = None,
+        temporal_window_size: Optional[relativedelta] = None,
     ) -> "GeopysparkDataCube":
         """
         Group tiles by SpatialKey, then apply a Python function to every group of tiles.
         :param udf_code: A string containing a Python function that handles groups of tiles, each labeled by date.
+        :param temporal_window_size: If set, additionally group tiles in consecutive, calendar-aligned temporal windows
+            of this size (see `openeogeotrellis.util.temporal_windows`), instead of the full time dimension.
         :return: The original data cube with its tiles transformed by the function.
         """
 
@@ -658,6 +663,11 @@ class GeopysparkDataCube(DriverDataCube):
         _ = compile(source=udf_code, filename='UDF.py', mode='exec')
 
         if runtime == "Python-Jep":
+            if temporal_window_size is not None:
+                raise FeatureUnsupportedException(
+                    "Temporal window sizes other than 'P1D' or the full time dimension are not supported"
+                    " for the 'Python-Jep' UDF runtime."
+                )
             band_names = []
             if self.metadata.has_band_dimension():
                 band_names = self.metadata.band_dimension.band_names
@@ -680,10 +690,13 @@ class GeopysparkDataCube(DriverDataCube):
             return ret
 
         @ensure_executor_logging
-        def tile_function(metadata:Metadata,
-                          openeo_metadata: GeopysparkCubeMetadata,
-                          tiles: Tuple[gps.SpatialKey, List[Tuple[SpaceTimeKey, Tile]]]
-            ) -> 'List[Tuple[gps.SpatialKey, List[Tuple[SpaceTimeKey, Tile]]]]':
+        def tile_function(
+            metadata: Metadata,
+            openeo_metadata: GeopysparkCubeMetadata,
+            window_bounds: Optional[List[datetime.datetime]],
+            tiles: Tuple[Tuple[gps.SpatialKey, int], List[Tuple[SpaceTimeKey, Tile]]],
+        ) -> "List[Tuple[SpaceTimeKey, Tile]]":
+            spatial_key, window = tiles[0]
             tile_list = list(tiles[1])
             # Sort by instant
             tile_list.sort(key=lambda tup: tup[0].instant)
@@ -716,21 +729,31 @@ class GeopysparkDataCube(DriverDataCube):
                 raise ValueError(f"The provided UDF should return one datacube, but got: {result_data}")
             result_array: xr.DataArray = cubes[0].array
             _log.debug(f"[apply_tiles_spatiotemporal] UDF resulted in {result_array}!r")
-            if 't' in result_array.dims:
-                result_array = result_array.transpose(*('t' ,'bands','y', 'x'))
-                #TODO remove check on shape once we drop support for old xarray
-                return [(SpaceTimeKey(col=tiles[0].col, row=tiles[0].row, instant=pd.Timestamp(timestamp)),
-                         Tile(array_slice.values[0] if len(array_slice.values.shape)==4 else array_slice.values, CellType.FLOAT32, tile_list[0][1].no_data_value))
-                        for timestamp, array_slice in result_array.groupby('t')]
-            else:
-                result_array = result_array.transpose(*("bands", "y", "x"))
+            if "t" in result_array.dims:
+                result_array = result_array.transpose(*("t", "bands", "y", "x"))
+                # TODO remove check on shape once we drop support for old xarray
                 return [
                     (
-                        SpaceTimeKey(
-                            col=tiles[0].col,
-                            row=tiles[0].row,
-                            instant=datetime.datetime.fromisoformat("2020-01-01T00:00:00"),
+                        SpaceTimeKey(col=spatial_key.col, row=spatial_key.row, instant=pd.Timestamp(timestamp)),
+                        Tile(
+                            array_slice.values[0] if len(array_slice.values.shape) == 4 else array_slice.values,
+                            CellType.FLOAT32,
+                            tile_list[0][1].no_data_value,
                         ),
+                    )
+                    for timestamp, array_slice in result_array.groupby("t")
+                ]
+            else:
+                result_array = result_array.transpose(*("bands", "y", "x"))
+                # Time dimension was reduced: label with the window start (or an arbitrary date for the full time dimension)
+                instant = (
+                    window_bounds[window]
+                    if window_bounds is not None
+                    else datetime.datetime.fromisoformat("2020-01-01T00:00:00")
+                )
+                return [
+                    (
+                        SpaceTimeKey(col=spatial_key.col, row=spatial_key.row, instant=instant),
                         Tile(result_array.values, CellType.FLOAT32, tile_list[0][1].no_data_value),
                     )
                 ]
@@ -739,31 +762,59 @@ class GeopysparkDataCube(DriverDataCube):
             converted = rdd.convert_data_type(CellType.FLOAT32)
             float_rdd = converted.to_numpy_rdd()
 
-            def to_spatial_key(tile: Tuple[SpaceTimeKey, Tile]):
-                key: SpatialKey = gps.SpatialKey(tile[0].col, tile[0].row)
-                value: Tuple[SpaceTimeKey, Tile] = (tile[0], tile[1])
-                return (key, value)
-
             b = rdd.layer_metadata.bounds
+            window_bounds = None
+            if temporal_window_size is not None:
+                start = b.minKey.instant
+                if openeo_metadata.has_temporal_dimension() and openeo_metadata.temporal_dimension.extent:
+                    extent_start = openeo_metadata.temporal_dimension.extent[0]
+                    if extent_start:
+                        start = min(start, to_datetime_naive(extent_start))
+                try:
+                    window_bounds = temporal_window_bounds(start, b.maxKey.instant, temporal_window_size)
+                except ValueError as e:
+                    raise ProcessParameterInvalidException(
+                        parameter="size", process="apply_neighborhood", reason=str(e)
+                    ) from e
+                _log.info(
+                    f"[apply_tiles_spatiotemporal] {len(window_bounds) - 1} temporal windows of {temporal_window_size}"
+                    f" from {window_bounds[0]} to {window_bounds[-1]}"
+                )
+
+            def to_group_key(tile: Tuple[SpaceTimeKey, Tile]):
+                key: SpaceTimeKey = tile[0]
+                window = 0
+                if window_bounds is not None:
+                    window = window_index(window_bounds, key.instant)
+                    if window < 0:
+                        raise ValueError(
+                            f"Instant {key.instant} is outside temporal windows [{window_bounds[0]}, {window_bounds[-1]})"
+                        )
+                return (gps.SpatialKey(key.col, key.row), window), (key, tile[1])
+
             rows = b.maxKey.row - b.minKey.row + 1
             partitions = (b.maxKey.col - b.minKey.col + 1) * (rows)
 
-            def partitionByKey(spatialkey):
+            def partitionByKey(group_key):
                 """
                 Try having one partition per timeseries to bring memory to a minimum
                 """
+                spatialkey, _ = group_key
                 try:
                     return rows * (spatialkey.col-b.minKey.col) + (spatialkey.row-b.minKey.row)
                 except Exception as e:
                     import pyspark
                     hashPartitioner = pyspark.rdd.portable_hash
                     return hashPartitioner(tuple)
-            # Group all tiles by SpatialKey. Save the SpaceTimeKey in the value with the Tile.
-            spatially_grouped = float_rdd.map(lambda tile: to_spatial_key(tile)).groupByKey(numPartitions=partitions,partitionFunc=partitionByKey)
 
-            # Apply the tile_function to all tiles with the same spatial key.
+            # Group all tiles by SpatialKey (and temporal window). Save the SpaceTimeKey in the value with the Tile.
+            spatially_grouped = float_rdd.map(to_group_key).groupByKey(
+                numPartitions=partitions, partitionFunc=partitionByKey
+            )
+
+            # Apply the tile_function to all tiles with the same spatial key (and temporal window).
             numpy_rdd = spatially_grouped.flatMap(
-                log_memory(partial(tile_function, rdd.layer_metadata, openeo_metadata))
+                log_memory(partial(tile_function, rdd.layer_metadata, openeo_metadata, window_bounds))
             )
 
             # Convert the result back to a TiledRasterLayer.
@@ -1456,7 +1507,11 @@ class GeopysparkDataCube(DriverDataCube):
                     reason=f"window sizes smaller then 4 are not yet supported for UDFs (got {size!r}).",
                 )
 
-            if has_time_dim and (temporal_size is None or temporal_size.get("value", None) is None):
+            temporal_size_value = temporal_size.get("value", None) if temporal_size else None
+            # Spec: a `null` overlap value means no overlap
+            no_temporal_overlap = temporal_overlap is None or temporal_overlap.get("value", None) is None
+
+            if has_time_dim and temporal_size_value is None:
                 # full time dimension has to be provided
                 result_collection = retiled_collection.apply_tiles_spatiotemporal(
                     udf_code=udf,
@@ -1466,7 +1521,7 @@ class GeopysparkDataCube(DriverDataCube):
                     overlap_y=overlap_y,
                     node_id=process.node_id,
                 )
-            elif not has_time_dim or (temporal_size.get("value", None) == "P1D" and temporal_overlap is None):
+            elif not has_time_dim or (temporal_size_value == "P1D" and no_temporal_overlap):
                 result_collection = retiled_collection.apply_tiles(
                     udf_code=udf,
                     context=udf_context,
@@ -1475,13 +1530,30 @@ class GeopysparkDataCube(DriverDataCube):
                     overlap_y=overlap_y,
                     node_id=process.node_id,
                 )
-            else:
+            elif not no_temporal_overlap:
                 raise ProcessParameterInvalidException(
-                    parameter="size",
+                    parameter="overlap",
                     process="apply_neighborhood",
-                    reason=f"for temporal dimension, either process all values, or 'P1D' for single date is currently supported."
-                    + f" Overlap should not be set for time dimension."
-                    + f" (Got {temporal_size=}, {temporal_overlap=})",
+                    reason=f"overlap along the temporal dimension is not yet supported for UDFs (got {temporal_overlap=}).",
+                )
+            else:
+                try:
+                    temporal_window_size = parse_iso8601_duration(temporal_size_value)
+                except ValueError as e:
+                    raise ProcessParameterInvalidException(
+                        parameter="size",
+                        process="apply_neighborhood",
+                        reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1M', 'P10D')"
+                        f" or null (full time dimension), but got {temporal_size=}: {e}.",
+                    ) from e
+                result_collection = retiled_collection.apply_tiles_spatiotemporal(
+                    udf_code=udf,
+                    udf_context=udf_context,
+                    runtime=runtime,
+                    overlap_x=overlap_x,
+                    overlap_y=overlap_y,
+                    node_id=process.node_id,
+                    temporal_window_size=temporal_window_size,
                 )
             if overlap_x > 0 or overlap_y > 0:
                 # Check if the resolution of result_collection changed (UDF feature).

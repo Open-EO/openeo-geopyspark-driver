@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from geopyspark import SpaceTimeKey, Tile
 from numpy.testing import assert_array_almost_equal
+from openeo_driver.errors import FeatureUnsupportedException, ProcessParameterInvalidException
 from openeo_driver.utils import EvalEnv
 
 from .data import get_test_data_file
@@ -178,3 +179,154 @@ def test_apply_neighborhood_overlap_jep_multiresolution_timeseries(imagecollecti
         udf_code = f.read()
 
     overlap_jep_multiresolution_test(imagecollection_with_two_bands_and_one_date_multiple_values, 32, 8, udf_code, is_time_series=True)
+
+
+def _udf_callback(udf_code: str, runtime: str = "Python") -> dict:
+    return {
+        "udf_process": {
+            "process_id": "run_udf",
+            "arguments": {"data": {"from_parameter": "data"}, "udf": udf_code, "runtime": runtime},
+            "result": True,
+        }
+    }
+
+
+# UDF that fails without a temporal dimension, and replaces every value with the number of time steps in its chunk.
+UDF_COUNT_TIME_STEPS = """
+import xarray
+from openeo.udf import XarrayDataCube
+
+def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
+    array = cube.get_array()
+    return XarrayDataCube(xarray.ones_like(array) * array.sizes["t"])
+"""
+
+# Same, but also drops the temporal dimension.
+UDF_COUNT_TIME_STEPS_REDUCE = """
+import xarray
+from openeo.udf import XarrayDataCube
+
+def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
+    array = cube.get_array()
+    return XarrayDataCube(xarray.ones_like(array.isel(t=0, drop=True)) * array.sizes["t"])
+"""
+
+
+def _values_by_instant(cube) -> dict:
+    values = {}
+    for key, tile in cube.pyramid.levels[0].to_numpy_rdd().collect():
+        cells = tile.cells
+        values.setdefault(key.instant, set()).update(np.unique(cells[~np.isnan(cells)]).tolist())
+    return values
+
+
+def _temporal_size(value) -> List[dict]:
+    return [
+        {"dimension": "x", "unit": "px", "value": 32},
+        {"dimension": "y", "unit": "px", "value": 32},
+        {"dimension": "t", "value": value},
+    ]
+
+
+@pytest.mark.parametrize(
+    ["temporal_size", "expected_counts"],
+    [
+        # Input dates: 2017-09-25T11:37, 2017-09-30T00:37, 2017-10-25T11:37
+        ("P1M", (2, 2, 1)),
+        ("P10D", (2, 2, 1)),
+        ("P1W", (2, 2, 1)),
+        ("PT12H", (1, 1, 1)),
+        ("P1Y", (3, 3, 3)),
+        (None, (3, 3, 3)),
+    ],
+)
+def test_apply_neighborhood_udf_temporal_windows(
+    imagecollection_with_two_bands_and_three_dates, temporal_size, expected_counts
+):
+    result = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS),
+        size=_temporal_size(temporal_size),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 9, 25, 11, 37): {expected_counts[0]},
+        datetime.datetime(2017, 9, 30, 0, 37): {expected_counts[1]},
+        datetime.datetime(2017, 10, 25, 11, 37): {expected_counts[2]},
+    }
+
+
+@pytest.mark.parametrize(
+    ["temporal_size", "expected"],
+    [
+        ("P1M", {datetime.datetime(2017, 9, 1): {2}, datetime.datetime(2017, 10, 1): {1}}),
+        ("P10D", {datetime.datetime(2017, 9, 25): {2}, datetime.datetime(2017, 10, 25): {1}}),
+        ("P1Y", {datetime.datetime(2017, 1, 1): {3}}),
+    ],
+)
+def test_apply_neighborhood_udf_temporal_windows_reduce_time(
+    imagecollection_with_two_bands_and_three_dates, temporal_size, expected
+):
+    result = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS_REDUCE),
+        size=_temporal_size(temporal_size),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == expected
+
+
+def test_apply_neighborhood_udf_temporal_windows_null_overlap(imagecollection_with_two_bands_and_three_dates):
+    result = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS),
+        size=_temporal_size("P1M"),
+        overlap=[{"dimension": "t", "value": None}],
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 9, 25, 11, 37): {2},
+        datetime.datetime(2017, 9, 30, 0, 37): {2},
+        datetime.datetime(2017, 10, 25, 11, 37): {1},
+    }
+
+
+@pytest.mark.parametrize("temporal_size", ["P0D", "-P1M", "P1m", "month", "P1.5M", 3])
+def test_apply_neighborhood_udf_temporal_windows_invalid_size(
+    imagecollection_with_two_bands_and_three_dates, temporal_size
+):
+    with pytest.raises(ProcessParameterInvalidException, match="expected an ISO 8601 duration"):
+        imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+            process=_udf_callback(UDF_COUNT_TIME_STEPS),
+            size=_temporal_size(temporal_size),
+            overlap=[],
+            context={},
+            env=EvalEnv(),
+        )
+
+
+@pytest.mark.parametrize("temporal_size", ["P1D", "P1M"])
+def test_apply_neighborhood_udf_temporal_overlap_unsupported(
+    imagecollection_with_two_bands_and_three_dates, temporal_size
+):
+    with pytest.raises(ProcessParameterInvalidException, match="overlap along the temporal dimension"):
+        imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+            process=_udf_callback(UDF_COUNT_TIME_STEPS),
+            size=_temporal_size(temporal_size),
+            overlap=[{"dimension": "t", "value": "P1D"}],
+            context={},
+            env=EvalEnv(),
+        )
+
+
+def test_apply_neighborhood_udf_temporal_windows_jep_unsupported(imagecollection_with_two_bands_and_three_dates):
+    with pytest.raises(FeatureUnsupportedException, match="Python-Jep"):
+        imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+            process=_udf_callback(UDF_COUNT_TIME_STEPS, runtime="Python-Jep"),
+            size=_temporal_size("P1M"),
+            overlap=[],
+            context={},
+            env=EvalEnv(),
+        )

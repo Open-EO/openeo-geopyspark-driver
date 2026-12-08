@@ -20,6 +20,10 @@ without compromising stable operations.
 - Added new tools for more fine grained job options tuning: `ExecutorTuning` and `FirstApplicableTuner`. [#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104)
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
 - Audience-based logging (`AudienceLoggingFilter`, `UserFacingLogger`, `DeveloperLogger`, `user_facing_log_context`, ...) now lives in `openeo_driver.util.logging` (openeo-python-driver [#577](https://github.com/Open-EO/openeo-python-driver/issues/577)); `openeogeotrellis.util.audience_logging` is removed and `openeo_driver.util.logging.get_logging_config` adds the audience filter itself.
+- `apply_neighborhood` with a UDF: support ISO 8601 durations (e.g. `P1M`, `P10D`, `P1Y`, `PT6H`) as temporal `size`, besides `P1D` and `null` (full time dimension).
+  Time steps are grouped in consecutive, non-overlapping windows aligned to January 1st (year-only sizes), the first of the month (sizes with months) or midnight of the first day (otherwise).
+  The UDF gets the time steps of each window with their original labels; if it drops the temporal dimension, the window start is used as label.
+  Not yet supported: temporal overlap and the `Python-Jep` runtime. A temporal overlap with value `null` (no overlap) is now accepted, also for `P1D`. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 
 ## 0.74.0
 
