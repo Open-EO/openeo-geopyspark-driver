@@ -9,6 +9,7 @@ from openeo.testing.stac import StacDummyBuilder
 from openeo_driver.util.geometry import BoundingBox
 
 from openeogeotrellis.stac.asset_table import (
+    _fix_sentinel1_rfi_product_href,
     PixelValueScalingMode,
     ResolutionTracker,
     _get_pixel_value_scale_and_offset,
@@ -584,4 +585,10 @@ class TestSarAnnotationAssets:
         )
         assert hrefs.get("schema-product-vh", "https://example.test/annotation/iw-vh.xml") == (
             "https://example.test/annotation/iw-vh.xml"
+        )
+
+    def test_rfi_product_href_fix_with_signed_query(self):
+        href = "https://s.blob.core.windows.net/c/annotation/rfi/rfi-iw-vv.xml?se=2026&sig=abc/def%3D"
+        assert _fix_sentinel1_rfi_product_href(href) == (
+            "https://s.blob.core.windows.net/c/annotation/iw-vv.xml?se=2026&sig=abc/def%3D"
         )
