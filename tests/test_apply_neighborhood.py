@@ -191,14 +191,14 @@ def _udf_callback(udf_code: str, runtime: str = "Python") -> dict:
     }
 
 
-# UDF that fails without a temporal dimension, and replaces every value with the number of time steps in its chunk.
+# UDF that replaces every value with the number of time steps in its chunk (0 without temporal dimension).
 UDF_COUNT_TIME_STEPS = """
 import xarray
 from openeo.udf import XarrayDataCube
 
 def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
     array = cube.get_array()
-    return XarrayDataCube(xarray.ones_like(array) * array.sizes["t"])
+    return XarrayDataCube(xarray.ones_like(array) * array.sizes.get("t", 0))
 """
 
 # Same, but also drops the temporal dimension.
@@ -213,8 +213,11 @@ def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
 
 
 def _values_by_instant(cube) -> dict:
+    keys = set()
     values = {}
     for key, tile in cube.pyramid.levels[0].to_numpy_rdd().collect():
+        assert key not in keys, f"duplicate key {key}"
+        keys.add(key)
         cells = tile.cells
         values.setdefault(key.instant, set()).update(np.unique(cells[~np.isnan(cells)]).tolist())
     return values
@@ -307,26 +310,121 @@ def test_apply_neighborhood_udf_temporal_windows_invalid_size(
         )
 
 
-@pytest.mark.parametrize("temporal_size", ["P1D", "P1M"])
-def test_apply_neighborhood_udf_temporal_overlap_unsupported(
-    imagecollection_with_two_bands_and_three_dates, temporal_size
+def _temporal_overlap(value) -> List[dict]:
+    return [
+        {"dimension": "x", "unit": "px", "value": 0},
+        {"dimension": "y", "unit": "px", "value": 0},
+        {"dimension": "t", "value": value},
+    ]
+
+
+@pytest.mark.parametrize(
+    ["temporal_size", "temporal_overlap", "expected_counts"],
+    [
+        # Input dates: 2017-09-25T11:37, 2017-09-30T00:37, 2017-10-25T11:37
+        ("P1M", "P1M", (3, 3, 3)),
+        ("P1M", "P5D", (2, 2, 2)),
+        # Windows [2017-10-05, 2017-10-15) and [2017-10-15, 2017-10-25) only contain overlap data
+        ("P10D", "P5D", (2, 2, 1)),
+        ("P10D", "P30D", (3, 3, 3)),
+        ("P1D", "P1D", (1, 1, 1)),
+        ("P1D", "P5D", (2, 2, 1)),
+        ("PT12H", "PT1H", (1, 1, 1)),
+    ],
+)
+def test_apply_neighborhood_udf_temporal_overlap(
+    imagecollection_with_two_bands_and_three_dates, temporal_size, temporal_overlap, expected_counts
 ):
-    with pytest.raises(ProcessParameterInvalidException, match="overlap along the temporal dimension"):
+    result = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS),
+        size=_temporal_size(temporal_size),
+        overlap=_temporal_overlap(temporal_overlap),
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 9, 25, 11, 37): {expected_counts[0]},
+        datetime.datetime(2017, 9, 30, 0, 37): {expected_counts[1]},
+        datetime.datetime(2017, 10, 25, 11, 37): {expected_counts[2]},
+    }
+
+
+@pytest.mark.parametrize(
+    ["temporal_size", "temporal_overlap", "expected"],
+    [
+        ("P1M", "P5D", {datetime.datetime(2017, 9, 1): {2}, datetime.datetime(2017, 10, 1): {2}}),
+        # No output for windows that only contain overlap data
+        ("P10D", "P5D", {datetime.datetime(2017, 9, 25): {2}, datetime.datetime(2017, 10, 25): {1}}),
+    ],
+)
+def test_apply_neighborhood_udf_temporal_overlap_reduce_time(
+    imagecollection_with_two_bands_and_three_dates, temporal_size, temporal_overlap, expected
+):
+    result = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS_REDUCE),
+        size=_temporal_size(temporal_size),
+        overlap=_temporal_overlap(temporal_overlap),
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == expected
+
+
+@pytest.mark.parametrize("temporal_overlap", [None, "P0D", "PT0S"])
+@pytest.mark.parametrize(
+    ["temporal_size", "expected_counts"],
+    [
+        # "P1D" without overlap: per-date processing, without temporal dimension in the UDF
+        ("P1D", (0, 0, 0)),
+        ("P1M", (2, 2, 1)),
+    ],
+)
+def test_apply_neighborhood_udf_temporal_overlap_zero(
+    imagecollection_with_two_bands_and_three_dates, temporal_overlap, temporal_size, expected_counts
+):
+    result = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS),
+        size=_temporal_size(temporal_size),
+        overlap=_temporal_overlap(temporal_overlap),
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 9, 25, 11, 37): {expected_counts[0]},
+        datetime.datetime(2017, 9, 30, 0, 37): {expected_counts[1]},
+        datetime.datetime(2017, 10, 25, 11, 37): {expected_counts[2]},
+    }
+
+
+@pytest.mark.parametrize("temporal_overlap", ["-P1D", "P1m", "day", 1])
+def test_apply_neighborhood_udf_temporal_overlap_invalid(
+    imagecollection_with_two_bands_and_three_dates, temporal_overlap
+):
+    with pytest.raises(ProcessParameterInvalidException, match="overlap.*expected an ISO 8601 duration"):
         imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
             process=_udf_callback(UDF_COUNT_TIME_STEPS),
-            size=_temporal_size(temporal_size),
-            overlap=[{"dimension": "t", "value": "P1D"}],
+            size=_temporal_size("P1M"),
+            overlap=_temporal_overlap(temporal_overlap),
             context={},
             env=EvalEnv(),
         )
 
 
-def test_apply_neighborhood_udf_temporal_windows_jep_unsupported(imagecollection_with_two_bands_and_three_dates):
+@pytest.mark.parametrize(
+    ["temporal_size", "temporal_overlap"],
+    [
+        ("P1M", None),
+        ("P1D", "P1D"),
+    ],
+)
+def test_apply_neighborhood_udf_temporal_windows_jep_unsupported(
+    imagecollection_with_two_bands_and_three_dates, temporal_size, temporal_overlap
+):
     with pytest.raises(FeatureUnsupportedException, match="Python-Jep"):
         imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
             process=_udf_callback(UDF_COUNT_TIME_STEPS, runtime="Python-Jep"),
-            size=_temporal_size("P1M"),
-            overlap=[],
+            size=_temporal_size(temporal_size),
+            overlap=_temporal_overlap(temporal_overlap),
             context={},
             env=EvalEnv(),
         )

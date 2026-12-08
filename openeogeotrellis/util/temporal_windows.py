@@ -1,5 +1,5 @@
 """
-Chunk a temporal dimension into consecutive, non-overlapping windows of an ISO 8601 duration
+Chunk a temporal dimension into consecutive windows of an ISO 8601 duration, optionally with overlap
 (e.g. for `apply_neighborhood` with a temporal `size` like "P1M" or "P10D").
 
 All datetimes are expected to be naive UTC (like `SpaceTimeKey.instant` in geopyspark).
@@ -8,7 +8,7 @@ All datetimes are expected to be naive UTC (like `SpaceTimeKey.instant` in geopy
 import bisect
 import datetime
 import re
-from typing import List, Sequence
+from typing import List, Optional, Sequence
 
 from dateutil.relativedelta import relativedelta
 
@@ -20,11 +20,12 @@ _ISO8601_DURATION_REGEX = re.compile(
 DEFAULT_MAX_WINDOWS = 100_000
 
 
-def parse_iso8601_duration(duration: str) -> relativedelta:
+def parse_iso8601_duration(duration: str, allow_zero: bool = False) -> relativedelta:
     """
-    Parse a strictly positive ISO 8601 duration (e.g. "P1M", "P10D", "P1Y6M", "PT6H") to a `relativedelta`.
+    Parse a positive ISO 8601 duration (e.g. "P1M", "P10D", "P1Y6M", "PT6H") to a `relativedelta`.
 
-    :raises ValueError: for invalid, negative or zero durations.
+    :param allow_zero: accept zero durations (e.g. "P0D"), resulting in an empty (falsy) `relativedelta`.
+    :raises ValueError: for invalid or negative durations, and zero durations unless allowed.
     """
     match = _ISO8601_DURATION_REGEX.match(duration) if isinstance(duration, str) else None
     if not match:
@@ -43,7 +44,7 @@ def parse_iso8601_duration(duration: str) -> relativedelta:
         seconds=whole_seconds,
         microseconds=round((seconds - whole_seconds) * 1_000_000),
     )
-    if not delta:
+    if not delta and not allow_zero:
         raise ValueError(f"duration must be positive, but got {duration!r}")
     return delta
 
@@ -88,7 +89,38 @@ def temporal_window_bounds(
     return bounds
 
 
-def window_index(bounds: Sequence[datetime.datetime], instant: datetime.datetime) -> int:
-    """Index `i` of the window `[bounds[i], bounds[i+1])` containing `instant`, or -1 if not covered."""
-    i = bisect.bisect_right(bounds, instant) - 1
-    return i if 0 <= i < len(bounds) - 1 else -1
+class TemporalWindows:
+    """
+    Consecutive, half-open windows `[bounds[i], bounds[i+1])`,
+    optionally extended with `overlap` on both sides: `[bounds[i] - overlap, bounds[i+1] + overlap)`.
+    """
+
+    def __init__(self, bounds: Sequence[datetime.datetime], overlap: Optional[relativedelta] = None):
+        if len(bounds) < 2:
+            raise ValueError(f"at least 2 window bounds required, but got {bounds!r}")
+        self.bounds = list(bounds)
+        self.overlap = overlap or None
+        # Subtracting/adding a `relativedelta` preserves (non-strict) ordering, so these stay sorted for `bisect`.
+        self._lower = [b - overlap for b in self.bounds[:-1]] if overlap else self.bounds[:-1]
+        self._upper = [b + overlap for b in self.bounds[1:]] if overlap else self.bounds[1:]
+
+    def __len__(self) -> int:
+        return len(self.bounds) - 1
+
+    def __repr__(self) -> str:
+        return (
+            f"TemporalWindows({len(self)} windows from {self.bounds[0]} to {self.bounds[-1]}, overlap={self.overlap})"
+        )
+
+    def start(self, i: int) -> datetime.datetime:
+        return self.bounds[i]
+
+    def contains(self, i: int, instant: datetime.datetime) -> bool:
+        """Is `instant` in window `i`, without overlap?"""
+        return self.bounds[i] <= instant < self.bounds[i + 1]
+
+    def indices(self, instant: datetime.datetime) -> range:
+        """Indices of all windows (including their overlap) containing `instant` (empty if not covered)."""
+        first = bisect.bisect_right(self._upper, instant)
+        last = bisect.bisect_right(self._lower, instant) - 1
+        return range(first, last + 1)

@@ -4,10 +4,10 @@ import pytest
 from dateutil.relativedelta import relativedelta
 
 from openeogeotrellis.util.temporal_windows import (
+    TemporalWindows,
     parse_iso8601_duration,
     temporal_window_bounds,
     window_anchor,
-    window_index,
 )
 
 
@@ -73,6 +73,19 @@ class TestParseIso8601Duration:
     def test_not_positive(self, duration):
         with pytest.raises(ValueError, match="duration must be positive"):
             parse_iso8601_duration(duration)
+
+    @pytest.mark.parametrize("duration", ["P0D", "PT0S", "P0Y0M0DT0H0M0S"])
+    def test_allow_zero(self, duration):
+        assert parse_iso8601_duration(duration, allow_zero=True) == relativedelta()
+        assert not parse_iso8601_duration(duration, allow_zero=True)
+
+    @pytest.mark.parametrize("duration", ["-P1D", "-P0D", "P1m", 0])
+    def test_allow_zero_invalid(self, duration):
+        with pytest.raises(ValueError):
+            parse_iso8601_duration(duration, allow_zero=True)
+
+    def test_allow_zero_positive(self):
+        assert parse_iso8601_duration("P2D", allow_zero=True) == relativedelta(days=2)
 
 
 class TestWindowAnchor:
@@ -142,20 +155,81 @@ class TestTemporalWindowBounds:
         assert len(temporal_window_bounds(dt(2017, 1, 1), dt(2017, 1, 10), relativedelta(days=1), max_windows=10)) == 11
 
 
-class TestWindowIndex:
+class TestTemporalWindows:
     bounds = [dt(2017, 9, 1), dt(2017, 10, 1), dt(2017, 11, 1)]
+
+    def test_basics(self):
+        windows = TemporalWindows(self.bounds)
+        assert len(windows) == 2
+        assert windows.overlap is None
+        assert [windows.start(i) for i in range(len(windows))] == [dt(2017, 9, 1), dt(2017, 10, 1)]
+        assert "2 windows" in repr(windows)
+
+    def test_too_few_bounds(self):
+        with pytest.raises(ValueError, match="at least 2 window bounds"):
+            TemporalWindows([dt(2017, 9, 1)])
+
+    def test_zero_overlap_is_no_overlap(self):
+        assert TemporalWindows(self.bounds, overlap=relativedelta()).overlap is None
 
     @pytest.mark.parametrize(
         ["instant", "expected"],
         [
-            (dt(2017, 9, 1), 0),
-            (dt(2017, 9, 25, 11, 37), 0),
-            (dt(2017, 9, 30, 23, 59, 59), 0),
-            (dt(2017, 10, 1), 1),
-            (dt(2017, 10, 31, 23), 1),
-            (dt(2017, 8, 31), -1),
-            (dt(2017, 11, 1), -1),
+            (dt(2017, 9, 1), [0]),
+            (dt(2017, 9, 25, 11, 37), [0]),
+            (dt(2017, 9, 30, 23, 59, 59), [0]),
+            (dt(2017, 10, 1), [1]),
+            (dt(2017, 10, 31, 23), [1]),
+            (dt(2017, 8, 31), []),
+            (dt(2017, 11, 1), []),
         ],
     )
-    def test_window_index(self, instant, expected):
-        assert window_index(self.bounds, instant) == expected
+    def test_indices_without_overlap(self, instant, expected):
+        assert list(TemporalWindows(self.bounds).indices(instant)) == expected
+
+    @pytest.mark.parametrize(
+        ["instant", "expected"],
+        [
+            # Window 0: [2017-08-27, 2017-10-06), window 1: [2017-09-26, 2017-11-06)
+            (dt(2017, 8, 26, 23), []),
+            (dt(2017, 8, 27), [0]),
+            (dt(2017, 9, 25, 23), [0]),
+            (dt(2017, 9, 26), [0, 1]),
+            (dt(2017, 10, 1), [0, 1]),
+            (dt(2017, 10, 5, 23), [0, 1]),
+            (dt(2017, 10, 6), [1]),
+            (dt(2017, 11, 5, 23), [1]),
+            (dt(2017, 11, 6), []),
+        ],
+    )
+    def test_indices_with_overlap(self, instant, expected):
+        windows = TemporalWindows(self.bounds, overlap=relativedelta(days=5))
+        assert list(windows.indices(instant)) == expected
+
+    def test_indices_with_large_overlap(self):
+        bounds = [dt(2017, 1, d) for d in range(1, 11)]
+        windows = TemporalWindows(bounds, overlap=relativedelta(days=2))
+        assert list(windows.indices(dt(2017, 1, 5, 12))) == [2, 3, 4, 5, 6]
+        assert list(windows.indices(dt(2016, 12, 30))) == [0]
+        assert list(windows.indices(dt(2017, 1, 11, 23))) == [8]
+
+    def test_indices_with_clamped_month_overlap(self):
+        # Subtracting one month from both 2017-03-30 and 2017-03-31 gives 2017-02-28
+        # Window 0: [2017-02-28, 2017-04-30), window 1: [2017-02-28, 2017-05-01)
+        bounds = [dt(2017, 3, 30), dt(2017, 3, 31), dt(2017, 4, 1)]
+        windows = TemporalWindows(bounds, overlap=relativedelta(months=1))
+        assert list(windows.indices(dt(2017, 2, 27))) == []
+        assert list(windows.indices(dt(2017, 2, 28))) == [0, 1]
+        assert list(windows.indices(dt(2017, 4, 29, 23))) == [0, 1]
+        assert list(windows.indices(dt(2017, 4, 30))) == [1]
+        assert list(windows.indices(dt(2017, 5, 1))) == []
+
+    @pytest.mark.parametrize("overlap", [None, relativedelta(days=5)])
+    def test_contains(self, overlap):
+        windows = TemporalWindows(self.bounds, overlap=overlap)
+        assert windows.contains(0, dt(2017, 9, 1))
+        assert windows.contains(0, dt(2017, 9, 30, 23))
+        assert not windows.contains(0, dt(2017, 10, 1))
+        assert not windows.contains(1, dt(2017, 9, 30, 23))
+        assert windows.contains(1, dt(2017, 10, 1))
+        assert not windows.contains(1, dt(2017, 11, 1))

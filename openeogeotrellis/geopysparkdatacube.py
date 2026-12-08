@@ -61,7 +61,7 @@ from openeogeotrellis.ml.aggregatespatialvectorcube import (
 from openeogeotrellis.util.aggregate_spatial_output import AggregateSpatialOutput
 from openeogeotrellis.util.datetime import to_datetime_naive, to_datetime_utc
 from openeogeotrellis.util.geometry import bbox_to_geojson
-from openeogeotrellis.util.temporal_windows import parse_iso8601_duration, temporal_window_bounds, window_index
+from openeogeotrellis.util.temporal_windows import TemporalWindows, parse_iso8601_duration, temporal_window_bounds
 from openeogeotrellis.job_results import items as job_items
 from openeogeotrellis.job_results.util import reproject_geometry
 from openeogeotrellis.utils import (
@@ -649,12 +649,15 @@ class GeopysparkDataCube(DriverDataCube):
         overlap_y: int = 0,
         node_id: Optional[str] = None,
         temporal_window_size: Optional[relativedelta] = None,
+        temporal_window_overlap: Optional[relativedelta] = None,
     ) -> "GeopysparkDataCube":
         """
         Group tiles by SpatialKey, then apply a Python function to every group of tiles.
         :param udf_code: A string containing a Python function that handles groups of tiles, each labeled by date.
         :param temporal_window_size: If set, additionally group tiles in consecutive, calendar-aligned temporal windows
             of this size (see `openeogeotrellis.util.temporal_windows`), instead of the full time dimension.
+        :param temporal_window_overlap: Extend each temporal window with this duration on both sides.
+            The UDF results are cropped to the window again, and windows without data of their own produce no output.
         :return: The original data cube with its tiles transformed by the function.
         """
 
@@ -665,8 +668,8 @@ class GeopysparkDataCube(DriverDataCube):
         if runtime == "Python-Jep":
             if temporal_window_size is not None:
                 raise FeatureUnsupportedException(
-                    "Temporal window sizes other than 'P1D' or the full time dimension are not supported"
-                    " for the 'Python-Jep' UDF runtime."
+                    "Temporal windows (a temporal size other than 'P1D' or null, or a temporal overlap)"
+                    " are not supported for the 'Python-Jep' UDF runtime."
                 )
             band_names = []
             if self.metadata.has_band_dimension():
@@ -693,11 +696,14 @@ class GeopysparkDataCube(DriverDataCube):
         def tile_function(
             metadata: Metadata,
             openeo_metadata: GeopysparkCubeMetadata,
-            window_bounds: Optional[List[datetime.datetime]],
+            windows: Optional[TemporalWindows],
             tiles: Tuple[Tuple[gps.SpatialKey, int], List[Tuple[SpaceTimeKey, Tile]]],
         ) -> "List[Tuple[SpaceTimeKey, Tile]]":
             spatial_key, window = tiles[0]
             tile_list = list(tiles[1])
+            if windows is not None and not any(windows.contains(window, key.instant) for key, _ in tile_list):
+                # Only overlap data, nothing to output for this window
+                return []
             # Sort by instant
             tile_list.sort(key=lambda tup: tup[0].instant)
             dates = map(lambda t: t[0].instant, tile_list)
@@ -742,13 +748,15 @@ class GeopysparkDataCube(DriverDataCube):
                         ),
                     )
                     for timestamp, array_slice in result_array.groupby("t")
+                    # Drop the overlap (also present in the neighbouring windows)
+                    if windows is None or windows.overlap is None or windows.contains(window, pd.Timestamp(timestamp))
                 ]
             else:
                 result_array = result_array.transpose(*("bands", "y", "x"))
                 # Time dimension was reduced: label with the window start (or an arbitrary date for the full time dimension)
                 instant = (
-                    window_bounds[window]
-                    if window_bounds is not None
+                    windows.start(window)
+                    if windows is not None
                     else datetime.datetime.fromisoformat("2020-01-01T00:00:00")
                 )
                 return [
@@ -763,7 +771,7 @@ class GeopysparkDataCube(DriverDataCube):
             float_rdd = converted.to_numpy_rdd()
 
             b = rdd.layer_metadata.bounds
-            window_bounds = None
+            windows = None
             if temporal_window_size is not None:
                 start = b.minKey.instant
                 if openeo_metadata.has_temporal_dimension() and openeo_metadata.temporal_dimension.extent:
@@ -776,21 +784,18 @@ class GeopysparkDataCube(DriverDataCube):
                     raise ProcessParameterInvalidException(
                         parameter="size", process="apply_neighborhood", reason=str(e)
                     ) from e
-                _log.info(
-                    f"[apply_tiles_spatiotemporal] {len(window_bounds) - 1} temporal windows of {temporal_window_size}"
-                    f" from {window_bounds[0]} to {window_bounds[-1]}"
-                )
+                windows = TemporalWindows(window_bounds, overlap=temporal_window_overlap)
+                _log.info(f"[apply_tiles_spatiotemporal] {windows!r} of size {temporal_window_size}")
 
-            def to_group_key(tile: Tuple[SpaceTimeKey, Tile]):
+            def to_group_keys(tile: Tuple[SpaceTimeKey, Tile]):
                 key: SpaceTimeKey = tile[0]
-                window = 0
-                if window_bounds is not None:
-                    window = window_index(window_bounds, key.instant)
-                    if window < 0:
-                        raise ValueError(
-                            f"Instant {key.instant} is outside temporal windows [{window_bounds[0]}, {window_bounds[-1]})"
-                        )
-                return (gps.SpatialKey(key.col, key.row), window), (key, tile[1])
+                spatial_key = gps.SpatialKey(key.col, key.row)
+                if windows is None:
+                    return [((spatial_key, 0), (key, tile[1]))]
+                indices = windows.indices(key.instant)
+                if not indices:
+                    raise ValueError(f"Instant {key.instant} is outside {windows!r}")
+                return [((spatial_key, i), (key, tile[1])) for i in indices]
 
             rows = b.maxKey.row - b.minKey.row + 1
             partitions = (b.maxKey.col - b.minKey.col + 1) * (rows)
@@ -808,13 +813,13 @@ class GeopysparkDataCube(DriverDataCube):
                     return hashPartitioner(tuple)
 
             # Group all tiles by SpatialKey (and temporal window). Save the SpaceTimeKey in the value with the Tile.
-            spatially_grouped = float_rdd.map(to_group_key).groupByKey(
+            spatially_grouped = float_rdd.flatMap(to_group_keys).groupByKey(
                 numPartitions=partitions, partitionFunc=partitionByKey
             )
 
             # Apply the tile_function to all tiles with the same spatial key (and temporal window).
             numpy_rdd = spatially_grouped.flatMap(
-                log_memory(partial(tile_function, rdd.layer_metadata, openeo_metadata, window_bounds))
+                log_memory(partial(tile_function, rdd.layer_metadata, openeo_metadata, windows))
             )
 
             # Convert the result back to a TiledRasterLayer.
@@ -1508,8 +1513,6 @@ class GeopysparkDataCube(DriverDataCube):
                 )
 
             temporal_size_value = temporal_size.get("value", None) if temporal_size else None
-            # Spec: a `null` overlap value means no overlap
-            no_temporal_overlap = temporal_overlap is None or temporal_overlap.get("value", None) is None
 
             if has_time_dim and temporal_size_value is None:
                 # full time dimension has to be provided
@@ -1521,7 +1524,7 @@ class GeopysparkDataCube(DriverDataCube):
                     overlap_y=overlap_y,
                     node_id=process.node_id,
                 )
-            elif not has_time_dim or (temporal_size_value == "P1D" and no_temporal_overlap):
+            elif not has_time_dim:
                 result_collection = retiled_collection.apply_tiles(
                     udf_code=udf,
                     context=udf_context,
@@ -1530,31 +1533,52 @@ class GeopysparkDataCube(DriverDataCube):
                     overlap_y=overlap_y,
                     node_id=process.node_id,
                 )
-            elif not no_temporal_overlap:
-                raise ProcessParameterInvalidException(
-                    parameter="overlap",
-                    process="apply_neighborhood",
-                    reason=f"overlap along the temporal dimension is not yet supported for UDFs (got {temporal_overlap=}).",
-                )
             else:
-                try:
-                    temporal_window_size = parse_iso8601_duration(temporal_size_value)
-                except ValueError as e:
-                    raise ProcessParameterInvalidException(
-                        parameter="size",
-                        process="apply_neighborhood",
-                        reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1M', 'P10D')"
-                        f" or null (full time dimension), but got {temporal_size=}: {e}.",
-                    ) from e
-                result_collection = retiled_collection.apply_tiles_spatiotemporal(
-                    udf_code=udf,
-                    udf_context=udf_context,
-                    runtime=runtime,
-                    overlap_x=overlap_x,
-                    overlap_y=overlap_y,
-                    node_id=process.node_id,
-                    temporal_window_size=temporal_window_size,
-                )
+                temporal_window_overlap = None
+                # Spec: a `null` overlap value means no overlap
+                temporal_overlap_value = temporal_overlap.get("value", None) if temporal_overlap else None
+                if temporal_overlap_value is not None:
+                    try:
+                        temporal_window_overlap = (
+                            parse_iso8601_duration(temporal_overlap_value, allow_zero=True) or None
+                        )
+                    except ValueError as e:
+                        raise ProcessParameterInvalidException(
+                            parameter="overlap",
+                            process="apply_neighborhood",
+                            reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1D')"
+                            f" or null (no overlap), but got {temporal_overlap=}: {e}.",
+                        ) from e
+
+                if temporal_size_value == "P1D" and temporal_window_overlap is None:
+                    result_collection = retiled_collection.apply_tiles(
+                        udf_code=udf,
+                        context=udf_context,
+                        runtime=runtime,
+                        overlap_x=overlap_x,
+                        overlap_y=overlap_y,
+                        node_id=process.node_id,
+                    )
+                else:
+                    try:
+                        temporal_window_size = parse_iso8601_duration(temporal_size_value)
+                    except ValueError as e:
+                        raise ProcessParameterInvalidException(
+                            parameter="size",
+                            process="apply_neighborhood",
+                            reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1M', 'P10D')"
+                            f" or null (full time dimension), but got {temporal_size=}: {e}.",
+                        ) from e
+                    result_collection = retiled_collection.apply_tiles_spatiotemporal(
+                        udf_code=udf,
+                        udf_context=udf_context,
+                        runtime=runtime,
+                        overlap_x=overlap_x,
+                        overlap_y=overlap_y,
+                        node_id=process.node_id,
+                        temporal_window_size=temporal_window_size,
+                        temporal_window_overlap=temporal_window_overlap,
+                    )
             if overlap_x > 0 or overlap_y > 0:
                 # Check if the resolution of result_collection changed (UDF feature).
                 result_metadata: Metadata = result_collection.pyramid.levels[
