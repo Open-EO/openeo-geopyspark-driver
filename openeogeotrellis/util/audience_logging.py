@@ -33,6 +33,21 @@ def user_facing_log_context():
         _audience_context.reset(token)
 
 
+@contextlib.contextmanager
+def user_code_log_context(logger: logging.Logger, failure_message: str):
+    """
+    Run user-provided code (e.g. a UDF) so that everything it logs is user-facing,
+    and log its failure (with traceback) as user-facing too, before re-raising.
+    Spark would otherwise only report such a failure through (developer) JVM logs.
+    """
+    with user_facing_log_context():
+        try:
+            yield
+        except Exception:
+            logger.exception(failure_message)
+            raise
+
+
 class UserFacingLogger(logging.LoggerAdapter):
     """
     Logger adapter marking records as user-facing:
