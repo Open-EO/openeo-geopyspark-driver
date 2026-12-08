@@ -14,7 +14,6 @@ class EVAL_ENV_KEY:
     GLOBAL_EXTENT = "global_extent"
     JOB_DIR = "job_dir"
     STAC_API_FILTER_BY_GEOMETRY = "stac_api_filter_by_geometry"
-    ZARR_SHARD = "zarr_shard"
     FORCE_S3PROXY = "force_s3proxy"
 
 
