@@ -145,12 +145,11 @@ def finalize_job(
                 )
 
             if written_items and "assets" not in next(iter(written_items.values())):  # no "assets" property so assets themselves
-                assets = written_items
                 logger.warning(f"save_result: got an 'assets' object instead of items for {result_arg}")
                 # TODO: this is here to avoid having to sync changes with openeo-python-driver
                 # it can and should be removed as soon as we have introduced returning items in all SaveResult subclasses
                 item_id = str(uuid.uuid4())
-                written_items = {item_id: {"id": item_id, "assets": assets}}
+                written_items = {item_id: {"id": item_id, "assets": written_items}}
 
             # openeo-python-driver requires every asset to specify its path relative to the job directory
             for item in written_items.values():
@@ -160,6 +159,7 @@ def finalize_job(
                             ASSET_LOCAL_PATH, relative_asset_path(str(asset["href"]), base_dir=output_file.parent)
                         )
 
+            # TODO: enforces uniqueness across items within a single SaveResult; is this ever applicable?
             keys = set()
 
             def unique_key(asset_id, asset: dict):
@@ -184,13 +184,13 @@ def finalize_job(
                         asset.setdefault(field, item[field])
                 return asset
 
-            assets = {}
+            stac10_assets = {}
             for item in written_items.values():
                 for asset_id, asset in item.get("assets", {}).items():
                     # STAC 1.0 asset keys are (backwards compatible) relative asset paths, unless they clash;
                     # "file:local_path" always is the actual relative asset path
-                    assets[unique_key(asset_id, asset)] = to_stac10_asset(item, asset)
-            return assets, written_items
+                    stac10_assets[unique_key(asset_id, asset)] = to_stac10_asset(item, asset)
+            return stac10_assets, written_items
 
         #this is where we write results and trigger spark execution
         if settings.concurrent_save_results == 1:
