@@ -4,6 +4,7 @@ import collections.abc
 import contextlib
 import dataclasses
 import datetime
+import functools
 import grp
 import itertools
 import json
@@ -24,7 +25,6 @@ from typing import Callable, Iterable, Optional, Tuple, Union, TypeVar, Iterator
 import dateutil.parser
 import pyproj
 import pytz
-from epsel import on_first_time
 from kazoo.client import KazooClient
 
 from openeo.util import rfc3339
@@ -255,10 +255,12 @@ def to_projected_polygons(
 
 
 @contextlib.contextmanager
-def zk_client(hosts: str = ",".join(ConfigParams().zookeepernodes), *, timeout=10.0):
+def zk_client(hosts: Optional[str] = None, *, timeout=10.0):
     # TODO: move this to a more generic zookeeper module, e.g. `openeogeotrellis.integrations.zookeeper`?
     from openeogeotrellis.config.config import get_zookeeper_auth_data
     config = get_backend_config()
+    if hosts is None:
+        hosts = ",".join(config.zookeeper_hosts)
     auth_data = get_zookeeper_auth_data(config) or None
     zk = KazooClient(hosts, timeout=timeout, sasl_options=config.zookeeper_sasl_options, auth_data=auth_data)
     zk.start()
@@ -449,42 +451,62 @@ def set_permissions(path: Path, mode: int, user=None, group=None):
             logger.warning(f"Could not change user/group of {path} to {user}/{group}, no permissions.")
 
 
+def _setup_context_aware_logging(user_id: Optional[str], request_id: str):
+    job_id = get_job_id()
+    in_batch_job_context = job_id is not None
+
+    if in_batch_job_context:
+        user_id = os.environ["OPENEO_USER_ID"]
+
+        GlobalExtraLoggingFilter.set("user_id", user_id)
+        GlobalExtraLoggingFilter.set("job_id", job_id)
+    else:  # executors started from Flask, CLI ...
+        # TODO: This code path probably violates the GlobalExtraLoggingFilter constraint of
+        #       only using it for global/immutable context data, and might start failing
+        #       if GlobalExtraLoggingFilter starts being more picky about that constraint.
+        GlobalExtraLoggingFilter.set("user_id", user_id)
+        GlobalExtraLoggingFilter.set("req_id", request_id)
+
+    logging_config = get_logging_config(
+        root_handlers=[LOG_HANDLER_STDERR_JSON if ConfigParams().is_kube_deploy else LOG_HANDLER_FILE_JSON],
+        loggers={
+            "openeo": {"level": "DEBUG"},
+            "openeo_driver": {"level": "DEBUG"},
+            "openeogeotrellis": {"level": "DEBUG"},
+            "kazoo": {"level": "WARN"},
+            "cropsar": {"level": "DEBUG"},
+        },
+        context=LOGGING_CONTEXT_BATCH_JOB,
+        root_level=os.environ.get("OPENEO_LOGGING_THRESHOLD", "INFO"),
+    )
+    setup_logging(logging_config)
+
+
+_executor_logging_setup_for: Optional[Tuple[Optional[str], Optional[str]]] = None
+
+
+def _ensure_context_aware_logging(user_id: Optional[str], request_id: Optional[str]):
+    """Set up executor logging once per process (and again when user/request context changes)."""
+    global _executor_logging_setup_for
+    if _executor_logging_setup_for != (user_id, request_id):
+        _setup_context_aware_logging(user_id=user_id, request_id=request_id)
+        _executor_logging_setup_for = (user_id, request_id)
+
+
 def ensure_executor_logging(f) -> Callable:
-    def setup_context_aware_logging(user_id: Optional[str], request_id: str):
-        job_id = get_job_id()
-        in_batch_job_context = job_id is not None
+    # Note: intentionally not using a global registry of decorated functions (like `epsel.on_first_time`),
+    # because cloudpickle serializes such module globals by value when pickling the (non-importable) wrapper,
+    # dragging along all other decorated functions (and their possibly unpicklable closures, e.g. locks).
+    # Module-level functions referenced here are importable, so they are pickled by reference.
+    user_id = FlaskUserIdLogging.get_user_id()
+    request_id = FlaskRequestCorrelationIdLogging.get_request_id()
 
-        if in_batch_job_context:
-            user_id = os.environ["OPENEO_USER_ID"]
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        _ensure_context_aware_logging(user_id=user_id, request_id=request_id)
+        return f(*args, **kwargs)
 
-            GlobalExtraLoggingFilter.set("user_id", user_id)
-            GlobalExtraLoggingFilter.set("job_id", job_id)
-        else:  # executors started from Flask, CLI ...
-            # TODO: This code path probably violates the GlobalExtraLoggingFilter constraint of
-            #       only using it for global/immutable context data, and might start failing
-            #       if GlobalExtraLoggingFilter starts being more picky about that constraint.
-            GlobalExtraLoggingFilter.set("user_id", user_id)
-            GlobalExtraLoggingFilter.set("req_id", request_id)
-
-        logging_config = get_logging_config(
-            root_handlers=[LOG_HANDLER_STDERR_JSON if ConfigParams().is_kube_deploy else LOG_HANDLER_FILE_JSON],
-            loggers={
-                "openeo": {"level": "DEBUG"},
-                "openeo_driver": {"level": "DEBUG"},
-                "openeogeotrellis": {"level": "DEBUG"},
-                "kazoo": {"level": "WARN"},
-                "cropsar": {"level": "DEBUG"},
-            },
-            context=LOGGING_CONTEXT_BATCH_JOB,
-            root_level=os.environ.get("OPENEO_LOGGING_THRESHOLD", "INFO"),
-        )
-        setup_logging(logging_config)
-
-    decorator = on_first_time(partial(setup_context_aware_logging,
-                                      user_id=FlaskUserIdLogging.get_user_id(),
-                                      request_id=FlaskRequestCorrelationIdLogging.get_request_id()))
-
-    return decorator(f)
+    return wrapper
 
 
 def drop_empty_from_aggregate_polygon_result(result: dict):
@@ -497,31 +519,34 @@ def drop_empty_from_aggregate_polygon_result(result: dict):
     return {k: v for (k, v) in result.items() if not all(x == [] for x in v)}
 
 
-def temp_csv_dir(message: str = "n/a") -> str:
-    """Create (temporary) work directory for CSV output"""
-    # TODO: make this more generic for other file types too
-    parent_dir = None
-    for candidate in [
-        # TODO: this should come from config instead of trying to detect it
-        "/data/projects/OpenEO/timeseries",
-        "/shared_pod_volume",
-        # TODO: also allow unit tests to inject `tmp_path` based parent here?
-        # TODO: also use batch job specific parent candidate?
-    ]:
-        if Path(candidate).exists():
-            parent_dir = candidate
-            break
-    from datetime import datetime
-    timestamp = datetime.today().strftime('%Y%m%d_%H%M')
-    temp_dir = tempfile.mkdtemp(prefix=f"{timestamp}_timeseries_", suffix="_csv", dir=parent_dir)
+def temp_shared_dir(prefix: str = "openeo_", suffix: str = "", message: str = "n/a") -> str:
+    """
+    Create (temporary) work directory on storage that is shared between driver and executors (if available),
+    e.g. for output written by executors that has to be picked up by the driver.
+    The parent directory is the first existing one of the `shared_temp_parent_candidates` backend config.
+    Falls back on the default system temp dir (e.g. for local mode or unit tests).
+    """
+    # TODO: also use batch job specific parent candidate?
+    candidates = get_backend_config().shared_temp_parent_candidates
+    parent_dir = next((candidate for candidate in candidates if Path(candidate).exists()), None)
+    if parent_dir is None:
+        logger.info(f"No shared temp parent dir found (candidates {candidates}), using system default.")
+
+    timestamp = datetime.datetime.today().strftime("%Y%m%d_%H%M")
+    temp_dir = tempfile.mkdtemp(prefix=f"{timestamp}_{prefix}", suffix=suffix, dir=parent_dir)
     try:
         os.chmod(temp_dir, 0o777)
-    except PermissionError as e:
+    except PermissionError:
         logger.warning(
             f"Got permission error while setting up temp dir: {str(temp_dir)}, but will try to continue."
         )
-    logger.info(f"Created temp csv dir {temp_dir!r}: {message}")
+    logger.info(f"Created temp shared dir {temp_dir!r}: {message}")
     return temp_dir
+
+
+def temp_csv_dir(message: str = "n/a") -> str:
+    """Create (temporary) work directory for CSV output"""
+    return temp_shared_dir(prefix="timeseries_", suffix="_csv", message=message)
 
 
 def json_write(

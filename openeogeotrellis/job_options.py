@@ -69,6 +69,7 @@ class JobOptions:
     python_memory: str = field(
         default=get_backend_config().default_python_memory,
         metadata={
+            "performance": True,
             "description": "Setting to specifically limit the memory used by python on a worker. "
             "Typical processes that use python-memory are UDF's, sar_backscatter or Sentinel 3 data loading. "
             "Leaving this setting empty will allow Python to use almost all of the executor-memoryOverhead, but may lead to unclear error messages when the memory limit is reached."
@@ -103,6 +104,16 @@ class JobOptions:
             "Increasing this can inflate costs, while not necessarily improving performance! "
             "Decreasing this can increase cost efficiency but will make your job slower. "
             "When not specified, the backend may determine the most appropriate value automatically.",
+        },
+    )
+    min_executors: int = field(
+        default=get_backend_config().default_min_executors,
+        metadata={
+            "performance": True,
+            "description": "The minimum number of workers kept assigned to the job, even when idle. Should not exceed max-executors. "
+            "Should rarely be changed. "
+            "Increasing this can inflate costs. When not specified, a backend default is used.",
+            "minimum": 0,
         },
     )
     executor_threads_jvm: int = field(
@@ -225,6 +236,13 @@ class JobOptions:
                 code="InvalidLogLevel",
                 status_code=400,
                 message=f"Invalid log level {self.log_level}. Should be one of 'debug', 'info', 'warning' or 'error'.",
+            )
+
+        if not (0 <= int(self.min_executors) <= int(self.max_executors)):
+            raise OpenEOApiException(
+                code="InvalidMinExecutors",
+                status_code=400,
+                message=f"Invalid min-executors {self.min_executors!r}: should be between 0 and max-executors ({self.max_executors}).",
             )
 
         python_memory = 0 if self.python_memory == JOB_OPTION_DISABLE else byte_string_as(self.python_memory or "0b")

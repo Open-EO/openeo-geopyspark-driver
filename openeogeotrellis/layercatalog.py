@@ -320,8 +320,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                     if flatten_eqs else all_properties)
 
         def accumulo_pyramid():
-            pyramidFactory = jvm.org.openeo.geotrellisaccumulo.PyramidFactory("hdp-accumulo-instance",
-                                                                              ','.join(ConfigParams().zookeepernodes))
+            pyramidFactory = jvm.org.openeo.geotrellisaccumulo.PyramidFactory(
+                "hdp-accumulo-instance", ",".join(get_backend_config().zookeeper_hosts)
+            )
             if layer_source_info.get("split", False):
                 pyramidFactory.setSplitRanges(True)
 
@@ -601,7 +602,7 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                             f"Sentinel Hub credentials for alias '{sentinel_hub_client_alias}' are not configured."
                         )
 
-                    zookeeper_connection_string = ','.join(ConfigParams().zookeepernodes)
+                    zookeeper_connection_string = ",".join(get_backend_config().zookeeper_hosts)
                     zookeeper_access_token_path = f"/openeo/rlguard/access_token_{sentinel_hub_client_alias}"
 
                     pyramid_factory = jvm.org.openeo.geotrellissentinelhub.PyramidFactory.withoutGuardedRateLimiting(
@@ -693,6 +694,16 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
             )
             return create_pyramid(factory)
 
+
+        if layer_source_type == "creodias-s1-backscatter":
+            #TODO future: gradually replace orfeo by stac based implementation, migrate away from special case handling
+            _sar_args = _get_sar_backscatter_arguments(load_params=load_params, env=env)
+            if (
+                "gamma0" in (_sar_args.coefficient or "")
+                or _sar_args.local_incidence_angle
+                or str(_sar_args.options.get("implementation_version", "2")) == "3"
+            ):
+                layer_source_type = "stac"
 
         if layer_source_type == 'file-s2':
             pyramid = file_s2_pyramid()

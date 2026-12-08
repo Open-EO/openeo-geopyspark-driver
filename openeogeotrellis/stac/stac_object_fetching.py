@@ -32,7 +32,7 @@ from openeogeotrellis.integrations.stac import ResilientStacIO
 logger = logging.getLogger(__name__)
 
 STAC_API_BACKOFF_FACTOR = 2
-STAC_API_RETRY_TOTAL = 25
+STAC_API_RETRY_TOTAL = 10
 STAC_API_MINIMUM_BACKOFF_SECONDS = 1
 STAC_API_MAXIMUM_BACKOFF_SECONDS = 240
 REQUESTS_TIMEOUT_SECONDS = 60
@@ -62,7 +62,29 @@ class JitteredRetry(Retry):
 
     - No Retry-After header: full jitter (random in [0, base_backoff])
     - Retry-After header present: respects it as a minimum with full jitter
+    - No Retry-After but X-RateLimit-Reset header present (e.g. CDSE STAC on 429):
+      uses that as Retry-After
     """
+
+    def get_retry_after(self, response) -> Optional[float]:
+        retry_after = super().get_retry_after(response)
+        if retry_after is None and response is not None and response.status == 429:
+            retry_after = self._parse_ratelimit_reset(response.headers.get("X-RateLimit-Reset"))
+        return retry_after
+
+    @staticmethod
+    def _parse_ratelimit_reset(value: Optional[str]) -> Optional[float]:
+        if not value:
+            return None
+        try:
+            # Header can be repeated (e.g. one per rate limit window): wait for the longest.
+            seconds = max(float(v) for v in value.split(","))
+        except ValueError:
+            return None
+        if seconds > 1e9:
+            # Some APIs use an epoch timestamp instead of delta-seconds.
+            seconds -= time.time()
+        return max(0.0, seconds)
 
     def get_backoff_time(self) -> float:
         base = min(super().get_backoff_time(), STAC_API_MAXIMUM_BACKOFF_SECONDS)
@@ -79,6 +101,20 @@ class JitteredRetry(Retry):
         return False
 
 
+def stac_requests_session() -> requests.Session:
+    """`requests.Session` with STAC API retry behavior (`JitteredRetry`, honoring Retry-After)."""
+    retry = JitteredRetry(
+        total=STAC_API_RETRY_TOTAL,
+        backoff_factor=STAC_API_BACKOFF_FACTOR,
+        status_forcelist={429, 500, 502, 503, 504},
+    )
+    adapter = requests.adapters.HTTPAdapter(max_retries=retry)
+    session = requests.Session()
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
 def await_stac_object(
     url: str,
     *,
@@ -88,16 +124,7 @@ def await_stac_object(
     stac_io: Optional[pystac.stac_io.StacIO] = None,
 ) -> STACObject:
     if stac_io is None:
-        retry = JitteredRetry(
-            total=STAC_API_RETRY_TOTAL,
-            backoff_factor=STAC_API_BACKOFF_FACTOR,
-            status_forcelist={429, 500, 502, 503, 504},
-        )
-        adapter = requests.adapters.HTTPAdapter(max_retries=retry)
-        session = requests.Session()
-        session.mount("http://", adapter)
-        session.mount("https://", adapter)
-        stac_io = ResilientStacIO(session)
+        stac_io = ResilientStacIO(stac_requests_session())
 
     while True:
         stac_object = pystac.read_file(href=url, stac_io=stac_io)
@@ -124,4 +151,3 @@ def await_stac_object(
         time.sleep(poll_interval_seconds)
 
     return stac_object
-

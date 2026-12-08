@@ -192,6 +192,13 @@ def test_soft_errors_arg_out_of_range(value):
         JobOptions.from_dict({"soft-errors": value}).soft_errors_arg()
 
 
+@pytest.mark.parametrize("min_executors", [-1, 11])
+def test_invalid_min_executors(min_executors):
+    with pytest.raises(OpenEOApiException, match="Invalid min-executors") as exc:
+        JobOptions.from_dict({"min-executors": min_executors, "max-executors": 10}).validate()
+    assert exc.value.status_code == 400
+
+
 def test_list_options_k8s():
     options = K8SOptions.list_options(public_only=False)
     assert_listing_shared_options(options)

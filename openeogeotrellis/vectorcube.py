@@ -2,6 +2,7 @@ import glob
 import json
 import logging
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Optional, Callable, List, Tuple
@@ -17,7 +18,8 @@ from openeo_driver.datacube import SupportsRunUdf
 from openeo_driver.save_result import AggregatePolygonResultCSV, JSONResult
 from openeo_driver.utils import EvalEnv
 
-from openeogeotrellis.util.audience_logging import user_code_log_context
+from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup
+from openeogeotrellis.util.audience_logging import user_code_log_context, user_facing_log_context
 from openeogeotrellis.utils import ensure_executor_logging
 
 _log = logging.getLogger(__name__)
@@ -37,6 +39,14 @@ class AggregateSpatialResultCSV(AggregatePolygonResultCSV, SupportsRunUdf):
     # TODO: move AggregatePolygonResultCSV to openeo-geopyspark-driver and merge with AggregateSpatialResultCSV
     # TODO: eliminate/simplify SaveResult class hierarchy instead of adding to it (https://github.com/Open-EO/openeo-python-driver/issues/149)
     # TODO: Move loading from CSV to a factory class method and allow creating an instance from something else too (inline data, netcdf, ...)
+
+    def __init__(self, csv_dir, regions, metadata=None, *, cleanup: bool = False):
+        """
+        :param cleanup: remove `csv_dir` when this result is no longer referenced (see `DirectoryCleanup`).
+            Only for directories created for this result.
+        """
+        super().__init__(csv_dir, regions=regions, metadata=metadata)
+        self._cleanup = DirectoryCleanup(csv_dir) if cleanup else None
 
     def supports_udf(self, udf: str, runtime:str="Python") -> bool:
         udf_globals = _load_udf_module(udf)
@@ -134,7 +144,8 @@ class AggregateSpatialResultCSV(AggregatePolygonResultCSV, SupportsRunUdf):
             for v in values:
                 bands_df[v] = pd.to_numeric(bands_df[v], errors="ignore")
 
-            processed = udf_function(bands_df)
+            with user_facing_log_context():
+                processed = udf_function(bands_df)
 
             # Post-process UDF output
             if isinstance(processed, (int, float, str)):
@@ -208,7 +219,8 @@ class AggregateSpatialResultCSV(AggregatePolygonResultCSV, SupportsRunUdf):
                 structured_data_list=[structured_data], user_context=context
             )
             # Apply UDF function
-            processed = udf_function(udf_data)
+            with user_facing_log_context():
+                processed = udf_function(udf_data)
 
             # Post-process UDF output
             if isinstance(processed, openeo.udf.UdfData):
@@ -247,8 +259,8 @@ class AggregateSpatialResultParquet(AggregateSpatialResultCSV):
     so all CSV based functionality (data access, save_result, run_udf) is reused.
     """
 
-    def __init__(self, parquet_dir, regions, metadata=None):
-        super().__init__(parquet_dir, regions=regions, metadata=metadata)
+    def __init__(self, parquet_dir, regions, metadata=None, *, cleanup: bool = False):
+        super().__init__(parquet_dir, regions=regions, metadata=metadata, cleanup=cleanup)
         self._converted = False
 
     def _convert_to_csv(self):
@@ -290,5 +302,9 @@ class AggregateSpatialResultInMemory(AggregateSpatialResultCSV):
         if "date" in df.columns:
             df["date"] = pd.to_datetime(df["date"], utc=True)
         csv_dir = tempfile.mkdtemp(prefix="aggregate_spatial_in_memory_")
-        df.to_csv(os.path.join(csv_dir, "in_memory.csv"), index=False)
-        super().__init__(csv_dir, regions=regions, metadata=metadata)
+        try:
+            df.to_csv(os.path.join(csv_dir, "in_memory.csv"), index=False)
+        except BaseException:
+            shutil.rmtree(csv_dir, ignore_errors=True)
+            raise
+        super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True)

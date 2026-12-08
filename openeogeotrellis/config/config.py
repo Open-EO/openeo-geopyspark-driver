@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import logging
 import os
 from pathlib import Path
 from typing import List, Optional, Union, Dict
@@ -15,6 +16,7 @@ from openeo_driver.util.auth import ClientCredentials
 from openeo_driver.utils import smart_bool
 
 from openeogeotrellis import get_backend_version
+from openeogeotrellis.config.job_option_tuning import JobOptionTuner, validate_disjoint_tuners
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.config.integrations.calrissian_config import CalrissianConfig
 
@@ -24,6 +26,8 @@ from openeogeotrellis.deploy import (
     build_gps_backend_deploy_metadata,
     find_geotrellis_jars,
 )
+
+_log = logging.getLogger(__name__)
 
 
 def _default_capabilities_deploy_metadata() -> dict:
@@ -98,9 +102,24 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # Intermediate file format of `aggregate_spatial` results: "csv" (default) or "parquet".
     aggregate_spatial_output_format: str = "csv"
 
+    # Where the JVM writes the intermediate `aggregate_spatial` output:
+    # "file" (default): a directory on the local/shared volume,
+    # "distributed": a directory below `aggregate_spatial_distributed_output_root` on the Spark filesystem
+    # (no shared volume needed), which is fetched through Spark (using its `fs.s3a.*` configuration) and cleaned up.
+    # The driver-local directories with the result are removed when the result is no longer used.
+    aggregate_spatial_output_filesystem: str = "file"
+
+    # Root (URI) for "distributed" `aggregate_spatial` output, e.g. "s3a://openeo-tmp/aggregate_spatial".
+    aggregate_spatial_distributed_output_root: Optional[str] = None
+
     # `aggregate_spatial` with at most this number of polygons collects the result in memory
     # instead of writing files (0 disables).
     aggregate_spatial_in_memory_max_polygons: int = 0
+
+    # TODO: eliminate hardcoded VITO/Terrascope specific defaults?
+    shared_temp_parent_candidates: List[str] = attrs.Factory(
+        lambda: ["/data/projects/OpenEO/timeseries", "/shared_pod_volume"]
+    )
 
     setup_kerberos_auth: bool = not _is_kube_deploy
 
@@ -160,6 +179,10 @@ class GpsBackendConfig(OpenEoBackendConfig):
     #   for synchronous processing. Can they be eliminated?
     default_usage_cpu_seconds: float = 1.5 * 3600
     default_usage_byte_seconds: float = 3 * 1024 * 1024 * 1024 * 3600
+    # Usage charged by the job tracker for a finished batch job when Prometheus has no CPU or memory usage for it
+    # (e.g. very short-lived pods).
+    job_tracker_fallback_usage_cpu_seconds: float = 0.5 * 3600
+    job_tracker_fallback_usage_byte_seconds: float = 1.5 * 1024 * 1024 * 1024 * 3600
     report_usage_sentinelhub_pus: bool = True
     batch_job_base_fee_credits: Optional[float] = None
     use_new_billing_system: bool = False
@@ -267,15 +290,51 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     default_max_executors: int = 100
 
-    # More small_job_* info here: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
-    # Empty dict disables (default). E.g. `{"max-executors": 5}`.
-    # On Kubernetes, keep max-executors >= minExecutors (2) of the SparkApplication.
-    small_job_options: dict = attrs.Factory(dict)
-    small_job_max_nodes: int = 5
-    small_job_max_estimated_input_pixel: float = 1_000_000
-    # Only collections that are very reliable can get the small_job_options.
-    # E.g. `["SENTINEL2_L2A", "COPERNICUS_30"]`.
-    small_job_included_collections: List[str] = attrs.Factory(list)
+    """
+    The default minimum number of executors for batch jobs (Spark dynamic allocation).
+    """
+    default_min_executors: int = 2
+
+    """
+    Automatic tuning of performance related job options (see `openeogeotrellis.job_option_tuning`).
+    Only the listed tuners are enabled (empty list: no tuning), each configured through its own settings
+    (see `openeogeotrellis.config.job_option_tuning`). Tuners must own disjoint job options.
+
+    Example:
+
+        from openeogeotrellis.config.job_option_tuning import (
+            BACKEND_DEFAULT, MaxExecutorsTuner, MemoryTuner, ResourceHints, SmallJobCriteria,
+        )
+
+        small_job = SmallJobCriteria(
+            max_nodes=5,
+            max_estimated_input_pixel=1_000_000,
+            included_collections=["SENTINEL2_L2A", "COPERNICUS_30"],
+        )
+        config = GpsBackendConfig(
+            ...,
+            job_option_tuners=[
+                MaxExecutorsTuner(small_job=small_job, max_executors=5),
+                MemoryTuner(
+                    small_job=small_job,
+                    executor_memory="1400m",
+                    min_executor_memory_overhead="600m",
+                    process_hints={
+                        "run_udf": ResourceHints(uses_python=True),
+                        "predict_onnx": ResourceHints(min_executor_memory_overhead=BACKEND_DEFAULT),
+                    },
+                    data_source_type_hints={"file-s3": ResourceHints(uses_python=True)},
+                ),
+            ],
+        )
+    """
+    job_option_tuners: List[JobOptionTuner] = attrs.field(factory=list, validator=validate_disjoint_tuners)
+
+    # Deprecated and ignored, replaced by `job_option_tuners`.
+    small_job_options: Optional[dict] = None
+    small_job_max_nodes: Optional[int] = None
+    small_job_max_estimated_input_pixel: Optional[float] = None
+    small_job_included_collections: Optional[List[str]] = None
 
     default_driver_memory: str = "8G"
 
@@ -445,9 +504,6 @@ class GpsBackendConfig(OpenEoBackendConfig):
     credit_check: CreditCheck = AlwaysAllowCreditCheck()
 
     credit_check_name: str = "AlwaysAllowCreditCheck"
-
-    # (Experimental) how job-local asset references should be encoded
-    job_local_href_format: Optional[str] = "s3" if _is_kube_deploy else None
 
 
 def get_zookeeper_auth_data(config: GpsBackendConfig) -> list:
