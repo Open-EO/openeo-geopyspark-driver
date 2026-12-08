@@ -303,7 +303,7 @@ def _fix_sentinel1_rfi_product_href(href: str) -> str:
     """
     fixed = re.sub(r"/annotation/rfi/rfi-([^/]+)$", r"/annotation/\1", href)
     if fixed != href:
-        logger.debug(f"Fixed RFI product annotation href {href!r} -> {fixed!r}")
+        logger.debug(f"load_stac + sar_backscatter: Fixed RFI product annotation href {href!r} -> {fixed!r}")
     return fixed
 
 
