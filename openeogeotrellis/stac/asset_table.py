@@ -20,6 +20,7 @@ import enum
 import logging
 import os
 import re
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlparse
@@ -301,7 +302,10 @@ def _fix_sentinel1_rfi_product_href(href: str) -> str:
     Some (e.g. Planetary Computer, newer Sentinel-1C) `schema-product-*` assets wrongly point to the RFI annotation
     (`.../annotation/rfi/rfi-iw-vv.xml`) instead of the product annotation (`.../annotation/iw-vv.xml`).
     """
-    fixed = re.sub(r"/annotation/rfi/rfi-([^/]+)$", r"/annotation/\1", href)
+    # Only touch the path: a signed (e.g. Planetary Computer SAS) query string can contain "/" characters.
+    parts = urllib.parse.urlsplit(href)
+    fixed_path = re.sub(r"/annotation/rfi/rfi-([^/]+)$", r"/annotation/\1", parts.path)
+    fixed = urllib.parse.urlunsplit(parts._replace(path=fixed_path))
     if fixed != href:
         logger.debug(f"load_stac + sar_backscatter: Fixed RFI product annotation href {href!r} -> {fixed!r}")
     return fixed
