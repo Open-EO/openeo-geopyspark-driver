@@ -303,6 +303,10 @@ def _prepare_context(
             item_collection_path = Path(job_dir) / get_stac_item_collection_filename(pg_node_id=pg_node_id)
             item_collection.to_file(path=item_collection_path)
 
+        # The JVM sar_backscatter (v3) implementation recognizes Sentinel-1 GRD items through
+        # their product/calibration/noise annotation assets, which are not band assets and must be passed explicitly.
+        include_sar_annotation_assets = load_params.sar_backscatter is not None
+
         asset_table: AssetTable = build_asset_table(
             item_collection=item_collection,
             band_selection=band_selection,
@@ -311,6 +315,7 @@ def _prepare_context(
             pixel_value_scaling_mode=pixel_value_scaling_mode,
             use_raw_asset_href=use_raw_asset_href,
             feature_flags=feature_flags,
+            include_sar_annotation_assets=include_sar_annotation_assets,
         )
         resolution_tracker = asset_table.resolution_tracker
         observed_epsgs = asset_table.observed_epsgs

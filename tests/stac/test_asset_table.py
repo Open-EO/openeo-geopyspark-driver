@@ -41,6 +41,7 @@ def _build(item, *, band_selection=None, available_band_names=None, feature_flag
         pixel_value_scaling_mode=kwargs.pop("pixel_value_scaling_mode", PixelValueScalingMode.NO_SCALING),
         use_raw_asset_href=kwargs.pop("use_raw_asset_href", False),
         feature_flags=feature_flags or {},
+        include_sar_annotation_assets=kwargs.pop("include_sar_annotation_assets", False),
     )
 
 
@@ -554,3 +555,33 @@ class TestBuildAssetTable:
         )
         asset_table = _build(item, use_raw_asset_href=True)
         assert asset_table.items[0].links[0].href == "https://stac.test/B02.tif"
+
+
+class TestSarAnnotationAssets:
+    ASSETS = {
+        "vv": {"href": "https://example.test/iw-vv.tiff", "roles": ["data"]},
+        "vh": {"href": "https://example.test/iw-vh.tiff", "roles": ["data"]},
+        "schema-calibration-vv": {"href": "https://example.test/cal-vv.xml", "roles": ["metadata"]},
+        "schema-noise-vv": {"href": "https://example.test/noise-vv.xml", "roles": ["metadata"]},
+        "schema-product-vv": {"href": "https://example.test/annotation/rfi/rfi-iw-vv.xml", "roles": ["metadata"]},
+        "schema-product-vh": {"href": "https://example.test/annotation/iw-vh.xml", "roles": ["metadata"]},
+    }
+
+    @pytest.mark.parametrize(
+        ["include", "expected"],
+        [(False, []), (True, ["schema-calibration-vv", "schema-noise-vv", "schema-product-vh", "schema-product-vv"])],
+    )
+    def test_annotation_links(self, include, expected):
+        table = _build(
+            _item(assets=self.ASSETS), band_selection=["vv", "vh"], include_sar_annotation_assets=include
+        )
+        (item,) = table.items
+        assert sorted(l.asset_id for l in item.links) == ["vh", "vv"]
+        assert sorted(l.asset_id for l in item.metadata_links) == expected
+        hrefs = {l.asset_id: l.href for l in item.metadata_links}
+        assert hrefs.get("schema-product-vv", "https://example.test/annotation/iw-vv.xml") == (
+            "https://example.test/annotation/iw-vv.xml"
+        )
+        assert hrefs.get("schema-product-vh", "https://example.test/annotation/iw-vh.xml") == (
+            "https://example.test/annotation/iw-vh.xml"
+        )
