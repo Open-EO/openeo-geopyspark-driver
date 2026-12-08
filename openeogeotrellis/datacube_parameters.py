@@ -8,7 +8,6 @@ from openeogeotrellis._backend import post_dry_run
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
-from openeogeotrellis.zarr_sharding import ZarrShardingNotPossible
 
 logger = logging.getLogger(__name__)
 
@@ -41,27 +40,12 @@ def create(load_params: LoadParameters, env: EvalEnv, jvm: JVMView):
     )
 
     # TODO: undocumented feature flag "global_bounds"
-    global_extent = None
     if feature_flags.get("global_bounds", True):
-        if global_extent := post_dry_run.get_global_extent(load_params=load_params, env=env):
-            logger.debug(
-                f"Setting global extent {global_extent} on DataCubeParameters for load with "
-                f"spatial_extent={load_params.spatial_extent}, temporal_extent={load_params.temporal_extent}, "
-                f"bands={load_params.bands}"
-            )
+        if ge := post_dry_run.get_global_extent(load_params=load_params, env=env):
+            logger.debug(f"setGlobalExtent with {ge=}")
             datacubeParams.setGlobalExtent(
-                float(global_extent.west),
-                float(global_extent.south),
-                float(global_extent.east),
-                float(global_extent.north),
-                str(global_extent.crs),
+                float(ge.west), float(ge.south), float(ge.east), float(ge.north), str(ge.crs)
             )
-
-    if env.get(EVAL_ENV_KEY.ZARR_SHARD):
-        # All shards of a Zarr output have to be chunked on the same grid: it can not depend on the shard.
-        if not global_extent:
-            raise ZarrShardingNotPossible("no global extent to base a common chunk grid on")
-        datacubeParams.setFixedLayout(True)
 
     single_level = env.get(EVAL_ENV_KEY.PYRAMID_LEVELS, "all") != "all"
     if single_level:
