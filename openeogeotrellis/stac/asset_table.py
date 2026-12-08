@@ -470,6 +470,7 @@ def build_asset_table(
             # Sentinel-1 GRD product/calibration/noise annotations, needed by the `sar_backscatter` implementation
             if include_sar_annotation_assets and asset_id.lower().startswith(_SAR_ANNOTATION_ASSET_PREFIXES):
                 asset_href = get_best_url(asset, with_vsis3=False, preferred_url_prefix=preferred_url_prefix)
+                # TODO: workaround for bug in planetary computer metadata
                 if asset_id.lower().startswith("schema-product"):
                     asset_href = _fix_sentinel1_rfi_product_href(asset_href)
                 opensearch_stats["links"] += 1
