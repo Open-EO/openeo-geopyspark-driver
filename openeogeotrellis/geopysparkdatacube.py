@@ -72,7 +72,7 @@ from openeogeotrellis.utils import (
     normalize_temporal_extent,
 )
 from openeogeotrellis.udf import run_udf_code
-from openeogeotrellis.util.audience_logging import user_facing_log_context
+from openeogeotrellis.util.audience_logging import user_code_log_context
 from openeogeotrellis._version import __version__ as softwareversion
 from openeogeotrellis.vectorcube import (
     AggregateSpatialResultCSV,
@@ -84,6 +84,18 @@ from openeogeotrellis.vectorcube import (
 _log = logging.getLogger(__name__)
 
 SpatialExtent = collections.namedtuple("SpatialExtent", ["top", "bottom", "right", "left", "height", "width"])
+
+
+def _run_apply_metadata_udf(udf_code: str, metadata: GeopysparkCubeMetadata, context: dict) -> GeopysparkCubeMetadata:
+    """Run the `apply_metadata` function of a UDF (in an executor), with user-facing logging."""
+    from openeo.udf.run_code import load_module_from_string
+
+    with user_code_log_context(_log, "run_udf: apply_metadata failed"):
+        module = load_module_from_string(udf_code)
+        functions = [(k, v) for (k, v) in module.items() if callable(v) and k == "apply_metadata"]
+        if not functions:
+            raise ValueError("run_udf: apply_metadata function not found in the provided code.")
+        return functions[0][1](metadata, context)
 
 def callsite(func):
     def try_str(f):
@@ -1362,17 +1374,7 @@ class GeopysparkDataCube(DriverDataCube):
 
         @ensure_executor_logging
         def get_metadata(x):
-            from openeo.udf.run_code import load_module_from_string
-            with user_facing_log_context():
-                module = load_module_from_string(udf_code)
-            functions = list([(k, v) for (k, v) in module.items() if callable(v) and k == "apply_metadata"])
-            if len(functions)>=1:
-                apply_metadata_func = functions[0][1]
-                with user_facing_log_context():
-                    transformed_metadata = apply_metadata_func(metadata,context)
-                return transformed_metadata
-            else:
-                raise ValueError("run_udf: apply_metadata function not found in the provided code.")
+            return _run_apply_metadata_udf(udf_code, metadata, context)
         metadata_list = pysc.parallelize([0]).map(get_metadata).collect()
         result_metadata: GeopysparkCubeMetadata = metadata_list[0]
 
