@@ -22,7 +22,7 @@ import openeogeotrellis.integrations.freeipa
 from openeo_driver.views import OPENEO_API_VERSION_DEFAULT
 from openeogeotrellis import sentinel_hub
 from openeogeotrellis.config import get_backend_config
-from openeogeotrellis.job_options import JobOptions
+from openeogeotrellis.job_options import JOB_OPTION_DISABLE, JobOptions
 from openeogeotrellis.udf import UDF_PYTHON_DEPENDENCIES_ARCHIVE_NAME, UDF_PYTHON_DEPENDENCIES_FOLDER_NAME
 from openeogeotrellis.udf.udf_runtime_images import UdfRuntimeImageRepository
 from openeogeotrellis.util.byteunit import byte_string_as
@@ -232,6 +232,9 @@ class BatchJobSubmitArgs:
     executor_stack_size: str
     """JVM thread stack size for executors (e.g., '4m'). Passed as `-Xss` to `spark.executor.extraJavaOptions`."""
 
+    min_executors: str
+    """Minimum number of dynamic executors for the job, e.g. "2". Empty string: use the default of the submit script."""
+
     def to_args_list(self) -> List[str]:
         """Convert the dataclass to a list of string arguments for subprocess."""
         return [
@@ -279,6 +282,7 @@ class BatchJobSubmitArgs:
             self.yarn_container_runtime_docker_client_config,
             self.max_result_size,
             self.executor_stack_size,
+            self.min_executors,
         ]
 
 
@@ -528,13 +532,18 @@ class YARNBatchJobRunner:
                 docker_mounts=docker_mounts,
                 udf_python_dependencies_archive_path=str(job_work_dir / UDF_PYTHON_DEPENDENCIES_ARCHIVE_NAME),
                 propagatable_web_app_driver_envars=os.environ.get("OPENEO_PROPAGATABLE_WEB_APP_DRIVER_ENVARS", ""),
-                python_max_memory=str(byte_string_as(options.python_memory)) if options.python_memory else "-1",
+                python_max_memory=(
+                    str(byte_string_as(options.python_memory))
+                    if options.python_memory and options.python_memory != JOB_OPTION_DISABLE
+                    else "-1"
+                ),
                 spark_eventlog_dir=backend_config.batch_spark_eventlog_dir,
                 spark_history_fs_logdirectory=backend_config.batch_spark_history_fs_logdirectory,
                 spark_yarn_historyserver_address=backend_config.batch_spark_yarn_historyserver_address,
                 yarn_container_runtime_docker_client_config=backend_config.batch_yarn_container_runtime_docker_client_config,
                 max_result_size=max_result_size,
                 executor_stack_size=backend_config.default_executor_stack_size,
+                min_executors=str(options.min_executors),
             )
             args = submit_args.to_args_list()
 

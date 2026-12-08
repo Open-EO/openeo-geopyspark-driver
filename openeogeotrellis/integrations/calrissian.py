@@ -224,7 +224,9 @@ class CwLSource:
         yaml_parsed = list(yaml.safe_load_all(self._cwl))[0]
         if "$graph" in yaml_parsed:
             docs = yaml_parsed["$graph"]
-            return next((d for d in docs if d.get("id") == "main"), docs[-1] if docs else None)
+            # Packed CWL (e.g. `cwltool --pack`) uses "#main" as id.
+            # TODO: Can this be done with cwltool.load_tool() but that would require 25-55Mb of dependancies.
+            return next((d for d in docs if d.get("id") in ("main", "#main")), docs[-1] if docs else None)
         return yaml_parsed
 
     def get_input_type(self, input_name: str):
@@ -239,7 +241,15 @@ class CwLSource:
         if isinstance(inputs, dict):
             input_spec = inputs.get(input_name)
         elif isinstance(inputs, list):
-            input_spec = next((i for i in inputs if isinstance(i, dict) and i.get("id") == input_name), None)
+            # In packed CWL, input ids are prefixed with the process id (e.g. "#main/input_name").
+            input_spec = next(
+                (
+                    i
+                    for i in inputs
+                    if isinstance(i, dict) and str(i.get("id", "")).lstrip("#").split("/")[-1] == input_name
+                ),
+                None,
+            )
         else:
             return None
         if isinstance(input_spec, dict):
@@ -383,6 +393,7 @@ class CalrissianJobLauncher:
     """
 
     _POD_ANNOTATIONS = {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}
+    _STAGE_JOB_ARG_CHUNK_SIZE = 64 * 1024
 
     # Hard code given the small but predictable requirements
     _HARD_CODED_STAGE_JOB_RESOURCES = {
@@ -585,7 +596,17 @@ class CalrissianJobLauncher:
             image_pull_policy="IfNotPresent",  # Avoid 'Always' as artifactory might be down.
             security_context=self._security_context,
             command=["/bin/sh"],
-            args=["-c", f"set -euxo pipefail; echo '{cwl_serialized}' | base64 -d > {cwl_path}"],
+            # A single argument can not exceed MAX_ARG_STRLEN (128KiB) on Linux.
+            # The max CWL size is already capped by the max process graph size
+            args=[
+                "-c",
+                f'set -euxo pipefail; printf "%s" "$@" | base64 -d > {cwl_path}',
+                "sh",
+                *(
+                    cwl_serialized[i : i + self._STAGE_JOB_ARG_CHUNK_SIZE]
+                    for i in range(0, len(cwl_serialized), self._STAGE_JOB_ARG_CHUNK_SIZE)
+                ),
+            ],
             volume_mounts=[
                 kubernetes.client.V1VolumeMount(
                     name=self._volume_input.name, mount_path=self._volume_input.mount_path, read_only=False

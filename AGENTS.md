@@ -18,6 +18,33 @@ please follow the guidance below.
   per the existing [Keep a Changelog](https://keepachangelog.com)
   format used in that file.
   Append new entries at the *bottom* of the section, not the top.
+  Keep entries short: a single concise line, ideally with a link to the related issue.
+
+### Key dependencies
+
+This project interfaces with Scala code maintained on the develop branch of https://github.com/Open-EO/openeo-geotrellis-extensions/
+OpenEO functionality that is agnostic to the underlying processing engine is 
+implemented in https://github.com/Open-EO/openeo-python-driver.
+
+### Technical documentation
+
+Technical documentation is maintained in the `docs/` folder. This includes relevant
+information for grounding of implementation plans. 
+
+Important design decisions can be elaborated in this documentation.
+
+### Key dependencies
+
+This project interfaces with Scala code maintained on the develop branch of https://github.com/Open-EO/openeo-geotrellis-extensions/
+OpenEO functionality that is agnostic to the underlying processing engine is 
+implemented in https://github.com/Open-EO/openeo-python-driver.
+
+### Technical documentation
+
+Technical documentation is maintained in the `docs/` folder. This includes relevant
+information for grounding of implementation plans. 
+
+Important design decisions can be elaborated in this documentation.
 
 ## Scope of changes
 
