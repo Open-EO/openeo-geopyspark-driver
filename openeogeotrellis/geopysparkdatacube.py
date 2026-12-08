@@ -650,6 +650,7 @@ class GeopysparkDataCube(DriverDataCube):
         node_id: Optional[str] = None,
         temporal_window_size: Optional[relativedelta] = None,
         temporal_window_overlap: Optional[relativedelta] = None,
+        squeeze_single_time_step: bool = False,
     ) -> "GeopysparkDataCube":
         """
         Group tiles by SpatialKey, then apply a Python function to every group of tiles.
@@ -658,6 +659,8 @@ class GeopysparkDataCube(DriverDataCube):
             of this size (see `openeogeotrellis.util.temporal_windows`), instead of the full time dimension.
         :param temporal_window_overlap: Extend each temporal window with this duration on both sides.
             The UDF results are cropped to the window again, and windows without data of their own produce no output.
+        :param squeeze_single_time_step: Pass groups with a single time step to the UDF without temporal dimension
+            (with the instant in the "t" attribute, like `apply_tiles`), and label the result with that instant.
         :return: The original data cube with its tiles transformed by the function.
         """
 
@@ -706,26 +709,39 @@ class GeopysparkDataCube(DriverDataCube):
                 return []
             # Sort by instant
             tile_list.sort(key=lambda tup: tup[0].instant)
-            dates = map(lambda t: t[0].instant, tile_list)
-            arrays = list(map(lambda t: t[1].cells, tile_list))
-
-            #check if all elements in arrays have the same shape, if not, log a warning and create a new list retaining only elements with most common shape
-            shapes = [a.shape for a in arrays]
-            most_common_shape = max(set(shapes), key=shapes.count)
-            if len(set(shapes)) > 1:
-                _log.warning(f"run_udf: Not all tiles have the same shape. Shapes found: {set(shapes)}. Only using tiles with shape {most_common_shape} for further processing.")
-                arrays = [a for a in arrays if a.shape == most_common_shape]
-                dates = [date for i, date in enumerate(dates) if shapes[i] == most_common_shape]
-            multidim_array = np.array(arrays)
-
             extent = GeopysparkDataCube._mapTransform(metadata.layout_definition, tile_list[0][0])
-
-            datacube: XarrayDataCube = GeopysparkDataCube._numpy_to_xarraydatacube(
-                multidim_array,
-                extent=extent,
-                band_coordinates=openeo_metadata.band_dimension.band_names if openeo_metadata.has_band_dimension() else None,
-                time_coordinates=pd.DatetimeIndex(dates)
+            band_coordinates = (
+                openeo_metadata.band_dimension.band_names if openeo_metadata.has_band_dimension() else None
             )
+
+            squeeze = squeeze_single_time_step and len(tile_list) == 1
+            if squeeze:
+                key, tile = tile_list[0]
+                datacube: XarrayDataCube = GeopysparkDataCube._numpy_to_xarraydatacube(
+                    tile.cells, extent=extent, band_coordinates=band_coordinates
+                )
+                datacube.array.attrs = dict(t=key.instant)
+            else:
+                dates = map(lambda t: t[0].instant, tile_list)
+                arrays = list(map(lambda t: t[1].cells, tile_list))
+
+                # check if all elements in arrays have the same shape, if not, log a warning and create a new list retaining only elements with most common shape
+                shapes = [a.shape for a in arrays]
+                most_common_shape = max(set(shapes), key=shapes.count)
+                if len(set(shapes)) > 1:
+                    _log.warning(
+                        f"run_udf: Not all tiles have the same shape. Shapes found: {set(shapes)}. Only using tiles with shape {most_common_shape} for further processing."
+                    )
+                    arrays = [a for a in arrays if a.shape == most_common_shape]
+                    dates = [date for i, date in enumerate(dates) if shapes[i] == most_common_shape]
+                multidim_array = np.array(arrays)
+
+                datacube: XarrayDataCube = GeopysparkDataCube._numpy_to_xarraydatacube(
+                    multidim_array,
+                    extent=extent,
+                    band_coordinates=band_coordinates,
+                    time_coordinates=pd.DatetimeIndex(dates),
+                )
 
             data = UdfData(proj={"EPSG": CRS.from_user_input(metadata.crs).to_epsg()}, datacube_list=[datacube], user_context=udf_context)
             _log.debug(f"[apply_tiles_spatiotemporal] running UDF {str_truncate(udf_code, width=1000)!r} on {datacube!r} with context {udf_context}")
@@ -751,6 +767,9 @@ class GeopysparkDataCube(DriverDataCube):
                     # Drop the overlap (also present in the neighbouring windows)
                     if windows is None or windows.overlap is None or windows.contains(window, pd.Timestamp(timestamp))
                 ]
+            elif squeeze:
+                # Like `apply_tiles`: keep the original instant
+                instant = tile_list[0][0].instant
             else:
                 result_array = result_array.transpose(*("bands", "y", "x"))
                 # Time dimension was reduced: label with the window start (or an arbitrary date for the full time dimension)
@@ -759,12 +778,12 @@ class GeopysparkDataCube(DriverDataCube):
                     if windows is not None
                     else datetime.datetime.fromisoformat("2020-01-01T00:00:00")
                 )
-                return [
-                    (
-                        SpaceTimeKey(col=spatial_key.col, row=spatial_key.row, instant=instant),
-                        Tile(result_array.values, CellType.FLOAT32, tile_list[0][1].no_data_value),
-                    )
-                ]
+            return [
+                (
+                    SpaceTimeKey(col=spatial_key.col, row=spatial_key.row, instant=instant),
+                    Tile(result_array.values, CellType.FLOAT32, tile_list[0][1].no_data_value),
+                )
+            ]
 
         def rdd_function(openeo_metadata: GeopysparkCubeMetadata, rdd: TiledRasterLayer) -> TiledRasterLayer:
             converted = rdd.convert_data_type(CellType.FLOAT32)
@@ -1550,7 +1569,11 @@ class GeopysparkDataCube(DriverDataCube):
                             f" or null (no overlap), but got {temporal_overlap=}: {e}.",
                         ) from e
 
-                if temporal_size_value == "P1D" and temporal_window_overlap is None:
+                # "P1D" without overlap: grouped per (UTC) day, but days with a single time step are passed
+                # without temporal dimension, for backwards compatibility (see #2066).
+                squeeze_single_time_step = temporal_size_value == "P1D" and temporal_window_overlap is None
+                if squeeze_single_time_step and runtime == "Python-Jep":
+                    # TODO: Python-Jep does not support temporal windows yet: still per time step
                     result_collection = retiled_collection.apply_tiles(
                         udf_code=udf,
                         context=udf_context,
@@ -1578,6 +1601,7 @@ class GeopysparkDataCube(DriverDataCube):
                         node_id=process.node_id,
                         temporal_window_size=temporal_window_size,
                         temporal_window_overlap=temporal_window_overlap,
+                        squeeze_single_time_step=squeeze_single_time_step,
                     )
             if overlap_x > 0 or overlap_y > 0:
                 # Check if the resolution of result_collection changed (UDF feature).

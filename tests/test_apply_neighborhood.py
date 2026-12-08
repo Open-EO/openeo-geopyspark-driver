@@ -1,3 +1,4 @@
+import copy
 import datetime
 from typing import List, Tuple
 from unittest import skip
@@ -374,7 +375,7 @@ def test_apply_neighborhood_udf_temporal_overlap_reduce_time(
 @pytest.mark.parametrize(
     ["temporal_size", "expected_counts"],
     [
-        # "P1D" without overlap: per-date processing, without temporal dimension in the UDF
+        # "P1D" without overlap: a single time step per day, without temporal dimension in the UDF
         ("P1D", (0, 0, 0)),
         ("P1M", (2, 2, 1)),
     ],
@@ -428,3 +429,118 @@ def test_apply_neighborhood_udf_temporal_windows_jep_unsupported(
             context={},
             env=EvalEnv(),
         )
+
+
+def _cube_with_instants(instants: List[datetime.datetime]):
+    """Cube with 2 bands of ones on 2x2 spatial keys, for each of the given (UTC) instants."""
+    import geopyspark as gps
+    from geopyspark.geotrellis import _convert_to_unix_time
+    from pyspark import SparkContext
+
+    from openeogeotrellis.geopysparkdatacube import GeopysparkCubeMetadata, GeopysparkDataCube
+
+    from .datacube_fixtures import TILE_SIZE, extent, layout, openeo_metadata
+
+    instants = [i.replace(tzinfo=datetime.timezone.utc) for i in instants]
+    tile = Tile.from_numpy_array(np.ones((2, TILE_SIZE, TILE_SIZE), dtype="int"), -1)
+    rdd = SparkContext.getOrCreate().parallelize(
+        [(SpaceTimeKey(col, row, instant), tile) for instant in instants for col in (0, 1) for row in (0, 1)]
+    )
+    metadata = {
+        "cellType": "int32ud-1",
+        "extent": extent,
+        "crs": "+proj=longlat +datum=WGS84 +no_defs ",
+        "bounds": {
+            "minKey": {"col": 0, "row": 0, "instant": _convert_to_unix_time(min(instants))},
+            "maxKey": {"col": 1, "row": 1, "instant": _convert_to_unix_time(max(instants))},
+        },
+        "layoutDefinition": {"extent": extent, "tileLayout": layout},
+    }
+    layer = gps.TiledRasterLayer.from_numpy_rdd(gps.LayerType.SPACETIME, rdd, metadata).convert_data_type(
+        "int32", no_data_value=-1
+    )
+    cube_metadata = copy.deepcopy(openeo_metadata)
+    cube_metadata["cube:dimensions"]["t"]["extent"] = [min(instants), max(instants)]
+    return GeopysparkDataCube(pyramid=gps.Pyramid({0: layer}), metadata=GeopysparkCubeMetadata(cube_metadata))
+
+
+# UDF that replaces every value with 100 * the number of time steps in its chunk,
+# or with the hour of the "t" attribute without temporal dimension.
+UDF_TIME_STEPS_OR_HOUR = """
+import pandas
+import xarray
+from openeo.udf import XarrayDataCube
+
+def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
+    array = cube.get_array()
+    if "t" in array.dims:
+        value = 100 * array.sizes["t"]
+    else:
+        value = pandas.Timestamp(array.attrs["t"]).hour
+    return XarrayDataCube(xarray.ones_like(array) * value)
+"""
+
+
+def test_apply_neighborhood_udf_p1d_sub_daily():
+    cube = _cube_with_instants(
+        [
+            datetime.datetime(2017, 9, 25, 6, 0),
+            datetime.datetime(2017, 9, 25, 18, 0),
+            datetime.datetime(2017, 9, 26, 11, 0),
+            datetime.datetime(2017, 9, 28, 0, 0),
+            datetime.datetime(2017, 9, 28, 23, 59),
+        ]
+    )
+    result = cube.apply_neighborhood(
+        process=_udf_callback(UDF_TIME_STEPS_OR_HOUR),
+        size=_temporal_size("P1D"),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    # Days with multiple time steps get a temporal dimension, days with a single time step don't (#2066).
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 9, 25, 6, 0): {200},
+        datetime.datetime(2017, 9, 25, 18, 0): {200},
+        datetime.datetime(2017, 9, 26, 11, 0): {11},
+        datetime.datetime(2017, 9, 28, 0, 0): {200},
+        datetime.datetime(2017, 9, 28, 23, 59): {200},
+    }
+
+
+def test_apply_neighborhood_udf_p1d_daily(imagecollection_with_two_bands_and_three_dates):
+    result = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+        process=_udf_callback(UDF_TIME_STEPS_OR_HOUR),
+        size=_temporal_size("P1D"),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 9, 25, 11, 37): {11},
+        datetime.datetime(2017, 9, 30, 0, 37): {0},
+        datetime.datetime(2017, 10, 25, 11, 37): {11},
+    }
+
+
+def test_apply_neighborhood_udf_p1d_sub_daily_reduce_time():
+    cube = _cube_with_instants(
+        [
+            datetime.datetime(2017, 9, 25, 6, 0),
+            datetime.datetime(2017, 9, 25, 18, 0),
+            datetime.datetime(2017, 9, 28, 0, 0),
+            datetime.datetime(2017, 9, 28, 12, 0),
+            datetime.datetime(2017, 9, 28, 23, 59),
+        ]
+    )
+    result = cube.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS_REDUCE),
+        size=_temporal_size("P1D"),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 9, 25): {2},
+        datetime.datetime(2017, 9, 28): {3},
+    }

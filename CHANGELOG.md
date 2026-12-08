@@ -25,6 +25,9 @@ without compromising stable operations.
   The UDF gets the time steps of each window with their original labels; if it drops the temporal dimension, the window start is used as label.
   A temporal `overlap` (ISO 8601 duration) extends each window on both sides: the UDF also gets those time steps, but only the results within the window are kept,
   and windows with only overlap data are skipped. A zero or `null` overlap means no overlap. Not yet supported: the `Python-Jep` runtime. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
+- `apply_neighborhood` with a UDF and temporal `size` `P1D` (without overlap) on sub-daily data: the UDF now gets all time steps of a (UTC) day, with a temporal dimension.
+  Days with a single time step are still passed without temporal dimension, for backwards compatibility ([#2066](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2066)).
+  Unchanged for the `Python-Jep` runtime. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 
 ## 0.74.0
 
