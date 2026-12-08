@@ -293,6 +293,20 @@ class AssetTable:
     collected_link_band_names: Set[str]
 
 
+_SAR_ANNOTATION_ASSET_PREFIXES = ("schema-product", "schema-calibration", "schema-noise")
+
+
+def _fix_sentinel1_rfi_product_href(href: str) -> str:
+    """
+    Some (e.g. Planetary Computer, newer Sentinel-1C) `schema-product-*` assets wrongly point to the RFI annotation
+    (`.../annotation/rfi/rfi-iw-vv.xml`) instead of the product annotation (`.../annotation/iw-vv.xml`).
+    """
+    fixed = re.sub(r"/annotation/rfi/rfi-([^/]+)$", r"/annotation/\1", href)
+    if fixed != href:
+        logger.debug(f"Fixed RFI product annotation href {href!r} -> {fixed!r}")
+    return fixed
+
+
 def build_asset_table(
     *,
     item_collection: ItemCollection,
@@ -302,6 +316,7 @@ def build_asset_table(
     pixel_value_scaling_mode: PixelValueScalingMode,
     use_raw_asset_href: bool,
     feature_flags: Dict[str, Any],
+    include_sar_annotation_assets: bool = False,
 ) -> AssetTable:
     """
     Iterate over all items and their band assets to:
@@ -452,6 +467,14 @@ def build_asset_table(
 
         # Optionally include additional special assets
         for asset_id, asset in itm.assets.items():
+            # Sentinel-1 GRD product/calibration/noise annotations, needed by the `sar_backscatter` implementation
+            if include_sar_annotation_assets and asset_id.lower().startswith(_SAR_ANNOTATION_ASSET_PREFIXES):
+                asset_href = get_best_url(asset, with_vsis3=False, preferred_url_prefix=preferred_url_prefix)
+                if asset_id.lower().startswith("schema-product"):
+                    asset_href = _fix_sentinel1_rfi_product_href(asset_href)
+                opensearch_stats["links"] += 1
+                metadata_links.append(MetadataAssetLink(href=asset_href, asset_id=asset_id, band_names=[]))
+                continue
             # "granule_metadata" with S2 azimuth/zenit angle data
             if (
                 granule_metadata_band_map
