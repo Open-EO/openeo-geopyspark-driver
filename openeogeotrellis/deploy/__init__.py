@@ -13,7 +13,7 @@ from openeo_driver.config.load import exec_py_file
 from openeo_driver.server import build_backend_deploy_metadata
 
 import openeogeotrellis
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 
 _log = logging.getLogger(__name__)
 _dev_log = DeveloperLogger(_log)

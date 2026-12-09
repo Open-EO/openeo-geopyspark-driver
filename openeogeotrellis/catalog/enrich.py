@@ -14,7 +14,7 @@ from openeogeotrellis.catalog import (
 )
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.opensearch import OpenSearch, OpenSearchCdse, OpenSearchCreodias, OpenSearchOscars
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.util.logging import TrackingIter
 from openeogeotrellis.utils import dict_merge_recursive
 

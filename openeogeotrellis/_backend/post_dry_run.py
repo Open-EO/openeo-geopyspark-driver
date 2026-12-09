@@ -21,7 +21,7 @@ from openeogeotrellis.constants import DUMMY_STAC_URL, EVAL_ENV_KEY
 import openeogeotrellis.load_stac
 from openeogeotrellis.stac.projection import ProjectionMetadata
 from openeogeotrellis.util.geometry import BoundingBoxMerger
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.util.logging import TrackingIter
 from openeogeotrellis.util.math import logarithmic_round
 

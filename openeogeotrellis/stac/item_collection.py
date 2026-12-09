@@ -62,7 +62,7 @@ from openeogeotrellis.stac.stac_object_fetching import (
     JitteredRetry,
     await_stac_object,
 )
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.util.logging import TrackingIter
 
 logger = logging.getLogger(__name__)
