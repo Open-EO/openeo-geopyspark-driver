@@ -16,6 +16,7 @@ without compromising stable operations.
 
 - Automatic tuning of performance job options (`openeogeotrellis.job_option_tuning`), configured through the new backend config `job_option_tuning`:
   a job profile (process graph, collections, estimated input pixels) is combined with resource hints (per process in backend config, per collection in `_vito.resources` of the layer catalog, with `_vito.data_source.type` fallbacks) and enabled tuners set the job options.
+  Tuners: `max_executors` and `memory` (small jobs without Python: `python-memory: disable`, `executor-memory: 1400m`, `executor-memoryOverhead: 600m` or more when hinted, e.g. `predict_onnx`).
 - Added new tools for more fine grained job options tuning: `ExecutorTuning` and `FirstApplicableTuner`. [#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104)
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
 
