@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
@@ -22,6 +23,7 @@ from openeo_driver.util.geometry import BoundingBox
 from openeo_driver.utils import EvalEnv
 
 from openeogeotrellis.constants import EVAL_ENV_KEY
+from openeogeotrellis.util.audience_logging import DeveloperLogger
 from openeogeotrellis.geopysparkcubemetadata import GeopysparkCubeMetadata
 from openeogeotrellis.utils import get_jvm, map_optional, normalize_temporal_extent, to_projected_polygons
 
@@ -51,6 +53,7 @@ if TYPE_CHECKING:
     from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
 
 logger = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(logger)
 
 
 class NoDataAvailableException(OpenEOApiException):
@@ -233,7 +236,7 @@ def _prepare_context(
     # Feature flags: merge global (e.g. from layer catalog info) and user-provided (higher precedence)
     feature_flags = {**(feature_flags or {}), **load_params.get("featureflags", {})}
 
-    logger.info(f"load_stac with {url=} {load_params=} {feature_flags=}")
+    _dev_log.info(f"load_stac with {url=} {load_params=} {feature_flags=}")
 
     # Collect some  feature flags
     allow_empty_cubes = feature_flags.get("allow_empty_cube", env.get(EVAL_ENV_KEY.ALLOW_EMPTY_CUBES, False))
@@ -278,7 +281,8 @@ def _prepare_context(
         # `available_band_names`: all bands that were detected in STAC metadata,
         #       mainly to be used as fallback band listing when no user-specified band selection was made,
         #       and bit of validation too where appropriate.
-        with TimingLogger(title=f"construct_item_collection({url=})", logger=logger.info):
+        stac_start = time.perf_counter()
+        with TimingLogger(title=f"construct_item_collection({url=})", logger=_dev_log.info):
             stac_source = construct_item_collection(
                 url=url,
                 spatiotemporal_extent=spatiotemporal_extent,
@@ -295,7 +299,9 @@ def _prepare_context(
             available_band_names = stac_source.band_names
             netcdf_with_time_dimension = stac_source.netcdf_with_time_dimension
 
+        stac_elapsed = time.perf_counter() - stac_start
         items_found = len(item_collection.items) > 0
+        logger.info(f"load_stac: retrieved {len(item_collection.items)} STAC item(s) from {url} in {stac_elapsed:.2f}s")
         if not allow_empty_cubes and not items_found:
             raise NoDataAvailableException(message=f"No data available with load_stac of {url=} ({pg_node_id})")
 
