@@ -1,12 +1,13 @@
+from __future__ import annotations
+
 import logging
 import os
 from pathlib import Path, PurePath
-from typing import Union
+from typing import TYPE_CHECKING, Union
 from urllib.parse import urlparse
 
 import botocore.exceptions
 from boto3.s3.transfer import TransferConfig
-from mypy_boto3_s3.type_defs import CopySourceTypeDef
 
 from openeo_driver.errors import InternalException
 from openeo_driver.utils import remove_slash_prefix
@@ -21,8 +22,14 @@ from openeogeotrellis.job_results.util import md5_checksum
 from openeogeotrellis.util.audience_logging import DeveloperLogger
 from openeogeotrellis.utils import S3ClientBuilder
 
+if TYPE_CHECKING:
+    from mypy_boto3_s3.type_defs import CopySourceTypeDef
+
 _log = logging.getLogger(__name__)
 _dev_log = DeveloperLogger(_log)
+
+# standard object headers that server-side copy_object preserves; forward them when streaming instead
+_FORWARDED_OBJECT_HEADERS = ("ContentType", "ContentEncoding", "ContentDisposition", "ContentLanguage", "CacheControl")
 
 
 class ObjectStorageWorkspace(Workspace):
@@ -262,12 +269,14 @@ class ObjectStorageWorkspace(Workspace):
 
         if not copied:
             source_object = source_s3.get_object(Bucket=source_bucket, Key=source_key)
+            extra_args = {"Metadata": source_object.get("Metadata", {})}
+            extra_args.update({k: source_object[k] for k in _FORWARDED_OBJECT_HEADERS if source_object.get(k)})
             target_s3.upload_fileobj(
                 source_object["Body"],
                 self.bucket,
                 target_key,
                 Config=TransferConfig(multipart_threshold=self.MULTIPART_THRESHOLD_IN_MB * 1024**2),
-                ExtraArgs={"Metadata": source_object.get("Metadata", {})},
+                ExtraArgs=extra_args,
             )
 
         if remove_original:
