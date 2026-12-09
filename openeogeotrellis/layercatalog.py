@@ -45,6 +45,7 @@ from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, GeopysparkCubeMetadata
 from openeogeotrellis.load_stac import load_stac
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor
+from openeogeotrellis.util.audience_logging import DeveloperLogger
 from openeogeotrellis.utils import (
     dict_merge_recursive,
     to_projected_polygons,
@@ -75,12 +76,12 @@ WHITELIST = [
     EVAL_ENV_KEY.JOB_DIR,
     # TODO: this linking/allow-listing of job options and eval env keys feels quite cumbersome
     EVAL_ENV_KEY.STAC_API_FILTER_BY_GEOMETRY,
-    EVAL_ENV_KEY.ZARR_SHARD,
 ]
 LARGE_LAYER_THRESHOLD_IN_PIXELS = pow(10, 11)
 LARGE_LAYER_THRESHOLD_IN_PIXELS_SENTINELHUB = pow(10, 10)
 
 logger = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(logger)
 
 
 class GeoPySparkLayerCatalog(CollectionCatalog):
@@ -120,9 +121,6 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                         "Found some issues in the process graph. Disable this check with 'job_options.do_extent_check'. Issues: "
                         + " ".join(issues)
                     )
-
-        if zarr_shard := env.get(EVAL_ENV_KEY.ZARR_SHARD):
-            load_params = zarr_shard.restrict_load_params(load_params)
 
         return self._load_collection_cached(
             collection_id, load_params, WhiteListEvalEnv(env, WHITELIST), pg_node_id=pg_node_id
@@ -1050,7 +1048,7 @@ def _read_catalog_file(path: Union[str, Path]) -> CatalogDict:
         raise ValueError(f"Failed to read layer catalog from {path=}: {e=}") from e
 
 
-@TimingLogger(title="_get_layer_catalog", logger=logger.info)
+@TimingLogger(title="_get_layer_catalog", logger=_dev_log.info)
 def _get_layer_catalog(
     catalog_files: Optional[List[str]] = None,
     enrich_metadata: Optional[bool] = None,

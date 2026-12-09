@@ -72,7 +72,7 @@ from openeogeotrellis.utils import (
     normalize_temporal_extent,
 )
 from openeogeotrellis.udf import run_udf_code
-from openeogeotrellis.util.audience_logging import user_facing_log_context
+from openeogeotrellis.util.audience_logging import user_code_log_context
 from openeogeotrellis._version import __version__ as softwareversion
 from openeogeotrellis.vectorcube import (
     AggregateSpatialResultCSV,
@@ -84,6 +84,18 @@ from openeogeotrellis.vectorcube import (
 _log = logging.getLogger(__name__)
 
 SpatialExtent = collections.namedtuple("SpatialExtent", ["top", "bottom", "right", "left", "height", "width"])
+
+
+def _run_apply_metadata_udf(udf_code: str, metadata: GeopysparkCubeMetadata, context: dict) -> GeopysparkCubeMetadata:
+    """Run the `apply_metadata` function of a UDF (in an executor), with user-facing logging."""
+    from openeo.udf.run_code import load_module_from_string
+
+    with user_code_log_context(_log, "run_udf: apply_metadata failed"):
+        module = load_module_from_string(udf_code)
+        functions = [(k, v) for (k, v) in module.items() if callable(v) and k == "apply_metadata"]
+        if not functions:
+            raise ValueError("run_udf: apply_metadata function not found in the provided code.")
+        return functions[0][1](metadata, context)
 
 def callsite(func):
     def try_str(f):
@@ -113,14 +125,6 @@ def callsite(func):
             gps.get_spark_context().setLocalProperty("callSite.short", None)
 
     return run
-
-
-def writes_to_job_bucket(format_options: dict) -> bool:
-    """Whether a batch job result is written straight to the S3 job bucket instead of to the local/FUSE file system."""
-    return bool(
-        format_options.get("use_s3proxy")
-        or (ConfigParams().is_kube_deploy and not get_backend_config().fuse_mount_batchjob_s3_bucket)
-    )
 
 
 class GeopysparkDataCube(DriverDataCube):
@@ -1370,17 +1374,7 @@ class GeopysparkDataCube(DriverDataCube):
 
         @ensure_executor_logging
         def get_metadata(x):
-            from openeo.udf.run_code import load_module_from_string
-            with user_facing_log_context():
-                module = load_module_from_string(udf_code)
-            functions = list([(k, v) for (k, v) in module.items() if callable(v) and k == "apply_metadata"])
-            if len(functions)>=1:
-                apply_metadata_func = functions[0][1]
-                with user_facing_log_context():
-                    transformed_metadata = apply_metadata_func(metadata,context)
-                return transformed_metadata
-            else:
-                raise ValueError("run_udf: apply_metadata function not found in the provided code.")
+            return _run_apply_metadata_udf(udf_code, metadata, context)
         metadata_list = pysc.parallelize([0]).map(get_metadata).collect()
         result_metadata: GeopysparkCubeMetadata = metadata_list[0]
 
@@ -2241,7 +2235,25 @@ class GeopysparkDataCube(DriverDataCube):
             options.setTemporalExtent(*temporal_extent_for_stac())
             return options
 
-        crop_bounds, crop_extent = self._crop_bounds_and_extent(max_level, strict_cropping)
+        if self.metadata.spatial_extent and strict_cropping:
+            bbox = self.metadata.spatial_extent
+            crs = bbox.get("crs") or "EPSG:4326"
+            if isinstance(crs, int):
+                crs = "EPSG:%d" % crs
+            crop_bounds = self._reproject_extent(
+                src_crs=CRS.from_user_input(crs),
+                dst_crs=max_level.layer_metadata.crs,
+                xmin=bbox["west"],
+                ymin=bbox["south"],
+                xmax=bbox["east"],
+                ymax=bbox["north"],
+            )
+            crop_extent = get_jvm().geotrellis.vector.Extent(
+                float(crop_bounds.xmin), float(crop_bounds.ymin), float(crop_bounds.xmax), float(crop_bounds.ymax)
+            )
+        else:
+            crop_bounds = None
+            crop_extent = None
 
         loggable_options = {k: v for k, v in format_options.items() if k != "s3_client"}
         _log.info(f"save_result format {format} with bounds {crop_bounds} and options {loggable_options}")
@@ -2277,7 +2289,12 @@ class GeopysparkDataCube(DriverDataCube):
                 reason="tile_grid can only be used for batch jobs.",
             )
 
-        if batch_mode and writes_to_job_bucket(format_options):
+        if batch_mode and any(
+            [
+                format_options.get("use_s3proxy"),
+                ConfigParams().is_kube_deploy and not get_backend_config().fuse_mount_batchjob_s3_bucket,
+            ]
+        ):
             # Write straight to the job bucket via the S3 API (s3proxy) instead of the local/FUSE path.
             save_filename = s3_filename
             save_directory = s3_directory
@@ -2625,6 +2642,13 @@ class GeopysparkDataCube(DriverDataCube):
             XarrayIO.to_json_file(array=result, path=filename)
 
         elif format == "ZARR":
+            zarr_file = save_filename
+            if not zarr_file.endswith(".zarr"):
+                zarr_file = zarr_file + ".zarr"
+            if filename_prefix and filename_prefix.isDefined():
+                p = pathlib.Path(zarr_file)
+                ext = p.name[p.name.index(".") :]
+                zarr_file = str(p.parent / (filename_prefix.get() + ext))
             zarr_options = get_jvm().org.openeo.geotrellis.zarr.ZarrOptions()
             if self.metadata.has_band_dimension():
                 band_names = self.metadata.band_names
@@ -2632,17 +2656,9 @@ class GeopysparkDataCube(DriverDataCube):
                 zarr_options.setBands(number_bands, band_names)
             else:
                 zarr_options.setBands(1)
-
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
-            zarr_file = self.zarr_path(save_filename, format_opts.filename_prefix)
 
-            if self.metadata.has_band_dimension():
-                band_names = self.metadata.band_names
-                number_bands = len(band_names)
-                zarr_options.setBands(number_bands, band_names)
-            else:
-                zarr_options.setBands(1)
             to_zip = format_opts.to_zip or not batch_mode
             if batch_mode:
                 temp_dir = None
@@ -2909,70 +2925,6 @@ class GeopysparkDataCube(DriverDataCube):
                 spatial_rdd.srdd.rdd(), save_directory, tile_grid, max_compression, gtiff_options
             )
 
-    def _crop_bounds_and_extent(self, layer: TiledRasterLayer, strict_cropping: bool):
-        """
-        Bounds (in the CRS of the layer) to crop the output to, as a Python bounding box and as a geotrellis Extent;
-        both are None if the output should not be cropped.
-        """
-        if self.metadata.spatial_extent and strict_cropping:
-            bbox = self.metadata.spatial_extent
-            crs = bbox.get("crs") or "EPSG:4326"
-            if isinstance(crs, int):
-                crs = "EPSG:%d" % crs
-            crop_bounds = self._reproject_extent(
-                src_crs=CRS.from_user_input(crs),
-                dst_crs=layer.layer_metadata.crs,
-                xmin=bbox["west"],
-                ymin=bbox["south"],
-                xmax=bbox["east"],
-                ymax=bbox["north"],
-            )
-            crop_extent = get_jvm().geotrellis.vector.Extent(
-                float(crop_bounds.xmin), float(crop_bounds.ymin), float(crop_bounds.xmax), float(crop_bounds.ymax)
-            )
-            return crop_bounds, crop_extent
-        return None, None
-
-    @staticmethod
-    def zarr_path(save_filename: str, filename_prefix: Optional[str] = None) -> str:
-        zarr_file = save_filename
-        if not zarr_file.endswith(".zarr"):
-            zarr_file = zarr_file + ".zarr"
-        if filename_prefix is not None:
-            p = pathlib.Path(zarr_file)
-            ext = p.name[p.name.index(".") :]
-            zarr_file = str(p.parent / (filename_prefix + ext))
-        return zarr_file
-
-    def _zarr_options(self):
-        zarr_options = get_jvm().org.openeo.geotrellis.zarr.ZarrOptions()
-        if self.metadata.has_band_dimension():
-            band_names = self.metadata.band_names
-            number_bands = len(band_names)
-            zarr_options.setBands(number_bands, band_names)
-        else:
-            zarr_options.setBands(1)
-        return zarr_options
-
-    @staticmethod
-    def zarr_assets(save_filename: str, zarr_file: str, *, to_zip: bool) -> Dict[str, StacAsset]:
-        if to_zip:
-            shutil.make_archive(zarr_file, "zip", zarr_file)
-            return {
-                str(os.path.basename(zarr_file + ".zip")): {
-                    "href": zarr_file + ".zip",
-                    "roles": ["data"],
-                    "type": "application/zip",
-                }
-            }
-        return {
-            str(save_filename): {
-                "href": zarr_file,
-                "roles": ["data"],
-                "type": "application/vnd+zarr",
-            }
-        }
-
     def _save_zarr_executors(self, layer: TiledRasterLayer, path, zarr_options):
         jvm = get_jvm()
         wrapped = self._wrap_with_band_names(layer.srdd.rdd())
@@ -2980,35 +2932,6 @@ class GeopysparkDataCube(DriverDataCube):
             return jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarr(wrapped, path, zarr_options)
         else:
             return jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarrSpatial(wrapped, path, zarr_options)
-
-    def plan_zarr_shards(self, shard_size: int, *, strict_cropping: bool = True):
-        """
-        Divide the Zarr output of this cube in shards of `shard_size` pixels, see `ZarrWriter.planShards`.
-        This does not compute any data. Raises a py4j error if the shard size is not a multiple of the tile size.
-        """
-        layer = self.get_max_level()
-        _, crop_extent = self._crop_bounds_and_extent(layer, strict_cropping)
-        return get_jvm().org.openeo.geotrellis.zarr.ZarrWriter.planShards(
-            layer.srdd.rdd().metadata(), crop_extent, shard_size
-        )
-
-    def save_zarr_shard(self, zarr_file: str, plan, shard, *, reference=None):
-        """
-        Compute and write one shard (see `plan_zarr_shards`) of the Zarr output at `zarr_file`.
-
-        :param reference: result of the first shard that contained data; None if this is that shard
-        :return: the `ZarrShardResult`, which is empty if the shard has no data
-        """
-        layer = self.get_max_level()
-        zarr_options = self._zarr_options()
-        zarr_options.setShard(plan, shard)
-        if reference is not None:
-            zarr_options.setReference(reference)
-        wrapped = self._wrap_with_band_names(layer.srdd.rdd())
-        writer = get_jvm().org.openeo.geotrellis.zarr.ZarrWriter
-        if layer.layer_type != gps.LayerType.SPATIAL:
-            return writer.saveZarrShard(wrapped, zarr_file, zarr_options)
-        return writer.saveZarrShardSpatial(wrapped, zarr_file, zarr_options)
 
     @callsite
     def ndvi(self, **kwargs) -> 'GeopysparkDataCube':
