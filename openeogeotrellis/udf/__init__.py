@@ -23,7 +23,7 @@ from openeo_driver.util.http import is_http_url
 
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
-from openeogeotrellis.util.audience_logging import user_facing_log_context
+from openeogeotrellis.util.audience_logging import user_code_log_context
 from openeogeotrellis.utils import ensure_executor_logging
 
 _log = logging.getLogger(__name__)
@@ -160,7 +160,7 @@ def run_udf_code(
         with _start_udf_execution_gauge() as gauge:
             t0 = time.perf_counter()
             try:
-                with user_facing_log_context():
+                with user_code_log_context(_log, "run_udf: UDF failed"):
                     return openeo.udf.run_udf_code(code=code, data=data)
             finally:
                 _record_udf_execution_gauge_metrics(

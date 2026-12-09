@@ -21,10 +21,12 @@ from openeogeotrellis.constants import DUMMY_STAC_URL, EVAL_ENV_KEY
 import openeogeotrellis.load_stac
 from openeogeotrellis.stac.projection import ProjectionMetadata
 from openeogeotrellis.util.geometry import BoundingBoxMerger
+from openeogeotrellis.util.audience_logging import DeveloperLogger
 from openeogeotrellis.util.logging import TrackingIter
 from openeogeotrellis.util.math import logarithmic_round
 
 _log = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(_log)
 
 
 def two_float_tuple(value) -> Tuple[float, float]:
@@ -92,7 +94,7 @@ class _GridInfo:
         extent_x = dim_x.get("extent", None)
         extent_y = dim_y.get("extent", None)
         if not extent_x or not extent_y:
-            _log.debug(f"Missing (required) x or y extent metadata for {metadata.get('id')!r} in {dim_x=}, {dim_y=}")
+            _dev_log.debug(f"Missing (required) x or y extent metadata for {metadata.get('id')!r} in {dim_x=}, {dim_y=}")
 
         # Step is optional
         if "step" in dim_x and "step" in dim_y:
@@ -143,7 +145,7 @@ def _align_extent(
     target: _GridInfo,
 ) -> BoundingBox:
     if target.resolution is None and source.resolution is None:
-        _log.info(f"Not realigning {extent=} ({source=})")
+        _dev_log.info(f"Not realigning {extent=} ({source=})")
         return extent
 
     if (
@@ -160,7 +162,7 @@ def _align_extent(
             extent_x=source.extent_x,
             extent_y=source.extent_y,
         )
-        _log.info(f"Realigned input extent {extent} into {aligned}")
+        _dev_log.info(f"Realigned input extent {extent} into {aligned}")
         return aligned
     elif is_auto_utm_crs(source.crs_raw):
         # TODO: also align non-auto UTM
@@ -169,13 +171,13 @@ def _align_extent(
             res = target.resolution if all(target.resolution) else source.resolution
             # TODO: support reprojection to user specified UTM instead of "best" UTM?
             aligned = extent.reproject_to_best_utm().round_to_resolution(res[0], res[1])
-            _log.info(f"Realigned input extent {extent} into {aligned}")
+            _dev_log.info(f"Realigned input extent {extent} into {aligned}")
             return aligned
         else:
-            _log.info(f"Not realigning {extent=} because auto-UTM (AUTO:42001) and {source.resolution=}")
+            _dev_log.info(f"Not realigning {extent=} because auto-UTM (AUTO:42001) and {source.resolution=}")
             return extent
     else:
-        _log.info(f"Not realigning {extent=} ({source=}, {target=})")
+        _dev_log.info(f"Not realigning {extent=} ({source=}, {target=})")
         return extent
 
 
@@ -285,7 +287,7 @@ def _extract_spatial_extent_from_constraint_load_stac(
     extent_orig: Union[BoundingBox, None] = BoundingBox.from_dict_or_none(spatial_extent_from_pg, default_crs=4326)
     extent_variants = {"original": extent_orig}
     # TODO: improve logging: e.g. automatically include stac URL and what context we are in
-    _log.info(f"_extract_spatial_extent_from_constraint_load_stac {stac_url=} {extent_orig=}")
+    _dev_log.info(f"_extract_spatial_extent_from_constraint_load_stac {stac_url=} {extent_orig=}")
 
     spatiotemporal_extent = openeogeotrellis.load_stac.spatiotemporal_extent_from_load_params(
         spatial_extent=spatial_extent_from_pg,
@@ -299,7 +301,7 @@ def _extract_spatial_extent_from_constraint_load_stac(
 
     property_filter_pg_map = constraint.get("properties")
 
-    _log.info(f"Calling construct_item_collection for {stac_url=}")
+    _dev_log.info(f"Calling construct_item_collection for {stac_url=}")
     stac_source = openeogeotrellis.load_stac.construct_item_collection(
         url=stac_url,
         spatiotemporal_extent=spatiotemporal_extent,
@@ -312,7 +314,7 @@ def _extract_spatial_extent_from_constraint_load_stac(
     item_collection = stac_source.item_collection
 
     # Collect set of (uqique) asset projection metadata items
-    _log.info(f"Collecting projection metadata from {len(item_collection.items)} items")
+    _dev_log.info(f"Collecting projection metadata from {len(item_collection.items)} items")
     fix_proj_transform = feature_flags and feature_flags.get("fix_proj_transform", False)
     projection_metadatas: Set[ProjectionMetadata] = {
         ProjectionMetadata.from_asset(
@@ -322,14 +324,14 @@ def _extract_spatial_extent_from_constraint_load_stac(
         for asset in band_assets.values()
     }
 
-    _log.info(
+    _dev_log.info(
         f"Collected {len(projection_metadatas)} projection metadata entries" f" from {len(item_collection.items)} items"
     )
 
     # Determine most common grid (CRS and resolution) among assets
     target_grid = _determine_best_grid_from_proj_metadata(projection_metadatas)
     target_crs = target_grid.crs_raw if target_grid else None
-    _log.info(f"Determined {target_grid=} {target_crs=}")
+    _dev_log.info(f"Determined {target_grid=} {target_crs=}")
 
     # Merge asset bounding boxes (full native extent, and "aligned" part of covered extent).
     # Batch by CRS: compute min/max within each CRS group to avoid
@@ -344,7 +346,7 @@ def _extract_spatial_extent_from_constraint_load_stac(
                 aligned_extent_coverage_merger.add(extent_coverage)
     assets_full_bbox = assets_full_bbox_merger.get()
     assets_covered_bbox = aligned_extent_coverage_merger.get()
-    _log.info(f"Merged bounding boxes: {assets_full_bbox=} {assets_covered_bbox=} {tracking_iter_merge.summary()=}")
+    _dev_log.info(f"Merged bounding boxes: {assets_full_bbox=} {assets_covered_bbox=} {tracking_iter_merge.summary()=}")
     extent_variants["assets_full_bbox"] = assets_full_bbox
     extent_variants["assets_covered_bbox"] = assets_covered_bbox
     extent_aligned = assets_covered_bbox or assets_full_bbox
@@ -361,7 +363,7 @@ def _extract_spatial_extent_from_constraint_load_stac(
         extent_resampled = _resample_extent(
             to_resample, crs=resample_crs, resolution=resample_resolution, align=resample_align
         )
-        _log.debug(f"Resampled {to_resample=} to {extent_resampled=} (using {target_grid=} and {resample_align=})")
+        _dev_log.debug(f"Resampled {to_resample=} to {extent_resampled=} (using {target_grid=} and {resample_align=})")
         extent_variants["resampled"] = extent_resampled
         extent_aligned = extent_resampled
 
@@ -372,12 +374,12 @@ def _extract_spatial_extent_from_constraint_load_stac(
 
     if not extent_aligned:
         # TODO: better way to handle this?
-        _log.warning(
+        _dev_log.warning(
             f"No aligned extent could be determined for {stac_url=} with {constraint=} ({len(item_collection.items)=} {len(projection_metadatas)=}). Falling back on (non-aligned) {extent_orig=}."
         )
         extent_aligned = extent_orig
 
-    _log.info(f"_extract_spatial_extent_from_constraint_load_stac result: {extent_aligned=} for {stac_url=}")
+    _dev_log.info(f"_extract_spatial_extent_from_constraint_load_stac result: {extent_aligned=} for {stac_url=}")
     return AlignedExtentResult(extent=extent_aligned, variants=extent_variants)
 
 
@@ -391,7 +393,7 @@ def _determine_best_grid_from_proj_metadata(
 
     # Find most common CRS
     crs_histogram = collections.Counter(p.code for p in projection_metadatas if p.code)
-    _log.debug(f"_determine_best_grid_from_proj_metadata: {crs_histogram=}")
+    _dev_log.debug(f"_determine_best_grid_from_proj_metadata: {crs_histogram=}")
     if not crs_histogram:
         return None
     target_crs = crs_histogram.most_common(1)[0][0]
@@ -402,7 +404,7 @@ def _determine_best_grid_from_proj_metadata(
         if res := p.resolution(fail_on_miss=False):
             res_rounded = tuple(logarithmic_round(r, base=10, delta=0.0001) for r in res)
             resolution_bins[res_rounded].append(res)
-    _log.debug(f"_determine_best_grid_from_proj_metadata: {resolution_bins.keys()=}")
+    _dev_log.debug(f"_determine_best_grid_from_proj_metadata: {resolution_bins.keys()=}")
     if resolution_bins:
         best_bin = max(resolution_bins.values(), key=len)
         target_resolution = collections.Counter(best_bin).most_common(1)[0][0]
@@ -410,7 +412,7 @@ def _determine_best_grid_from_proj_metadata(
         target_resolution = None
 
     grid = _GridInfo(crs=target_crs, resolution=target_resolution)
-    _log.debug(f"_determine_best_grid_from_proj_metadata: {grid=}")
+    _dev_log.debug(f"_determine_best_grid_from_proj_metadata: {grid=}")
     return grid
 
 
@@ -474,7 +476,7 @@ def determine_global_extent(
                     variant_mergers[name].add(ext)
                 else:
                     # TODO: logging this for now. Need for deeper investigation?
-                    _log.info(
+                    _dev_log.info(
                         f"determine_global_extent: skipping {name=} from {source_id=} with {aligned_extent_result.variants=}"
                     )
 
@@ -506,10 +508,10 @@ def get_global_extent(*, load_params: LoadParameters, env: EvalEnv) -> Union[Bou
     # TODO this is a short-term adapter to migrate from load_params to env approach,
     #      so ideally this can be removed once migration is completed
     if global_extent := env.get(EVAL_ENV_KEY.GLOBAL_EXTENT):
-        _log.info(f"get_global_extent from env: {global_extent=}")
+        _dev_log.debug(f"get_global_extent from env: {global_extent=}")
         return global_extent
     elif load_params.global_extent:
-        _log.info(f"get_global_extent from load_params: {load_params.global_extent=}")
+        _dev_log.debug(f"get_global_extent from load_params: {load_params.global_extent=}")
         return BoundingBox.from_dict(load_params.global_extent)
     else:
         return None

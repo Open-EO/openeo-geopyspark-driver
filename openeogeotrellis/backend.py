@@ -171,7 +171,7 @@ from openeogeotrellis.user_defined_process_repository import (
     ZooKeeperUserDefinedProcessRepository,
 )
 from openeogeotrellis.job_results.util import BadlyHashable
-from openeogeotrellis.util.audience_logging import AUDIENCE_DEVELOPER, AUDIENCE_USER
+from openeogeotrellis.util.audience_logging import AUDIENCE_DEVELOPER, AUDIENCE_USER, DeveloperLogger
 from openeogeotrellis.util.byteunit import byte_string_as
 from openeogeotrellis.utils import (
     dict_merge_recursive,
@@ -191,6 +191,7 @@ from openeogeotrellis.vault import Vault
 JOB_METADATA_FILENAME = "job_metadata.json"
 
 logger = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(logger)
 
 class GpsSecondaryServices(backend.SecondaryServices):
     """Secondary Services implementation for GeoPySpark backend"""
@@ -403,7 +404,7 @@ class GeoPySparkBackendImplementation(backend.OpenEoBackendImplementation):
 
         if use_job_registry and not elastic_job_registry:
             # TODO #236/#498 avoid this fallback and just make sure it is always set when necessary
-            logger.info("No elastic_job_registry given to GeoPySparkBackendImplementation, creating one")
+            _dev_log.debug("No elastic_job_registry given to GeoPySparkBackendImplementation, creating one")
             elastic_job_registry = get_elastic_job_registry(
                 requests_session=requests_session, do_health_check=do_ejr_health_check
             )
