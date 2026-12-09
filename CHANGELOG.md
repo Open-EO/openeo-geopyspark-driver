@@ -18,6 +18,7 @@ without compromising stable operations.
   a job profile (process graph, collections, estimated input pixels) is combined with resource hints (per process in backend config, per collection in `_vito.resources` of the layer catalog, with `_vito.data_source.type` fallbacks) and enabled tuners set the job options.
   Tuners: `max_executors` and `memory` (small jobs without Python: `python-memory: disable`, `executor-memory: 1400m`, `executor-memoryOverhead: 600m` or more when hinted, e.g. `predict_onnx`).
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
+- `save_result`: by default, include process graph node ID in output file names of type `GTiff`, `netCDF` and `Zarr`. This breaking change only applies to STAC 1.1 job results and `filename_prefix` can still be used to override it. ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
 
 ## 0.74.0
 
