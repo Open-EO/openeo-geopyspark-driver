@@ -3,6 +3,7 @@ from pathlib import Path
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.save_result import JSONResult, NullResult
 
+from openeogeotrellis.integrations.job_storage import get_job_storage
 from openeogeotrellis.job_results.result_metadata import (
     CollectNodesVisitor,
     _extract_temporal_extent_from_items,
@@ -12,6 +13,7 @@ from openeogeotrellis.job_results.result_metadata import (
     href_from_job_local_path,
 )
 from openeogeotrellis.job_results.settings import JobResultsSettings, ResultCubeMetadata
+from openeogeotrellis.testing import gps_config_overrides
 
 
 def _settings(**overrides) -> JobResultsSettings:
@@ -28,11 +30,10 @@ def _settings(**overrides) -> JobResultsSettings:
         processing_facility="VITO - SPARK",
         processing_software="openeo-geotrellis-dummy-version",
         provider={},
-        job_local_href_format="file",
-        s3_bucket_name="openeo-test-bucket",
         gdalinfo_from_file=True,
         gdalinfo_use_subprocess=False,
         item_collection_glob="items_*.json",
+        job_storage=get_job_storage(),
         export_workspace_merge_derived_from_links=True,
     )
     values.update(overrides)
@@ -144,14 +145,24 @@ def test_convert_asset_outputs_to_s3_urls():
 
 
 def test_href_from_job_local_path_file():
-    assert href_from_job_local_path("/tmp/aux.txt", job_local_href_format="file", s3_bucket_name=None) == (
-        "file:///tmp/aux.txt"
-    )
+    href = href_from_job_local_path("/tmp/aux.txt", job_storage=get_job_storage())
+    assert href == "file:///tmp/aux.txt"
 
 
 def test_href_from_job_local_path_s3():
-    href = href_from_job_local_path("/tmp/aux.txt", job_local_href_format="s3", s3_bucket_name="my-bucket")
+    with gps_config_overrides(job_storage_type="aws_s3", job_aws_s3_bucket_name="my-bucket"):
+        href = href_from_job_local_path("/tmp/aux.txt", job_storage=get_job_storage())
     assert href == "s3://my-bucket/tmp/aux.txt"
+
+
+def test_href_from_job_local_path_azure():
+    with gps_config_overrides(
+        job_storage_type="azure_blob",
+        job_azure_storage_account_name="acc",
+        job_azure_storage_container_name="cont",
+    ):
+        href = href_from_job_local_path("/tmp/aux.txt", job_storage=get_job_storage())
+    assert href == "https://acc.blob.core.windows.net/cont/tmp/aux.txt"
 
 
 def test_collect_nodes():

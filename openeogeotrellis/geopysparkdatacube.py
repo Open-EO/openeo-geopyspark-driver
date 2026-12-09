@@ -68,11 +68,12 @@ from openeogeotrellis.utils import (
     ensure_executor_logging,
     get_jvm,
     map_optional,
+    temp_shared_dir,
     reproject_cellsize,
     normalize_temporal_extent,
 )
 from openeogeotrellis.udf import run_udf_code
-from openeogeotrellis.util.audience_logging import user_facing_log_context
+from openeogeotrellis.util.audience_logging import user_code_log_context
 from openeogeotrellis._version import __version__ as softwareversion
 from openeogeotrellis.vectorcube import (
     AggregateSpatialResultCSV,
@@ -84,6 +85,18 @@ from openeogeotrellis.vectorcube import (
 _log = logging.getLogger(__name__)
 
 SpatialExtent = collections.namedtuple("SpatialExtent", ["top", "bottom", "right", "left", "height", "width"])
+
+
+def _run_apply_metadata_udf(udf_code: str, metadata: GeopysparkCubeMetadata, context: dict) -> GeopysparkCubeMetadata:
+    """Run the `apply_metadata` function of a UDF (in an executor), with user-facing logging."""
+    from openeo.udf.run_code import load_module_from_string
+
+    with user_code_log_context(_log, "run_udf: apply_metadata failed"):
+        module = load_module_from_string(udf_code)
+        functions = [(k, v) for (k, v) in module.items() if callable(v) and k == "apply_metadata"]
+        if not functions:
+            raise ValueError("run_udf: apply_metadata function not found in the provided code.")
+        return functions[0][1](metadata, context)
 
 def callsite(func):
     def try_str(f):
@@ -1362,17 +1375,7 @@ class GeopysparkDataCube(DriverDataCube):
 
         @ensure_executor_logging
         def get_metadata(x):
-            from openeo.udf.run_code import load_module_from_string
-            with user_facing_log_context():
-                module = load_module_from_string(udf_code)
-            functions = list([(k, v) for (k, v) in module.items() if callable(v) and k == "apply_metadata"])
-            if len(functions)>=1:
-                apply_metadata_func = functions[0][1]
-                with user_facing_log_context():
-                    transformed_metadata = apply_metadata_func(metadata,context)
-                return transformed_metadata
-            else:
-                raise ValueError("run_udf: apply_metadata function not found in the provided code.")
+            return _run_apply_metadata_udf(udf_code, metadata, context)
         metadata_list = pysc.parallelize([0]).map(get_metadata).collect()
         result_metadata: GeopysparkCubeMetadata = metadata_list[0]
 
@@ -2064,8 +2067,10 @@ class GeopysparkDataCube(DriverDataCube):
                 )
             )
             if output.format == "csv":
-                return AggregateSpatialVectorCube(output_dir, regions=regions, metadata=self.metadata)
-            return AggregateSpatialVectorCubeParquet(output_dir, regions=regions, metadata=self.metadata)
+                return AggregateSpatialVectorCube(output_dir, regions=regions, metadata=self.metadata, cleanup=True)
+            return AggregateSpatialVectorCubeParquet(
+                output_dir, regions=regions, metadata=self.metadata, cleanup=True
+            )
         else:
             from_date = insert_timezone(layer_metadata.bounds.minKey.instant)
             to_date = insert_timezone(layer_metadata.bounds.maxKey.instant)
@@ -2097,8 +2102,12 @@ class GeopysparkDataCube(DriverDataCube):
                         )
                     )
                     if output.format == "csv":
-                        return AggregateSpatialResultCSV(output_dir, regions=regions, metadata=self.metadata)
-                    return AggregateSpatialResultParquet(output_dir, regions=regions, metadata=self.metadata)
+                        return AggregateSpatialResultCSV(
+                            output_dir, regions=regions, metadata=self.metadata, cleanup=True
+                        )
+                    return AggregateSpatialResultParquet(
+                        output_dir, regions=regions, metadata=self.metadata, cleanup=True
+                    )
             else:
                 geometry_wkts = regions_to_wkt(regions)
                 geometries_srs = "EPSG:4326"
@@ -2121,8 +2130,8 @@ class GeopysparkDataCube(DriverDataCube):
                     )
                 )
                 if output.format == "csv":
-                    return AggregateSpatialResultCSV(output_dir, regions=regions, metadata=self.metadata)
-                return AggregateSpatialResultParquet(output_dir, regions=regions, metadata=self.metadata)
+                    return AggregateSpatialResultCSV(output_dir, regions=regions, metadata=self.metadata, cleanup=True)
+                return AggregateSpatialResultParquet(output_dir, regions=regions, metadata=self.metadata, cleanup=True)
 
             return AggregatePolygonResult(
                 timeseries=timeseries,
@@ -2233,15 +2242,19 @@ class GeopysparkDataCube(DriverDataCube):
             if isinstance(crs, int):
                 crs = "EPSG:%d" % crs
             crop_bounds = self._reproject_extent(
-                src_crs=CRS.from_user_input(crs), dst_crs=max_level.layer_metadata.crs,
-                xmin=bbox["west"], ymin=bbox["south"], xmax=bbox["east"], ymax=bbox["north"]
+                src_crs=CRS.from_user_input(crs),
+                dst_crs=max_level.layer_metadata.crs,
+                xmin=bbox["west"],
+                ymin=bbox["south"],
+                xmax=bbox["east"],
+                ymax=bbox["north"],
             )
-            crop_extent = get_jvm().geotrellis.vector.Extent(float(crop_bounds.xmin), float(crop_bounds.ymin),
-                                                                   float(crop_bounds.xmax), float(crop_bounds.ymax))
+            crop_extent = get_jvm().geotrellis.vector.Extent(
+                float(crop_bounds.xmin), float(crop_bounds.ymin), float(crop_bounds.xmax), float(crop_bounds.ymax)
+            )
         else:
             crop_bounds = None
             crop_extent = None
-
 
         loggable_options = {k: v for k, v in format_options.items() if k != "s3_client"}
         _log.info(f"save_result format {format} with bounds {crop_bounds} and options {loggable_options}")
@@ -2646,7 +2659,7 @@ class GeopysparkDataCube(DriverDataCube):
                 zarr_file = zarr_file + ".zarr"
             if filename_prefix and filename_prefix.isDefined():
                 p = pathlib.Path(zarr_file)
-                ext = p.name[p.name.index("."):]
+                ext = p.name[p.name.index(".") :]
                 zarr_file = str(p.parent / (filename_prefix.get() + ext))
             zarr_options = get_jvm().org.openeo.geotrellis.zarr.ZarrOptions()
             if self.metadata.has_band_dimension():
@@ -2658,18 +2671,28 @@ class GeopysparkDataCube(DriverDataCube):
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
 
-            set_temporal_extent(zarr_options)
-            to_zip = format_opts.to_zip
+            to_zip = format_opts.to_zip or not batch_mode
+            if batch_mode:
+                temp_dir = None
+                write_zarr_path = zarr_file
+            else:
+                # ZARR chunks are written by executors, so stage on storage shared with the driver
+                temp_dir = temp_shared_dir(prefix="zarr_", message="sync ZARR output")
+                write_zarr_path = os.path.join(temp_dir, os.path.basename(zarr_file))
 
-            java_item = self._save_zarr_executors(max_level, zarr_file, zarr_options)
+            set_temporal_extent(zarr_options)
+            java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
             items = job_items.items_from_java([java_item])
             if to_zip:
                 # TODO: move the zipping to openeo-geotrellis-extensions, so the item is final when it is returned.
-                shutil.make_archive(zarr_file, "zip", zarr_file)
-                zip_file = zarr_file + ".zip"
+                shutil.make_archive(write_zarr_path, "zip", write_zarr_path)
+                zip_file = write_zarr_path+ ".zip"
+                href = zarr_file + ".zip"
+                if temp_dir:
+                    shutil.move(zip_file, href)
                 for item in items.values():
                     for asset in item["assets"].values():
-                        asset.update(href=zip_file, type="application/zip")
+                        asset.update(href=href, type="application/zip")
             return items
 
         elif format == "DEBUG_GENERAL":

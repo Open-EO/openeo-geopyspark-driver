@@ -41,8 +41,11 @@ spec:
   dynamicAllocation:
 {%- block dynamicAllocation %}
     enabled: true
-    initialExecutors: 2
-    minExecutors: 2
+{%- set _initial_executors = 2 %}
+{%- if min_executors is number %}{% set _initial_executors = [_initial_executors, min_executors] | max %}{% endif %}
+{%- if max_executors is number %}{% set _initial_executors = [_initial_executors, max_executors] | min %}{% endif %}
+    initialExecutors: {{ _initial_executors }}
+    minExecutors: {{ min_executors }}
     maxExecutors: {{ max_executors }}
 {%- endblock %}
   sparkConf:

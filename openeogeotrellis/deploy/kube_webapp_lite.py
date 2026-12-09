@@ -80,7 +80,6 @@ def create_lite_backend_implementation():
                 jvm=None,  # No JVM in lite pods; start_job will not be called here
                 vault=vault,
                 elastic_job_registry=elastic_job_registry,
-                requests_session=requests_session,
             )
 
             # Skip get_jvm(), SparkContext and GpsBatchJobs – call grandparent directly.

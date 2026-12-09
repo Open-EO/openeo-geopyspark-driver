@@ -12,7 +12,15 @@ without compromising stable operations.
 
 <!-- start-of-changelog -->
 
-## In progress: 0.74.0
+## In progress: 0.75.0
+
+- Automatic tuning of performance job options (`openeogeotrellis.job_option_tuning`), configured through the new backend config `job_option_tuning`:
+  a job profile (process graph, collections, estimated input pixels) is combined with resource hints (per process in backend config, per collection in `_vito.resources` of the layer catalog, with `_vito.data_source.type` fallbacks) and enabled tuners set the job options.
+  Tuners: `max_executors` and `memory` (small jobs without Python: `python-memory: disable`, `executor-memory: 1400m`, `executor-memoryOverhead: 600m` or more when hinted, e.g. `predict_onnx`).
+- YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
+- `save_result`: include node ID in asset file names for STAC 1.1 job results ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
+
+## 0.74.0
 
 - Kubernetes batch jobs: new base template `sparkapplication_podtemplate_base.yaml.j2` that configures the driver and executor pods through pod templates (`spec.{driver,executor}.template`) instead of the spark-operator's mutating pod webhook.
   A deployment opts in by having its `sparkapplication.yaml.j2` extend it instead of `sparkapplication_template.yaml.j2`; it has the same blocks, but block overrides start at column 0. Each pod only gets the volumes it mounts, and findings
@@ -25,6 +33,7 @@ without compromising stable operations.
 - `aggregate_spatial` without time dimension (spatial cube) now also honours `aggregate_spatial_output_format` and `aggregate_spatial_in_memory_max_polygons`. Requires a geotrellis-extensions build with [openeo-geotrellis-extensions#969](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/969) when either is set (part of [openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671))
 - `aggregate_spatial` on point geometries (the WKT code path in `zonal_statistics`) now also honours `aggregate_spatial_output_format` and `aggregate_spatial_in_memory_max_polygons`. Requires a geotrellis-extensions build with [openeo-geotrellis-extensions#970](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/970) when either is set (part of [openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671))
 - `aggregate_spatial`: new backend configs `aggregate_spatial_output_filesystem` (`file` (default) or `distributed`) and `aggregate_spatial_distributed_output_root` (e.g. `s3a://bucket/aggregate_spatial`): with `distributed`, the JVM writes the intermediate output to the Spark filesystem instead of a shared volume, and the driver fetches it through Spark (using its `fs.s3a.*` configuration) and removes it afterwards. Applies to all `aggregate_spatial` code paths, including points. Requires a geotrellis-extensions build with [openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671) (see [openeo-geotrellis-extensions#971](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/971))
+- `aggregate_spatial`: the driver-local temporary directories holding the intermediate result (`file` output on the shared volume, the copy fetched from `distributed` output, in-memory results) are now removed when the result is no longer used (or when the process exits), and when the JVM write fails, instead of being left for external cleanup scripts. Directories of pods that are killed (OOM, SIGKILL) are still left behind ([openeo-geotrellis-extensions#973](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/973), part of [openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671))
 - Batch job metadata: store the detailed metrics (`detailed_metrics` job option) as a separate `detailed-metrics.json` document and link to it (`rel`: `related`, title "Detailed metrics") from the job results metadata, instead of only logging them
 - Job logs: support `audience` (`user` (default: user-facing and untagged logs), `developer` (all logs)) in `get_log_entries`, e.g. through `GET /jobs/{job_id}/logs?audience=developer`, other values are rejected with HTTP 400 ([openeo-geotrellis-extensions#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872))
 - Add support for the `resample_cube_temporal` process, backed by the implementation in openeo-geotrellis-extensions (`CubeProcessRegistry`)
@@ -39,8 +48,9 @@ without compromising stable operations.
 - Extent validation (`ExtentTooLarge`): include the spatial extent warning in the error message instead of logging it separately, and reject extents touching the poles or exceeding the bounds of a UTM zone when reprojecting to UTM/`Auto42001` ([#1795](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1795))
 - Conservative batch job parameter auto-tuning. Instead of using a fixed default for max-executors, an appropriate value may be selected automatically based on process graph analysis. ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 - Update the pyproj dependency to `~=3.7.2` ([#1897](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1897))
+- Batch jobs: new `min-executors` job option for smaller jobs.
 - Kubernetes batch jobs: remove obsolete Python 3.8 specific `PYTHONPATH` from driver and executor env ([#1899](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1899))
-- Logging: tag log records with an `audience` field (`user` by default, `developer` through `DeveloperLogger` or `extra={"audience": "developer"}`), force `developer` for DEBUG/INFO/WARNING records of external dependencies (except in UDF code, where all logging is `user`), and only return `audience: user` records from `GET /jobs/{id}/logs` ([#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872))
+- Logging: tag log records with an `audience` field (`user` by default, `developer` through `DeveloperLogger` or `extra={"audience": "developer"}`), force `developer` for DEBUG/INFO/WARNING records of external dependencies (except in UDF code, where all logging is `user`), and only return `audience: user` records from `GET /jobs/{id}/logs` ([#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872)). UDF logs and UDF failures (including the `apply_metadata` function of a UDF and UDFs run on vector cubes, e.g. after `aggregate_spatial`) are logged as user-facing.
 - Job tracker: when `infra_id` is configured, only list active jobs of that infra, and on `AppNotFound` log an error and set the job status to `error`
 - Expose `data_type` and `nodata` in job results metadata for GeoTIFF and NetCDF assets ([Open-EO/openeo-geotrellis-extensions#863](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/863))
 - Kubernetes batch jobs: support `s3://` UDF dependency files and archives (`udf-dependency-files` and `udf-dependency-archives` job options) from workspace buckets, by resolving them to presigned URLs on the internal S3 proxy ([eu-cdse/openeo-cdse-infra#1224](https://github.com/eu-cdse/openeo-cdse-infra/issues/1224))
@@ -62,12 +72,14 @@ without compromising stable operations.
 - Reduce number of STAC API request retries from 25 to 10 to avoid "hanging" jobs and excessive sleeping (eu-cdse/openeo-cdse-infra#1157, [#1783](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1783))
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection by means of the `export-workspace-merge-derived-from-links` job option (defaults to `true`). ([#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Remove `ConfigParams.zookeepernodes` in favor of `GpsBackendConfig.zookeeper_hosts` (same `ZOOKEEPERNODES` env var default)
+- New backend config `shared_temp_parent_candidates` for the parent directories (on storage shared between driver and executors) of temporary work directories (e.g. intermediate `aggregate_spatial` and synchronous ZARR output), replacing the hardcoded candidates (which remain the default)
 - `save_result`: reject the GTiff `tile_grid` option in synchronous processing requests with HTTP 400, as it is only supported for batch jobs ([#1998](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1998))
 - Job tracker: when Prometheus has no CPU or memory usage for a finished batch job (e.g. very short-lived pods), charge the new `job_tracker_fallback_usage_cpu_seconds`/`job_tracker_fallback_usage_byte_seconds` (default 0.5 cpu-hours, 1.5 GiB-hours) instead of `default_usage_cpu_seconds`/`default_usage_byte_seconds` (1.5 cpu-hours, 3 GiB-hours), which remain in use for synchronous processing requests.
 - `SENTINEL3_OLCI_L1B_RADIANCE`: support `solar_flux` and `lambda0` bands ([#1994](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1994))
 - Batch job results: use the STAC items returned by openeo-geotrellis-extensions as-is, instead of building them in Python ([Open-EO/openeo-geotrellis-extensions#867](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/867))
 - PNG and ZARR results are now proper STAC items
-- `save_result`: include node ID in asset file names for STAC 1.1 job results ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
+- `load_stac`: on HTTP 429 from a STAC API without `Retry-After` header, wait for the `X-RateLimit-Reset` header (as sent by CDSE STAC). (CDSE-438)
+- Fix ZARR output in synchronous processing: the Zarr store is now returned as a single zip file.
 
 
 ## 0.73.0

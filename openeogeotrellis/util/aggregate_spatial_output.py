@@ -7,6 +7,10 @@ or to the distributed filesystem of Spark (`distributed`, e.g. `s3a://bucket/dir
 In the latter case the result files are fetched through the Hadoop filesystem API of Spark
 (so the credentials, endpoint and retry settings of the Spark `fs.s3a.*` configuration apply),
 and removed from the distributed filesystem again.
+
+The driver-local directories holding the result (also the ones of the `file` output and of in-memory results)
+are removed by `DirectoryCleanup` when the result object that uses them is no longer referenced
+(https://github.com/Open-EO/openeo-geotrellis-extensions/issues/973).
 """
 
 import logging
@@ -14,6 +18,7 @@ import shutil
 import tempfile
 import time
 import uuid
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -34,6 +39,30 @@ DISTRIBUTED = "distributed"
 _SUCCESS_MARKER = "_SUCCESS"
 _FETCH_MAX_TRIES = 5
 _FETCH_RETRY_SECONDS = 2
+
+
+def _remove_dir(directory: str):
+    try:
+        shutil.rmtree(directory)
+        _log.info(f"Removed temporary aggregate_spatial directory {directory!r}")
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        _log.warning(f"Failed to remove temporary aggregate_spatial directory {directory!r}: {e!r}")
+
+
+class DirectoryCleanup:
+    """
+    Removes a directory when this object is garbage collected or when the interpreter exits.
+
+    Keep a reference to it in every object that uses the directory. Shallow copies of such an object
+    (e.g. `SaveResult.with_format`) share the reference, so the directory is only removed
+    when the last user is gone.
+    """
+
+    def __init__(self, directory):
+        self.directory = str(directory)
+        self._finalizer = weakref.finalize(self, _remove_dir, self.directory)
 
 
 @dataclass(frozen=True)
@@ -79,11 +108,18 @@ class AggregateSpatialOutput:
         Let the JVM write the result by calling `write(*self.jvm_args())`
         and return a driver-local directory containing the result file(s).
 
+        For `file` output, the directory is removed if writing fails.
         For `distributed` output, the files are copied to a driver-local temporary directory
         and the distributed output is removed afterwards, also when writing or fetching fails.
+
+        The caller owns the returned directory (see `DirectoryCleanup`).
         """
         if self.filesystem == FILE:
-            write(*self.jvm_args())
+            try:
+                write(*self.jvm_args())
+            except BaseException:
+                shutil.rmtree(self.path, ignore_errors=True)
+                raise
             return self.path
 
         try:
