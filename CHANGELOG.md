@@ -18,6 +18,7 @@ without compromising stable operations.
   a job profile (process graph, collections, estimated input pixels) is combined with resource hints (per process in backend config, per collection in `_vito.resources` of the layer catalog, with `_vito.data_source.type` fallbacks) and enabled tuners set the job options.
   Tuners: `max_executors` and `memory` (small jobs without Python: `python-memory: disable`, `executor-memory: 1400m`, `executor-memoryOverhead: 600m` or more when hinted, e.g. `predict_onnx`).
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
+- New backend config `stac_size_estimation` (default `"off"`): in `"shadow"` mode, batch job start logs a STAC based size estimate of each `load_collection` (based on the `derived_from` STAC collection) next to the legacy estimate, without affecting the job ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 
 ## 0.74.0
 
