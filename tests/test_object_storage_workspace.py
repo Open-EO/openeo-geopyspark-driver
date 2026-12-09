@@ -102,7 +102,14 @@ def cross_region_buckets(mock_s3_client, mock_s3_bucket, mocked_s3_client_builde
 def test_import_object_cross_region_streams(mock_s3_client, mock_s3_bucket, cross_region_buckets, remove_original):
     source_bucket, source_s3, target_s3 = cross_region_buckets
     source_key = "batch_jobs/j-123/openEO.tif"
-    source_s3.put_object(Bucket=source_bucket, Key=source_key, Body=b"openEO.tif\n", Metadata={"md5": "abc"})
+    source_s3.put_object(
+        Bucket=source_bucket,
+        Key=source_key,
+        Body=b"openEO.tif\n",
+        Metadata={"md5": "abc"},
+        ContentType="image/tiff",
+        ContentEncoding="gzip",
+    )
 
     workspace = ObjectStorageWorkspace(bucket=mock_s3_bucket.name, region="waw3-1")
     with mock.patch.object(target_s3, "copy_object") as copy_object:
@@ -118,6 +125,8 @@ def test_import_object_cross_region_streams(mock_s3_client, mock_s3_bucket, cros
     target_object = mock_s3_bucket.Object(key="some/target/openEO.tif")
     assert target_object.get()["Body"].read() == b"openEO.tif\n"
     assert target_object.metadata == {"md5": "abc"}
+    assert target_object.content_type == "image/tiff"
+    assert target_object.content_encoding == "gzip"
     assert _workspace_keys(source_s3, source_bucket) == (set() if remove_original else {source_key})
 
 
