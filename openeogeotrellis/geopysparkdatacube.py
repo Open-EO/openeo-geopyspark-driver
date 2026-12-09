@@ -704,7 +704,14 @@ class GeopysparkDataCube(DriverDataCube):
                     )
                 else:
                     tup = udf.runUserCodeSpatioTemporalWindowsWithBands(
-                        udf_code, rdd, band_names, udf_context, overlap_x, overlap_y, *windows.to_epoch_millis()
+                        udf_code,
+                        rdd,
+                        band_names,
+                        udf_context,
+                        overlap_x,
+                        overlap_y,
+                        *windows.to_epoch_millis(),
+                        squeeze_single_time_step,
                     )
                 if new_bands:
                     assert new_bands == list(tup._2())
@@ -792,6 +799,9 @@ class GeopysparkDataCube(DriverDataCube):
             elif squeeze:
                 # Like `apply_tiles`: keep the original instant
                 instant = tile_list[0][0].instant
+                result_dims = [d for d in ("bands", "y", "x") if d in result_array.dims]
+                if set(result_array.dims) == set(result_dims):
+                    result_array = result_array.transpose(*result_dims)
             else:
                 result_array = result_array.transpose(*("bands", "y", "x"))
                 # Time dimension was reduced: label with the window start (or an arbitrary date for the full time dimension)
@@ -1593,37 +1603,26 @@ class GeopysparkDataCube(DriverDataCube):
                 # "P1D" without overlap: grouped per (UTC) day, but days with a single time step are passed
                 # without temporal dimension, for backwards compatibility (see #2066).
                 squeeze_single_time_step = temporal_size_value == "P1D" and temporal_window_overlap is None
-                if squeeze_single_time_step and runtime == "Python-Jep":
-                    # TODO: Python-Jep can't pass single time steps without temporal dimension yet: still per time step
-                    result_collection = retiled_collection.apply_tiles(
-                        udf_code=udf,
-                        context=udf_context,
-                        runtime=runtime,
-                        overlap_x=overlap_x,
-                        overlap_y=overlap_y,
-                        node_id=process.node_id,
-                    )
-                else:
-                    try:
-                        temporal_window_size = parse_iso8601_duration(temporal_size_value)
-                    except ValueError as e:
-                        raise ProcessParameterInvalidException(
-                            parameter="size",
-                            process="apply_neighborhood",
-                            reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1M', 'P10D')"
-                            f" or null (full time dimension), but got {temporal_size=}: {e}.",
-                        ) from e
-                    result_collection = retiled_collection.apply_tiles_spatiotemporal(
-                        udf_code=udf,
-                        udf_context=udf_context,
-                        runtime=runtime,
-                        overlap_x=overlap_x,
-                        overlap_y=overlap_y,
-                        node_id=process.node_id,
-                        temporal_window_size=temporal_window_size,
-                        temporal_window_overlap=temporal_window_overlap,
-                        squeeze_single_time_step=squeeze_single_time_step,
-                    )
+                try:
+                    temporal_window_size = parse_iso8601_duration(temporal_size_value)
+                except ValueError as e:
+                    raise ProcessParameterInvalidException(
+                        parameter="size",
+                        process="apply_neighborhood",
+                        reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1M', 'P10D')"
+                        f" or null (full time dimension), but got {temporal_size=}: {e}.",
+                    ) from e
+                result_collection = retiled_collection.apply_tiles_spatiotemporal(
+                    udf_code=udf,
+                    udf_context=udf_context,
+                    runtime=runtime,
+                    overlap_x=overlap_x,
+                    overlap_y=overlap_y,
+                    node_id=process.node_id,
+                    temporal_window_size=temporal_window_size,
+                    temporal_window_overlap=temporal_window_overlap,
+                    squeeze_single_time_step=squeeze_single_time_step,
+                )
             if overlap_x > 0 or overlap_y > 0:
                 # Check if the resolution of result_collection changed (UDF feature).
                 result_metadata: Metadata = result_collection.pyramid.levels[
