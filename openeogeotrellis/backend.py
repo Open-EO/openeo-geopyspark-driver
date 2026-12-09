@@ -171,7 +171,7 @@ from openeogeotrellis.user_defined_process_repository import (
     ZooKeeperUserDefinedProcessRepository,
 )
 from openeogeotrellis.job_results.util import BadlyHashable
-from openeogeotrellis.util.audience_logging import AUDIENCE_DEVELOPER, AUDIENCE_USER, DeveloperLogger
+from openeo_driver.util.logging import AUDIENCE_DEVELOPER, AUDIENCE_USER, DeveloperLogger
 from openeogeotrellis.util.byteunit import byte_string_as
 from openeogeotrellis.utils import (
     dict_merge_recursive,

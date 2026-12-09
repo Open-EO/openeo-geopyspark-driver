@@ -23,7 +23,7 @@ from openeo_driver.util.geometry import BoundingBox
 from openeo_driver.utils import EvalEnv
 
 from openeogeotrellis.constants import EVAL_ENV_KEY
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.geopysparkcubemetadata import GeopysparkCubeMetadata
 from openeogeotrellis.utils import get_jvm, map_optional, normalize_temporal_extent, to_projected_polygons
 

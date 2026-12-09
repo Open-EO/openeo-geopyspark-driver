@@ -19,7 +19,7 @@ from openeo_driver.save_result import AggregatePolygonResultCSV, JSONResult
 from openeo_driver.utils import EvalEnv
 
 from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup
-from openeogeotrellis.util.audience_logging import user_code_log_context, user_facing_log_context
+from openeo_driver.util.logging import user_code_log_context, user_facing_log_context
 from openeogeotrellis.utils import ensure_executor_logging
 
 _log = logging.getLogger(__name__)
