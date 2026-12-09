@@ -10,7 +10,16 @@ More info on small jobs: https://github.com/Open-EO/openeo-geopyspark-driver/iss
 from __future__ import annotations
 
 import abc
-from typing import TYPE_CHECKING, ClassVar, Dict, FrozenSet, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Dict,
+    FrozenSet,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import attrs
 
@@ -56,7 +65,7 @@ class SmallJobCriteria:
     max_estimated_input_pixel: float = 1_000_000
     # Only collections that are very reliable can be part of a small job.
     # E.g. `["SENTINEL2_L2A", "COPERNICUS_30"]`.
-    included_collections: Tuple[str, ...] = attrs.field(default=(), converter=tuple)
+    included_collections: Union[Tuple[str, ...], List[str]] = attrs.field(default=(), converter=tuple)
 
 
 def _overhead_bytes(value: str) -> int:
@@ -83,7 +92,10 @@ class JobOptionTuner(abc.ABC):
     Enabled by listing an instance in the backend config `job_option_tuners`.
     """
 
-    owned_options: ClassVar[FrozenSet[str]]
+    @property
+    @abc.abstractmethod
+    def owned_options(self) -> FrozenSet[str]:
+        """Job options this tuner may set."""
 
     @abc.abstractmethod
     def tune(self, profile: JobProfile) -> Dict[str, object]:
@@ -200,7 +212,7 @@ class MemoryTuner(JobOptionTuner):
 
     def _resource_hints(self, profile: JobProfile) -> Sequence[ResourceHints]:
         """Resource hints of all processes and collections in the job."""
-        hints = [h for node in profile.nodes if (h := self.process_hints.get(node.get("process_id")))]
+        hints = [h for node in profile.nodes if (h := self.process_hints.get(node.get("process_id", "")))]
         for collection_id in profile.collection_ids:
             hints.append(self._collection_hint(profile, collection_id))
         return hints
@@ -215,7 +227,7 @@ class MemoryTuner(JobOptionTuner):
         if merged := data_source.get("merged_collections"):
             # Virtual merged collection: combine the hints of the underlying collections.
             return _combine_hints([self._collection_hint(profile, cid, _seen | {collection_id}) for cid in merged])
-        type_hint = self.data_source_type_hints.get(data_source.get("type"), ResourceHints())
+        type_hint = self.data_source_type_hints.get(data_source.get("type", ""), ResourceHints())
         if resources := vito.get("resources"):
             # Explicit catalog hints override the data source type fallback field by field.
             return ResourceHints.from_dict(resources, defaults=type_hint)

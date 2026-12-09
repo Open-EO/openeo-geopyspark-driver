@@ -1,6 +1,8 @@
 import os
 from pathlib import Path, PurePath
 
+import attrs
+
 from openeo_driver.users.oidc import OidcProvider
 from openeo_driver.workspace import DiskWorkspace
 
@@ -9,6 +11,7 @@ from openeogeotrellis.config import GpsBackendConfig
 from openeogeotrellis.config.job_option_tuning import (
     BACKEND_DEFAULT,
     ExecutorTuning,
+    FirstApplicableTuner,
     MemoryTuner,
     ResourceHints,
     SmallJobCriteria,
@@ -91,10 +94,10 @@ small_job = SmallJobCriteria(
         "SENTINEL2_L1C",
         "COPERNICUS_30",
         "COPERNICUS_90",
-        "ESA_WORLDCOVER_10M_2020_V1",
-        "ESA_WORLDCOVER_10M_2021_V2",
     ],
 )
+# Tests' SMALL_EXTENT (~800 pixels) is small, but not very small.
+very_small_job = attrs.evolve(small_job, max_estimated_input_pixel=100)
 
 config = GpsBackendConfig(
     id="gps-test-dummy",
@@ -141,7 +144,12 @@ config = GpsBackendConfig(
         },
     ],
     job_option_tuners=[
-        ExecutorTuning(small_job=small_job, max_executors=5),
+        FirstApplicableTuner(
+            tuners=[
+                ExecutorTuning(small_job=very_small_job, min_executors=0, max_executors=1),
+                ExecutorTuning(small_job=small_job, max_executors=5),
+            ]
+        ),
         MemoryTuner(
             small_job=small_job,
             executor_memory="1400m",

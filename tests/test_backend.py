@@ -62,6 +62,7 @@ from openeogeotrellis.integrations.yarn_jobrunner import YARNBatchJobRunner
 from openeogeotrellis.job_registry import InMemoryJobRegistry
 from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.utils import get_jvm
+from tests import backend_config
 from tests.conftest import TEST_AWS_REGION_NAME
 
 
@@ -353,7 +354,7 @@ class TestSmallJobOptions:
 
     @staticmethod
     def _criteria() -> SmallJobCriteria:
-        return get_backend_config().job_option_tuners[0].small_job
+        return backend_config.small_job
 
     def _check(self, backend_implementation, process_graph: dict) -> bool:
         return self._profile(backend_implementation, process_graph).is_small_job(self._criteria())
@@ -520,7 +521,7 @@ class TestSmallJobOptions:
         very_small_job = attrs.evolve(small_job, max_estimated_input_pixel=small_extent_pixels)
         tuner = FirstApplicableTuner(
             tuners=[
-                ExecutorTuning(small_job=very_small_job, max_executors=1, min_executors=0),
+                ExecutorTuning(small_job=very_small_job, min_executors=0, max_executors=1),
                 ExecutorTuning(small_job=small_job, max_executors=5),
             ]
         )
