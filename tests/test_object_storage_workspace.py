@@ -10,7 +10,10 @@ from openeo_driver.workspace import MergeOptions
 from pystac import Catalog, Collection, Extent, SpatialExtent, TemporalExtent, Item, CatalogType, Asset, Link, RelType
 import pytest
 
+from openeo_driver.errors import InternalException
 from openeo_driver.util.date_math import now_utc
+from openeogeotrellis.integrations.s3_client import S3ClientBuilder
+from openeogeotrellis.integrations.s3proxy.exceptions import S3ProxyClientUnavailable
 from openeogeotrellis.workspace import ObjectStorageWorkspace
 from openeogeotrellis.workspace.custom_stac_io import CustomStacIO
 
@@ -79,6 +82,131 @@ def test_import_object(tmp_path, mock_s3_client, mock_s3_bucket, remove_original
     else:
         assert _workspace_keys(mock_s3_client, source_bucket) == {source_key, "some/target/object"}
 
+
+@pytest.fixture
+def cross_region_buckets(mock_s3_client, mock_s3_bucket, mocked_s3_client_builder, monkeypatch):
+    """
+    A results bucket served by a different region than the workspace bucket
+    returns (source_bucket, source_client, target_client).
+    """
+    source_bucket = "openeo-fake-results-bucketname"
+    source_s3 = mocked_s3_client_builder(region_name="eu-west-1")
+    source_s3.create_bucket(Bucket=source_bucket, CreateBucketConfiguration={"LocationConstraint": "eu-west-1"})
+    target_s3 = mocked_s3_client_builder()  # TEST_AWS_REGION_NAME, like mock_s3_bucket
+    clients = {source_bucket: source_s3, mock_s3_bucket.name: target_s3}
+    monkeypatch.setattr(S3ClientBuilder, "from_bucket", lambda bucket: clients[bucket])
+    return source_bucket, source_s3, target_s3
+
+
+@pytest.mark.parametrize("remove_original", [False, True])
+def test_import_object_cross_region_streams(mock_s3_client, mock_s3_bucket, cross_region_buckets, remove_original):
+    source_bucket, source_s3, target_s3 = cross_region_buckets
+    source_key = "batch_jobs/j-123/openEO.tif"
+    source_s3.put_object(
+        Bucket=source_bucket,
+        Key=source_key,
+        Body=b"openEO.tif\n",
+        Metadata={"md5": "abc"},
+        ContentType="image/tiff",
+        ContentEncoding="gzip",
+    )
+
+    workspace = ObjectStorageWorkspace(bucket=mock_s3_bucket.name, region="waw3-1")
+    with mock.patch.object(target_s3, "copy_object") as copy_object:
+        workspace_uri = workspace.import_object(
+            common_path="batch_jobs/j-123",
+            s3_uri=f"s3://{source_bucket}/{source_key}",
+            merge="some/target",
+            remove_original=remove_original,
+        )
+
+    copy_object.assert_not_called()
+    assert workspace_uri == f"s3://{mock_s3_bucket.name}/some/target/openEO.tif"
+    target_object = mock_s3_bucket.Object(key="some/target/openEO.tif")
+    assert target_object.get()["Body"].read() == b"openEO.tif\n"
+    assert target_object.metadata == {"md5": "abc"}
+    assert target_object.content_type == "image/tiff"
+    assert target_object.content_encoding == "gzip"
+    assert _workspace_keys(source_s3, source_bucket) == (set() if remove_original else {source_key})
+
+
+@pytest.mark.parametrize("remove_original", [False, True])
+def test_merge_cross_region_streams(tmp_path, mock_s3_client, mock_s3_bucket, cross_region_buckets, remove_original):
+    source_bucket, source_s3, target_s3 = cross_region_buckets
+    source_key = "src/object_asset.tif"
+    source_s3.put_object(Bucket=source_bucket, Key=source_key, Body=b"object_asset.tif\n")
+
+    new_collection = _collection(
+        root_path=tmp_path / "new_collection",
+        collection_id="new_collection",
+        asset_hrefs=[f"s3://{source_bucket}/{source_key}"],
+        s3_client=source_s3,
+    )
+
+    merge = PurePath("some/target/collection.json")
+    workspace = ObjectStorageWorkspace(bucket=mock_s3_bucket.name, region="waw3-1")
+    with mock.patch.object(target_s3, "copy_object") as copy_object:
+        workspace.merge(new_collection, merge, remove_original=remove_original)
+
+    copy_object.assert_not_called()
+    target_object = mock_s3_bucket.Object(key=f"{merge}_items/object_asset.tif")
+    assert target_object.get()["Body"].read() == b"object_asset.tif\n"
+    assert _workspace_keys(source_s3, source_bucket) == (set() if remove_original else {source_key})
+
+
+def test_import_object_same_region_copy_failure_falls_back_to_streaming(mock_s3_client, mock_s3_bucket, caplog):
+    source_bucket = target_bucket = mock_s3_bucket.name
+    source_key = "some/source/object"
+    mock_s3_client.put_object(Bucket=source_bucket, Key=source_key, Body=b"data", Metadata={"md5": "abc"})
+
+    workspace = ObjectStorageWorkspace(bucket=target_bucket, region="waw3-1")
+    access_denied = botocore.exceptions.ClientError({"Error": {"Code": "AccessDenied"}}, "CopyObject")
+    with mock.patch(
+        "botocore.client.BaseClient._make_api_call",
+        new=_failing_api_call(operation_name="CopyObject", error=access_denied),
+    ):
+        workspace_uri = workspace.import_object(
+            common_path="some/source/", s3_uri=f"s3://{source_bucket}/{source_key}", merge="some/target"
+        )
+
+    assert workspace_uri == f"s3://{target_bucket}/some/target/object"
+    target_object = mock_s3_bucket.Object(key="some/target/object")
+    assert target_object.get()["Body"].read() == b"data"
+    assert target_object.metadata == {"md5": "abc"}
+
+    (fallback_log,) = [r for r in caplog.records if "falling back to streaming" in r.message]
+    assert fallback_log.levelname == "WARNING"
+    assert fallback_log.audience == "developer"
+
+
+def test_import_object_no_s3_client_available(mock_s3_client, mock_s3_bucket, monkeypatch, caplog):
+    def from_bucket(bucket):
+        raise S3ProxyClientUnavailable(f"Failed to build proxy S3 client for bucket {bucket!r}")
+
+    monkeypatch.setattr(S3ClientBuilder, "from_bucket", from_bucket)
+
+    workspace = ObjectStorageWorkspace(bucket=mock_s3_bucket.name, region="waw3-1")
+    with pytest.raises(InternalException, match="Exporting results to the workspace failed unexpectedly"):
+        workspace.import_object(
+            common_path="some/source/", s3_uri="s3://openeo-fake-results-bucketname/some/source/object", merge="target"
+        )
+
+    (critical_log,) = [r for r in caplog.records if r.levelname == "CRITICAL"]
+    assert "openeo-fake-results-bucketname" in critical_log.message
+    assert critical_log.audience == "developer"
+
+
+def _failing_api_call(operation_name: str, error: Exception):
+    from botocore.client import BaseClient
+
+    og_make_api_call = BaseClient._make_api_call
+
+    def make_api_call(self, op_name, api_params):
+        if op_name == operation_name:
+            raise error
+        return og_make_api_call(self, op_name, api_params)
+
+    return make_api_call
 
 @pytest.mark.parametrize("remove_original", [False, True])
 @pytest.mark.parametrize(
