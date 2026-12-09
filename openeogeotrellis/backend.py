@@ -65,6 +65,7 @@ from openeo_driver.jobregistry import (
     JOB_STATUS,
     ElasticJobRegistry,
     PARTIAL_JOB_STATUS,
+    build_elastic_job_registry,
     get_ejr_credentials_from_env,
 )
 from openeo_driver.ProcessGraphDeserializer import (
@@ -1670,7 +1671,8 @@ def get_elastic_job_registry(
 ) -> ElasticJobRegistry:
     """Build ElasticJobRegistry instance from config"""
     config = get_backend_config()
-    job_registry = ElasticJobRegistry(
+    # Legacy EJR v1 API by default, unless v2 is opted in through `ejr_api_version` config.
+    job_registry = build_elastic_job_registry(
         api_url=config.ejr_api,
         backend_id=config.ejr_backend_id,
         session=requests_session,
