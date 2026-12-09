@@ -41,6 +41,7 @@ from openeogeotrellis.backend import (
 )
 from openeogeotrellis.job_results.result_metadata import CollectNodesVisitor
 from openeogeotrellis.config.job_option_tuning import MaxExecutorsTuner, MemoryTuner, SmallJobCriteria
+from openeogeotrellis.config.job_option_tuning import ExecutorTuning, FirstApplicableTuner
 from openeogeotrellis.job_option_tuning import JobProfile, determine_auto_job_options
 from openeogeotrellis.job_options import JobOptions
 from openeogeotrellis.config import GpsBackendConfig, get_backend_config
@@ -313,6 +314,13 @@ class TestSmallJobOptions:
 
     SMALL_EXTENT = {"west": 5.0, "south": 51.0, "east": 5.01, "north": 51.01}
     LARGE_EXTENT = {"west": 5.0, "south": 51.0, "east": 6.0, "north": 52.0}
+    # Tuned options of the default test backend config
+    TUNED = {
+        "max-executors": 5,
+        "python-memory": "disable",
+        "executor-memory": "1400m",
+        "executor-memoryOverhead": "600m",
+    }
 
     _API_VERSION = "1.2.0"
     _LOGGER_ADAPTER = logging.LoggerAdapter(logging.getLogger(__name__), extra={})
@@ -345,8 +353,7 @@ class TestSmallJobOptions:
 
     @staticmethod
     def _criteria() -> SmallJobCriteria:
-        [tuner] = get_backend_config().job_option_tuners
-        return tuner.small_job
+        return get_backend_config().job_option_tuners[0].small_job
 
     def _check(self, backend_implementation, process_graph: dict) -> bool:
         return self._profile(backend_implementation, process_graph).is_small_job(self._criteria())
@@ -372,7 +379,7 @@ class TestSmallJobOptions:
 
     def test_small_job(self, backend_implementation):
         process_graph = self._load_collection_graph(self.SMALL_EXTENT)
-        assert self._determine(backend_implementation, process_graph) == {"max-executors": 5}
+        assert self._determine(backend_implementation, process_graph) == self.TUNED
         assert self._check(backend_implementation, process_graph) is True
 
     def test_large_estimated_input_pixel(self, backend_implementation):
@@ -385,7 +392,7 @@ class TestSmallJobOptions:
         # A job is small when it has fewer than `max_nodes` nodes
         process_graph = self._load_collection_graph(self.SMALL_EXTENT, extra_nodes=max_nodes - 2)
         assert len(CollectNodesVisitor().accept_process_graph(deepcopy(process_graph)).nodes) == max_nodes - 1
-        assert self._determine(backend_implementation, process_graph) == {"max-executors": 5}
+        assert self._determine(backend_implementation, process_graph) == self.TUNED
         # Dry run should not modify the original process graph
         assert len(CollectNodesVisitor().accept_process_graph(deepcopy(process_graph)).nodes) == max_nodes - 1
         process_graph = self._load_collection_graph(self.SMALL_EXTENT, extra_nodes=max_nodes - 1)
@@ -431,7 +438,7 @@ class TestSmallJobOptions:
     def test_backend_namespace(self, backend_implementation):
         process_graph = self._load_collection_graph(self.SMALL_EXTENT, extra_nodes=1)
         process_graph["fb0"]["namespace"] = "backend"
-        assert self._determine(backend_implementation, process_graph) == {"max-executors": 5}
+        assert self._determine(backend_implementation, process_graph) == self.TUNED
 
     def test_partially_unknown_estimated_input_pixel(self, backend_implementation):
         process_graph = self._load_collection_graph(self.SMALL_EXTENT)
@@ -472,6 +479,54 @@ class TestSmallJobOptions:
             assert self._determine(backend_implementation, self._load_collection_graph(self.LARGE_EXTENT)) == {
                 "max-executors": 3
             }
+
+    def test_min_executors(self, backend_implementation):
+        tuner = ExecutorTuning(small_job=self._criteria(), max_executors=1, min_executors=0)
+        with gps_config_overrides(job_option_tuners=[tuner]):
+            assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {
+                "max-executors": 1,
+                "min-executors": 0,
+            }
+
+    def test_max_executors_below_default_min_executors(self, backend_implementation):
+        tuner = ExecutorTuning(small_job=self._criteria(), max_executors=1)
+        with gps_config_overrides(job_option_tuners=[tuner], default_min_executors=2):
+            assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {}
+
+    @pytest.mark.parametrize(
+        ["max_executors", "min_executors"],
+        [(0, None), (2, 3), (2, -1)],
+    )
+    def test_invalid_executors(self, max_executors, min_executors):
+        with pytest.raises(ValueError):
+            ExecutorTuning(max_executors=max_executors, min_executors=min_executors)
+
+    @pytest.mark.parametrize(
+        ["extent", "expected"],
+        [
+            # Very small: only the first tuner applies
+            ({"west": 5.0, "south": 51.0, "east": 5.001, "north": 51.001}, {"max-executors": 1, "min-executors": 0}),
+            # Small, but not very small: falls back to the second tuner
+            (SMALL_EXTENT, {"max-executors": 5}),
+            (LARGE_EXTENT, {}),
+        ],
+    )
+    def test_first_applicable_tuner(self, backend_implementation, extent, expected):
+        small_job = self._criteria()
+        # Very small: fewer estimated input pixels than SMALL_EXTENT
+        small_extent_pixels = self._profile(
+            backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)
+        ).estimated_input_pixel
+        very_small_job = attrs.evolve(small_job, max_estimated_input_pixel=small_extent_pixels)
+        tuner = FirstApplicableTuner(
+            tuners=[
+                ExecutorTuning(small_job=very_small_job, max_executors=1, min_executors=0),
+                ExecutorTuning(small_job=small_job, max_executors=5),
+            ]
+        )
+        assert tuner.owned_options == {"max-executors", "min-executors"}
+        with gps_config_overrides(job_option_tuners=[tuner]):
+            assert self._determine(backend_implementation, self._load_collection_graph(extent)) == expected
 
 
 class TestMemoryTuning:
@@ -587,7 +642,9 @@ class TestMemoryTuning:
         assert set(owned) <= JobOptions.performance_options()
 
     def test_config_rejects_overlapping_tuners(self):
-        with pytest.raises(ValueError, match=r"must own disjoint options, but \['max-executors'\] are shared"):
+        with pytest.raises(
+            ValueError, match=r"must own disjoint options, but \['max-executors', 'min-executors'\] are shared"
+        ):
             GpsBackendConfig(job_option_tuners=[MaxExecutorsTuner(), MaxExecutorsTuner(max_executors=3)])
 
     def test_conflicting_tuners_means_no_tuning(self, backend_implementation):

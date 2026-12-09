@@ -1327,7 +1327,7 @@ class TestBatchJobs:
         }
         data = api.get_process_graph_dict(process_graph, title="Dummy")
         data["job_options"] = job_options
-        [max_executors_tuner] = get_backend_config().job_option_tuners
+        max_executors_tuner = get_backend_config().job_option_tuners[0]
         with gps_config_overrides(job_option_tuners=[MemoryTuner(small_job=max_executors_tuner.small_job)]):
             batch_job_args, job_id, env = self._create_and_start_job_yarn_mode(data, api)
         assert (batch_job_args[11], batch_job_args[12], batch_job_args[37]) == expected
