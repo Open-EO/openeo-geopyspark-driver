@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from openeo_driver.integrations.s3.client import S3ClientBuilder as PythonDriverS3ClientBuilder
 from openeo_driver.util.caching import BoundedTtlCache
 
+from openeogeotrellis.integrations.s3proxy.exceptions import S3ProxyClientUnavailable
 from openeogeotrellis.integrations.s3proxy.s3_user_context import build_proxy_s3_client, should_proxy_be_used
 
 if TYPE_CHECKING:
@@ -53,7 +54,9 @@ class S3ClientBuilder:
         if should_proxy_be_used():
             client = build_proxy_s3_client(bucket_name)
             if client is None:
-                raise RuntimeError(f"Failed to build proxy S3 client for bucket '{bucket_name}'; see prior warnings.")
+                raise S3ProxyClientUnavailable(
+                    f"Failed to build proxy S3 client for bucket '{bucket_name}'; see prior warnings."
+                )
             return client
         else:
             return cls._get_direct_s3_client(bucket_name)

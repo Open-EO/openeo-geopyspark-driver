@@ -11,10 +11,13 @@ from botocore.session import get_session
 from botocore.exceptions import BotoCoreError, ClientError
 from typing import TYPE_CHECKING, Optional
 
+from openeogeotrellis.util.audience_logging import DeveloperLogger
+
 if TYPE_CHECKING:
     from mypy_boto3_s3.client import S3Client
 
-logger = logging.getLogger(__name__)
+# Proxy setup details (file paths, endpoints, roles) are not meant for users.
+logger = DeveloperLogger(logging.getLogger(__name__))
 
 
 def _get_token_file() -> Path:
