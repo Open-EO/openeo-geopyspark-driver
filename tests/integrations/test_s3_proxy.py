@@ -4,8 +4,14 @@ from unittest import mock
 
 import pytest
 
+from openeogeotrellis.integrations import s3_client
+from openeogeotrellis.integrations.s3_client import S3ClientBuilder
 from openeogeotrellis.integrations.s3proxy.asset_urls import PresignedS3AssetUrls
-from openeogeotrellis.integrations.s3proxy.exceptions import S3ProxyDisabled, S3ProxyUnsupportedBucketType
+from openeogeotrellis.integrations.s3proxy.exceptions import (
+    S3ProxyClientUnavailable,
+    S3ProxyDisabled,
+    S3ProxyUnsupportedBucketType,
+)
 from openeogeotrellis.integrations.s3proxy import s3_shared_context
 from openeogeotrellis.integrations.s3proxy.s3_shared_context import presign_s3_urls_for_internal_usage
 from openeogeotrellis.integrations.s3proxy.s3_uris import get_bucket_key_from_uri, split_s3_uri_and_alias
@@ -20,6 +26,17 @@ def test_get_bucket_key_from_uri():
 
     assert bucket == "my-bucket"
     assert key == "my/key"
+
+
+def test_s3_client_builder_proxy_client_unavailable(monkeypatch, caplog):
+    monkeypatch.setattr(s3_client, "should_proxy_be_used", lambda: True)
+    monkeypatch.setenv("OPENEO_WEB_IDENTITY_TOKEN_FILE", "/does/not/exist/token")
+
+    with pytest.raises(S3ProxyClientUnavailable, match="my-bucket"):
+        S3ClientBuilder._get_s3_client("my-bucket")
+
+    (warning,) = [r for r in caplog.records if "web identity token file is not readable" in r.message]
+    assert warning.audience == "developer"
 
 
 class TestSplitS3UriAndAlias:

@@ -6,7 +6,9 @@ from urllib.parse import urlparse
 
 import botocore.exceptions
 from boto3.s3.transfer import TransferConfig
+from mypy_boto3_s3.type_defs import CopySourceTypeDef
 
+from openeo_driver.errors import InternalException
 from openeo_driver.utils import remove_slash_prefix
 from openeo_driver.workspace import MergeOptions, Workspace, _merge_collection_metadata
 import pystac
@@ -14,10 +16,13 @@ from pystac import STACObject, Collection, CatalogType, Item, Asset, Catalog, Re
 from pystac.layout import HrefLayoutStrategy, CustomLayoutStrategy
 
 from .custom_stac_io import CustomStacIO
+from openeogeotrellis.integrations.s3proxy.exceptions import S3ProxyClientUnavailable
 from openeogeotrellis.job_results.util import md5_checksum
+from openeogeotrellis.util.audience_logging import DeveloperLogger
 from openeogeotrellis.utils import S3ClientBuilder
 
 _log = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(_log)
 
 
 class ObjectStorageWorkspace(Workspace):
@@ -43,7 +48,7 @@ class ObjectStorageWorkspace(Workspace):
         config = TransferConfig(multipart_threshold=self.MULTIPART_THRESHOLD_IN_MB * MB)
 
         key = f"{subdirectory}/{file_relative}"
-        S3ClientBuilder.from_bucket(self.bucket).upload_file(
+        self._s3_client(self.bucket).upload_file(
             str(file_absolute),
             self.bucket,
             key,
@@ -73,10 +78,7 @@ class ObjectStorageWorkspace(Workspace):
 
         target_key = f"{merge}/{file_relative}"
 
-        s3 = S3ClientBuilder.from_bucket(self.bucket)
-        s3.copy_object(CopySource={"Bucket": source_bucket, "Key": source_key}, Bucket=self.bucket, Key=target_key)
-        if remove_original:
-            s3.delete_object(Bucket=source_bucket, Key=source_key)
+        self._copy_s3_object(source_bucket, source_key, target_key, remove_original)
 
         workspace_uri = f"s3://{self.bucket}/{target_key}"
 
@@ -214,7 +216,7 @@ class ObjectStorageWorkspace(Workspace):
         workspace_uri = f"s3://{self.bucket}/{target_key}"
 
         if source_uri_parts.scheme in ["", "file"]:
-            S3ClientBuilder.from_bucket(self.bucket).upload_file(
+            self._s3_client(self.bucket).upload_file(
                 str(source_path), self.bucket, target_key, ExtraArgs={"Metadata": self._object_metadata(source_path)}
             )
 
@@ -226,11 +228,7 @@ class ObjectStorageWorkspace(Workspace):
             source_bucket = source_uri_parts.netloc
             source_key = str(source_path).lstrip("/")
 
-            # TODO: Move away from copy_object because unreliable for cross region
-            s3 = S3ClientBuilder.from_bucket(self.bucket)
-            s3.copy_object(CopySource={"Bucket": source_bucket, "Key": source_key}, Bucket=self.bucket, Key=target_key)
-            if remove_original:
-                s3.delete_object(Bucket=source_bucket, Key=source_key)
+            self._copy_s3_object(source_bucket, source_key, target_key, remove_original)
 
             _log.debug(
                 f"{'moved' if remove_original else 'copied'} s3://{source_bucket}/{source_key}" f" to {workspace_uri}"
@@ -239,6 +237,60 @@ class ObjectStorageWorkspace(Workspace):
             raise ValueError(asset_uri)
 
         return workspace_uri
+
+    def _copy_s3_object(self, source_bucket: str, source_key: str, target_key: str, remove_original: bool) -> None:
+        """
+        Copy an object into the workspace bucket: server-side if both buckets are served by the same endpoint
+        and region, otherwise (or if that fails, e.g. a workspace role without access to the source bucket)
+        by streaming it through this process.
+        """
+        source_s3 = self._s3_client(source_bucket)
+        target_s3 = self._s3_client(self.bucket)
+
+        copied = False
+        if self._same_s3_endpoint(source_s3, target_s3):
+            try:
+                src: CopySourceTypeDef = {"Bucket": source_bucket, "Key": source_key}
+                target_s3.copy_object(CopySource=src, Bucket=self.bucket, Key=target_key)
+                copied = True
+            except botocore.exceptions.ClientError as e:
+                _dev_log.warning(
+                    f"server-side copy of s3://{source_bucket}/{source_key} to s3://{self.bucket}/{target_key}"
+                    f" failed ({e.response['Error'].get('Code')}); falling back to streaming",
+                    exc_info=True,
+                )
+
+        if not copied:
+            source_object = source_s3.get_object(Bucket=source_bucket, Key=source_key)
+            target_s3.upload_fileobj(
+                source_object["Body"],
+                self.bucket,
+                target_key,
+                Config=TransferConfig(multipart_threshold=self.MULTIPART_THRESHOLD_IN_MB * 1024**2),
+                ExtraArgs={"Metadata": source_object.get("Metadata", {})},
+            )
+
+        if remove_original:
+            source_s3.delete_object(Bucket=source_bucket, Key=source_key)
+
+    def _s3_client(self, bucket: str):
+        try:
+            return S3ClientBuilder.from_bucket(bucket)
+        except S3ProxyClientUnavailable:
+            # bucket configs for workspaces and job results are expected to be in place: alert on this
+            _dev_log.critical(
+                f"Unexpected: no S3 client available for bucket {bucket!r}"
+                f" (workspace bucket {self.bucket!r} in region {self.region!r})",
+                exc_info=True,
+            )
+            raise InternalException(
+                "Exporting results to the workspace failed unexpectedly. This is an issue on our side;"
+                " please contact support and mention your job id."
+            ) from None
+
+    @staticmethod
+    def _same_s3_endpoint(a, b) -> bool:
+        return a.meta.region_name == b.meta.region_name and a.meta.endpoint_url == b.meta.endpoint_url
 
     @staticmethod
     def _object_metadata(source_file: Path) -> dict:
