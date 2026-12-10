@@ -102,6 +102,8 @@ class TestWindowAnchor:
             ("P1Y6M", dt(2017, 9, 1)),
             ("P1Y", dt(2017, 1, 1)),
             ("P12M", dt(2017, 1, 1)),
+            ("P1Y1D", dt(2017, 9, 25)),
+            ("P1YT6H", dt(2017, 9, 25)),
         ],
     )
     def test_anchor(self, size, expected):
@@ -223,6 +225,25 @@ class TestTemporalWindows:
         assert list(windows.indices(dt(2017, 4, 29, 23))) == [0, 1]
         assert list(windows.indices(dt(2017, 4, 30))) == [1]
         assert list(windows.indices(dt(2017, 5, 1))) == []
+
+    def test_indices_with_non_monotonic_sub_daily_bounds(self):
+        # Subtracting one month from 2017-03-30T18:00 gives 2017-02-28T18:00, but from 2017-03-31T00:00 2017-02-28T00:00
+        bounds = [dt(2017, 3, 30, 12), dt(2017, 3, 30, 18), dt(2017, 3, 31), dt(2017, 3, 31, 6)]
+        windows = TemporalWindows(bounds, overlap=relativedelta(months=1))
+        lower = [b - relativedelta(months=1) for b in bounds[:-1]]
+        upper = [b + relativedelta(months=1) for b in bounds[1:]]
+        assert lower != sorted(lower)
+        instants = [dt(2017, 2, 28) + datetime.timedelta(hours=h) for h in range(0, 24 * 62, 3)]
+        for instant in instants:
+            expected = [i for i in range(len(windows)) if lower[i] <= instant < upper[i]]
+            assert windows.indices(instant) == expected, instant
+
+    def test_window_start(self):
+        windows = TemporalWindows(self.bounds, overlap=relativedelta(days=5))
+        assert windows.window_start(dt(2017, 9, 25)) == dt(2017, 9, 1)
+        assert windows.window_start(dt(2017, 10, 1)) == dt(2017, 10, 1)
+        assert windows.window_start(dt(2017, 8, 31)) is None
+        assert windows.window_start(dt(2017, 11, 1)) is None
 
     @pytest.mark.parametrize("overlap", [None, relativedelta(days=5)])
     def test_contains(self, overlap):

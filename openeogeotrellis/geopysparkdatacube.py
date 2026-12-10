@@ -23,7 +23,7 @@ import shapely.validation
 import xarray as xr
 from dateutil.relativedelta import relativedelta
 from geopyspark import TiledRasterLayer, Pyramid, Tile, SpaceTimeKey, SpatialKey, Metadata, zfactor_lat_lng_calculator
-from geopyspark.geotrellis import Extent, ResampleMethod
+from geopyspark.geotrellis import Extent, ResampleMethod, _convert_to_unix_time
 from geopyspark.geotrellis.constants import CellType, Unit
 from pandas import Series
 from pyproj import CRS
@@ -843,13 +843,26 @@ class GeopysparkDataCube(DriverDataCube):
 
             # Convert the result back to a TiledRasterLayer.
             metadata = GeopysparkDataCube._transform_metadata(rdd.layer_metadata, cellType=CellType.FLOAT32)
+            if windows is not None:
+                # A UDF that drops the time dimension labels its result with the window start,
+                # which can be before the first input time step.
+                first_label = windows.window_start(b.minKey.instant)
+                if first_label is not None and first_label < b.minKey.instant:
+                    metadata_dict = metadata.to_dict()
+                    metadata_dict["bounds"]["minKey"]["instant"] = _convert_to_unix_time(first_label)
+                    metadata = Metadata.from_dict(metadata_dict)
+                    earliest_window_start.append(first_label)
             _log.info(f"apply_neighborhood created datacube {metadata}")
             return gps.TiledRasterLayer.from_numpy_rdd(gps.LayerType.SPACETIME, numpy_rdd, metadata)
 
         updated_cube_metadata = self.metadata
         if re.search(r"^def\s+apply_metadata\s*\(", udf_code, re.MULTILINE) and runtime.lower() != "python-jep":
             updated_cube_metadata = self.apply_metadata(udf_code, udf_context)
-        return self.apply_to_levels(partial(rdd_function, self.metadata), updated_cube_metadata)
+        earliest_window_start = []
+        result = self.apply_to_levels(partial(rdd_function, self.metadata), updated_cube_metadata)
+        if earliest_window_start:
+            result.metadata = result.metadata.with_extended_temporal_extent_start(min(earliest_window_start))
+        return result
 
     @callsite
     def chunk_polygon(

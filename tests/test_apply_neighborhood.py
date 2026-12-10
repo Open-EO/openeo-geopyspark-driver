@@ -282,6 +282,26 @@ def test_apply_neighborhood_udf_temporal_windows_reduce_time(
     assert _values_by_instant(result) == expected
 
 
+def test_apply_neighborhood_udf_temporal_windows_reduce_time_extends_extent(
+    imagecollection_with_two_bands_and_three_dates,
+):
+    cube = imagecollection_with_two_bands_and_three_dates
+    assert cube.metadata.temporal_dimension.extent[0] > datetime.datetime(2017, 9, 1, tzinfo=datetime.timezone.utc)
+    result = cube.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS_REDUCE),
+        size=_temporal_size("P1M"),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    # Labelled with the window start, which is before the first input time step
+    assert min(_values_by_instant(result)) == datetime.datetime(2017, 9, 1)
+    assert result.metadata.temporal_dimension.extent[0] == datetime.datetime(2017, 9, 1, tzinfo=datetime.timezone.utc)
+    assert result.pyramid.levels[0].layer_metadata.bounds.minKey.instant == datetime.datetime(2017, 9, 1)
+    utc = datetime.timezone.utc
+    result.metadata.filter_temporal(datetime.datetime(2017, 9, 1, tzinfo=utc), datetime.datetime(2017, 9, 2, tzinfo=utc))
+
+
 def test_apply_neighborhood_udf_temporal_windows_null_overlap(imagecollection_with_two_bands_and_three_dates):
     result = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
         process=_udf_callback(UDF_COUNT_TIME_STEPS),

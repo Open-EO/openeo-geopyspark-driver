@@ -7,6 +7,7 @@ All datetimes are expected to be naive UTC (like `SpaceTimeKey.instant` in geopy
 
 import bisect
 import datetime
+import itertools
 import re
 from typing import List, Optional, Sequence
 
@@ -53,13 +54,14 @@ def window_anchor(start: datetime.datetime, size: relativedelta) -> datetime.dat
     """
     Calendar-aligned start of the first window containing `start`:
     January 1st for year-only sizes, the first day of the month for sizes with a month component,
-    and midnight of the start day otherwise (days, weeks, hours, minutes, seconds).
+    and midnight of the start day otherwise (days, weeks, hours, minutes, seconds, and years with those like "P1Y1D").
     """
     anchor = datetime.datetime.combine(start.date(), datetime.time.min)
     if size.months:
-        anchor = anchor.replace(day=1)
-    elif size.years:
-        anchor = anchor.replace(month=1, day=1)
+        return anchor.replace(day=1)
+    year_only = not any([size.days, size.hours, size.minutes, size.seconds, size.microseconds])
+    if size.years and year_only:
+        return anchor.replace(month=1, day=1)
     return anchor
 
 
@@ -100,9 +102,12 @@ class TemporalWindows:
             raise ValueError(f"at least 2 window bounds required, but got {bounds!r}")
         self.bounds = list(bounds)
         self.overlap = overlap or None
-        # Subtracting/adding a `relativedelta` preserves (non-strict) ordering, so these stay sorted for `bisect`.
         self._lower = [b - overlap for b in self.bounds[:-1]] if overlap else self.bounds[:-1]
         self._upper = [b + overlap for b in self.bounds[1:]] if overlap else self.bounds[1:]
+        # Month-end clamping can make the shifted bounds non-monotonic (e.g. Mar 30 18:00 - P1M > Mar 31 00:00 - P1M),
+        # so bisect on monotonic envelopes to find candidates, and check those exactly.
+        self._lower_envelope = list(itertools.accumulate(reversed(self._lower), min))[::-1]
+        self._upper_envelope = list(itertools.accumulate(self._upper, max))
 
     def __len__(self) -> int:
         return len(self.bounds) - 1
@@ -119,8 +124,13 @@ class TemporalWindows:
         """Is `instant` in window `i`, without overlap?"""
         return self.bounds[i] <= instant < self.bounds[i + 1]
 
-    def indices(self, instant: datetime.datetime) -> range:
+    def window_start(self, instant: datetime.datetime) -> Optional[datetime.datetime]:
+        """Start of the window (without overlap) containing `instant`, or None if not covered."""
+        i = bisect.bisect_right(self.bounds, instant) - 1
+        return self.bounds[i] if 0 <= i < len(self) else None
+
+    def indices(self, instant: datetime.datetime) -> List[int]:
         """Indices of all windows (including their overlap) containing `instant` (empty if not covered)."""
-        first = bisect.bisect_right(self._upper, instant)
-        last = bisect.bisect_right(self._lower, instant) - 1
-        return range(first, last + 1)
+        first = bisect.bisect_right(self._upper_envelope, instant)
+        last = bisect.bisect_right(self._lower_envelope, instant) - 1
+        return [i for i in range(first, last + 1) if self._lower[i] <= instant < self._upper[i]]
