@@ -58,6 +58,22 @@ jobs:
           sudo ln -sf "${ACTUAL}" ${LIBDIR}/libgdal.so.38
           sudo ldconfig
           ls -l ${LIBDIR}/libgdal.so*
+      - name: Restore BLAS/LAPACK alternatives symlinks
+        # The apt cache restore unpacks the packages without running their postinst scripts,
+        # so the `update-alternatives` managed libblas.so.3 / liblapack.so.3 symlinks are missing
+        # and importing GDAL fails with "libblas.so.3: cannot open shared object file".
+        run: |
+          set -e
+          LIBDIR=/usr/lib/x86_64-linux-gnu
+          for lib in blas lapack; do
+            if [ ! -e ${LIBDIR}/lib${lib}.so.3 ]; then
+              ACTUAL=$(ls ${LIBDIR}/${lib}/lib${lib}.so.3 ${LIBDIR}/lib${lib}.so.3.* 2>/dev/null | head -n1)
+              echo "lib${lib}.so.3 -> ${ACTUAL}"
+              sudo ln -sf "${ACTUAL}" ${LIBDIR}/lib${lib}.so.3
+            fi
+          done
+          sudo ldconfig
+          ls -l ${LIBDIR}/libblas.so* ${LIBDIR}/liblapack.so*
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
