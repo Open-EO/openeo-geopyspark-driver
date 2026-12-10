@@ -697,7 +697,12 @@ class GeopysparkDataCube(DriverDataCube):
                 nonlocal new_bands  # TODO: Get rid of nonlocal usage
                 jvm = gps.get_spark_context()._jvm
                 udf = jvm.org.openeo.geotrellis.udf.Udf
-                windows = temporal_windows(float_cube.pyramid.levels[level].layer_metadata.bounds)
+                bounds = float_cube.pyramid.levels[level].layer_metadata.bounds
+                windows = temporal_windows(bounds)
+                if windows is not None:
+                    first_label = windows.window_start(bounds.minKey.instant)
+                    if first_label is not None and first_label < bounds.minKey.instant:
+                        earliest_window_start.append(first_label)
                 if windows is None:
                     tup = udf.runUserCodeSpatioTemporalWithBands(
                         udf_code, rdd, band_names, udf_context, overlap_x, overlap_y
@@ -718,10 +723,14 @@ class GeopysparkDataCube(DriverDataCube):
                 new_bands = list(tup._2())
                 return tup._1()
 
+            earliest_window_start = []
             float_cube = self.apply_to_levels(lambda layer: self._convert_celltype(layer, "float32"))
             ret = float_cube._apply_to_levels_geotrellis_rdd(rdd_function, self.metadata, gps.LayerType.SPACETIME)
             if new_bands:
                 self.metadata.band_dimension.bands = [Band(b) for b in new_bands]
+            if earliest_window_start:
+                # A UDF that drops the time dimension labels its result with the window start
+                ret.metadata = ret.metadata.with_extended_temporal_extent_start(min(earliest_window_start))
             return ret
 
         @ensure_executor_logging
