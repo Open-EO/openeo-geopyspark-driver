@@ -36,7 +36,7 @@ tests_require = [
     "responses",
     "rio_cogeo",
     "pydantic",
-    "zarr",
+    "zarr>=3.0.0",
     "jsonschema",
     "rioxarray",
     # TODO: GDAL (aka osgeo.gdal) should be listed here. See https://github.com/Open-EO/openeo-geopyspark-driver/issues/1363
