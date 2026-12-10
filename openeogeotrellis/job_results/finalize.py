@@ -14,7 +14,6 @@ from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
 
 from openeo_driver.constants import ITEM_LINK_PROPERTY
 from openeo_driver.dry_run import DryRunDataTracer
@@ -29,7 +28,7 @@ from .result_metadata import (
     href_from_job_local_path,
 )
 from .settings import JobResultsHooks, JobResultsSettings
-from .util import AnnotatedDict, BadlyHashable, json_default, unzip
+from .util import ASSET_LOCAL_PATH, AnnotatedDict, BadlyHashable, json_default, relative_asset_path, unzip
 from .workspace_export import export_result_to_workspaces
 from .wrapping import wrap_evaluation_result
 
@@ -152,27 +151,20 @@ def finalize_job(
                 item_id = str(uuid.uuid4())
                 written_items = {item_id: {"id": item_id, "assets": written_items}}
 
+            # openeo-python-driver requires every asset to specify its path relative to the job directory
+            for item in written_items.values():
+                for asset in item.get("assets", {}).values():
+                    if asset.get("href") is not None:
+                        asset.setdefault(
+                            ASSET_LOCAL_PATH, relative_asset_path(str(asset["href"]), base_dir=output_file.parent)
+                        )
+
             # TODO: enforces uniqueness across items within a single SaveResult; is this ever applicable?
             keys = set()
 
-            def unique_key(asset_id, href):
+            def unique_key(asset_id, asset: dict):
                 # try to make the key unique, and backwards compatible if possible
-                if href is not None:
-                    try:
-                        if str(href).startswith("s3://"):
-                            url = urlparse(str(href))
-                            temp_key = str(Path(url.path).relative_to(output_file.parent))
-                        else:
-                            href_path = Path(str(href))
-                            if href_path.is_absolute():
-                                temp_key = str(href_path.relative_to(Path(str(output_file)).parent))
-                            else:
-                                temp_key = str(href_path)
-                    except ValueError:
-                        url = urlparse(str(href))
-                        temp_key = url.path.split("/")[-1]
-                else:
-                    temp_key = asset_id
+                temp_key = asset.get(ASSET_LOCAL_PATH) or asset_id
                 counter = 0
                 while temp_key in keys:
                     temp_key = f"{asset_id}_{counter}"
@@ -192,11 +184,12 @@ def finalize_job(
                         asset.setdefault(field, item[field])
                 return asset
 
-            stac10_assets = {
-                unique_key(asset_key, asset.get("href", None)): to_stac10_asset(item, asset)
-                for item in written_items.values()
-                for asset_key, asset in item.get("assets", {}).items()
-            }
+            stac10_assets = {}
+            for item in written_items.values():
+                for asset_id, asset in item.get("assets", {}).items():
+                    # STAC 1.0 asset keys are (backwards compatible) relative asset paths, unless they clash;
+                    # "file:local_path" always is the actual relative asset path
+                    stac10_assets[unique_key(asset_id, asset)] = to_stac10_asset(item, asset)
             return stac10_assets, written_items
 
         #this is where we write results and trigger spark execution

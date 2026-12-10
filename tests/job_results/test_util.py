@@ -12,6 +12,7 @@ from openeogeotrellis.job_results.util import (
     make_set_for_key,
     md5_checksum,
     parse_json_from_output,
+    relative_asset_path,
     reproject_geometry,
     to_jsonable,
     to_s3_url,
@@ -209,3 +210,25 @@ def test_reproject_geometry():
 )
 def test_to_s3_url(file_or_folder_path, bucket_name, expected_url):
     assert to_s3_url(file_or_folder_path, bucketname=bucket_name) == expected_url
+
+
+@pytest.mark.parametrize(
+    ["href", "base_dir", "expected"],
+    [
+        ("/data/jobs/j-123/out.tif", "/data/jobs/j-123", "out.tif"),
+        ("/data/jobs/j-123/2023/B04.tif", pathlib.Path("/data/jobs/j-123"), "2023/B04.tif"),
+        ("2023/B04.tif", "/data/jobs/j-123", "2023/B04.tif"),
+        ("./out_2023-12-31T21:41:00Z.tif", "/data/jobs/j-123", "out_2023-12-31T21:41:00Z.tif"),
+        ("file:///data/jobs/j-123/2023/B04.tif", "/data/jobs/j-123", "2023/B04.tif"),
+        ("s3://bucket/data/jobs/j-123/2023/B04.tif", "/data/jobs/j-123", "2023/B04.tif"),
+        ("s3://bucket/batch_jobs/j-123/2023/B04.tif", "s3://bucket/batch_jobs/j-123", "2023/B04.tif"),
+        # not inside the job directory: path after the job directory's name ...
+        ("s3://bucket/batch_jobs/j-123/2023/B04.tif", "/data/jobs/j-123", "2023/B04.tif"),
+        ("https://acc.blob.core.windows.net/cont/j-123/2023/B04.tif", "/data/jobs/j-123", "2023/B04.tif"),
+        # ... or else the file name
+        ("/elsewhere/2023/B04.tif", "/data/jobs/j-123", "B04.tif"),
+        ("s3://bucket/path/to/j-123.tif", "/data/jobs/j-123", "j-123.tif"),
+    ],
+)
+def test_relative_asset_path(href, base_dir, expected):
+    assert relative_asset_path(href, base_dir=base_dir) == expected

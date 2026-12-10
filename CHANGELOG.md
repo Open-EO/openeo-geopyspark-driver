@@ -20,6 +20,7 @@ without compromising stable operations.
 - Added new tools for more fine grained job options tuning: `ExecutorTuning` and `FirstApplicableTuner`. [#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104)
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
 - Audience-based logging (`AudienceLoggingFilter`, `UserFacingLogger`, `DeveloperLogger`, `user_facing_log_context`, ...) now lives in `openeo_driver.util.logging` (openeo-python-driver [#577](https://github.com/Open-EO/openeo-python-driver/issues/577)); `openeogeotrellis.util.audience_logging` is removed and `openeo_driver.util.logging.get_logging_config` adds the audience filter itself.
+- Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs), as required by openeo-python-driver 0.142.0a8, instead of relying on asset keys being file names. For STAC 1.0 results asset keys remain equal to their `file:local_path`, except for clashing keys (`{asset_id}_{n}`), which do keep their actual `file:local_path`. `export_workspace` also uses `file:local_path` instead of the asset key to lay out the exported STAC 1.0 items. ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 
 ## 0.74.0
 

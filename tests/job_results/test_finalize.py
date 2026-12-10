@@ -280,6 +280,91 @@ def test_stac11_mode(tmp_path):
     assert list(item["assets"].keys()) == ["result.json"]
 
 
+class _AssetsResult(SaveResult):
+    """A `SaveResult` that reports the given (STAC 1.1-style) items without actually writing anything."""
+
+    def __init__(self, items: dict, **kwargs):
+        super().__init__(**kwargs)
+        self._items = items
+
+    def write_assets(self, directory) -> dict:
+        return self._items
+
+
+@pytest.mark.parametrize("stac11_mode", [False, True])
+def test_file_local_path(tmp_path, stac11_mode):
+    job_dir, output_file, metadata_file = _job_paths(tmp_path)
+    (job_dir / "2023").mkdir()
+    nested_asset = job_dir / "2023" / "B04.json"
+    nested_asset.write_text("{}")
+
+    def asset(href: str, **kwargs) -> dict:
+        return dict(href=href, roles=["data"], type="application/json", **kwargs)
+
+    items = {
+        "item-1": {
+            "id": "item-1",
+            "assets": {
+                "B04": asset(str(nested_asset)),
+                "relative": asset("relative.json"),
+                "s3": asset(f"s3://bucket{job_dir}/2024/B08.json"),
+                "s3_other_prefix": asset(f"s3://bucket/other/prefix/{job_dir.name}/2024/B11.json"),
+                "elsewhere": asset(str(tmp_path / "elsewhere" / "outside.json")),
+                "explicit": asset(str(job_dir / "explicit.json"), **{"file:local_path": "custom/explicit.json"}),
+            },
+        },
+        "item-2": {
+            "id": "item-2",
+            "assets": {
+                # same relative path as an asset of item-1
+                "relative": asset("relative.json"),
+            },
+        },
+    }
+
+    finalize_job(
+        _AssetsResult(items),
+        tracer=DryRunDataTracer(),
+        process_graph={"nop": {"process_id": "discard_result", "arguments": {}, "result": True}},
+        job_specification={"process_graph": {}},
+        job_dir=job_dir,
+        output_file=output_file,
+        metadata_file=metadata_file,
+        settings=_settings(stac11_mode=stac11_mode, detailed_asset_metadata=False),
+        hooks=_RecordingHooks(),
+        workspace_repository=None,
+    )
+
+    metadata = _read_metadata(metadata_file)
+    if stac11_mode:
+        # STAC 1.1: asset keys are left alone
+        assert {
+            item["id"]: {key: asset["file:local_path"] for key, asset in item["assets"].items()}
+            for item in metadata["items"]
+        } == {
+            "item-1": {
+                "B04": "2023/B04.json",
+                "relative": "relative.json",
+                "s3": "2024/B08.json",
+                "s3_other_prefix": "2024/B11.json",
+                "elsewhere": "outside.json",
+                "explicit": "custom/explicit.json",
+            },
+            "item-2": {"relative": "relative.json"},
+        }
+    else:
+        # STAC 1.0: asset keys are (still) relative asset paths, so they match "file:local_path" unless they clash
+        assert {key: asset["file:local_path"] for key, asset in metadata["assets"].items()} == {
+            "2023/B04.json": "2023/B04.json",
+            "relative.json": "relative.json",
+            "2024/B08.json": "2024/B08.json",
+            "2024/B11.json": "2024/B11.json",
+            "outside.json": "outside.json",
+            "custom/explicit.json": "custom/explicit.json",
+            "relative_0": "relative.json",
+        }
+
+
 def test_sample_by_feature_with_geometry(tmp_path):
     job_dir, output_file, metadata_file = _job_paths(tmp_path)
     hooks = _RecordingHooks()

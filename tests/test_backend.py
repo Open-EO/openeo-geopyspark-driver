@@ -2089,7 +2089,7 @@ class TestGpsBatchJobs:
         assert result_metadata.items == {
             "b9510f20-92a0-4947-a4b6-a6a934a0015e": {
                 "id": "b9510f20-92a0-4947-a4b6-a6a934a0015e",
-                "assets": {"openEO": {"href": "s3://bucket/path/to/openEO.tif"}},
+                "assets": {"openEO": {"href": "s3://bucket/path/to/openEO.tif", "file:local_path": "openEO.tif"}},
             }
         }
 
@@ -2128,6 +2128,8 @@ class TestGpsBatchJobs:
 
         assert asset_key == "openEO"
         assert asset["href"] == "file:///path/to/openEO.tif"
+        # older STAC 1.0 job results: asset key is the relative asset path
+        assert asset["file:local_path"] == "openEO"
         assert asset["bands"] == [Band(name="Flat:2",statistics={"maximum": 2.0, "mean": 0.84375, "minimum": 0.0, "stddev": 0.98771753932994, "valid_percent": 100.0})]
 
     def test_get_result_metadata(self, kube_no_zk, backend_implementation, job_registry, tmp_path):
@@ -2160,6 +2162,7 @@ class TestGpsBatchJobs:
                     "openEO": {
                         "href": "file:///path/to/openEO.tif",
                         "output_dir": dirty_equals.IsStr(regex="/batch_jobs/j-.*"),
+                        "file:local_path": "openEO.tif",
                     }
                 },
             }
@@ -2170,6 +2173,50 @@ class TestGpsBatchJobs:
                 "href": "file:///path/to/aux.json",
             }
         ]
+
+    def test_get_result_metadata_file_local_path(self, kube_no_zk, backend_implementation, job_registry, tmp_path):
+        job_metadata = self._create_dummy_batch_job(backend_implementation, self._dummy_user)
+        job_id = job_metadata.id
+        job_dir = backend_implementation.batch_jobs.get_job_output_dir(job_id)
+
+        job_metadata_json_path = tmp_path / "job_metadata.json"
+        with open(job_metadata_json_path, "w") as f:
+            json.dump(
+                {
+                    # STAC 1.0 job results of older jobs: asset keys are relative asset paths
+                    "assets": {
+                        "2023/B04.tif": {"href": f"{job_dir}/2023/B04.tif"},
+                        "B08.tif": {"href": f"{job_dir}/B08.tif", "file:local_path": "B08.tif"},
+                    },
+                    # STAC 1.1 job results: asset keys are just identifiers
+                    "items": [
+                        {
+                            "id": "item1",
+                            "assets": {
+                                "B04": {"href": f"{job_dir}/2023/B04.tif"},
+                                "B08": {"href": f"s3://bucket/batch_jobs/{job_id}/2023/B08.tif"},
+                                "B11": {"href": f"{job_dir}/B11.tif", "file:local_path": "custom/B11.tif"},
+                            },
+                        },
+                    ],
+                },
+                fp=f,
+            )
+        job_registry.set_status(job_id=job_id, status=JOB_STATUS.FINISHED)
+        job_registry.set_results_metadata_uri(job_id=job_id, results_metadata_uri=f"file://{job_metadata_json_path}")
+
+        result_metadata = backend_implementation.batch_jobs.get_result_metadata(
+            job_id=job_id, user_id=self._dummy_user.user_id
+        )
+        assert {key: asset["file:local_path"] for key, asset in result_metadata.assets.items()} == {
+            "2023/B04.tif": "2023/B04.tif",
+            "B08.tif": "B08.tif",
+        }
+        assert {key: asset["file:local_path"] for key, asset in result_metadata.items["item1"]["assets"].items()} == {
+            "B04": "2023/B04.tif",
+            "B08": "2023/B08.tif",
+            "B11": "custom/B11.tif",
+        }
 
     @staticmethod
     def _create_dummy_batch_job(backend_implementation, user) -> BatchJobMetadata:
