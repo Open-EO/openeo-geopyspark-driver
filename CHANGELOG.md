@@ -32,6 +32,9 @@ without compromising stable operations.
   (requires openeo-geotrellis-extensions with `Udf.runUserCodeSpatioTemporalWindowsWithBands`). [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 - `apply_neighborhood` with a UDF and temporal `size` `P1D` (without overlap) on sub-daily data: the UDF now gets all time steps of a (UTC) day, with a temporal dimension.
   Days with a single time step are still passed without temporal dimension, for backwards compatibility ([#2066](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2066)). [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
+- `apply_neighborhood` with a UDF and a temporal window `size`: time steps outside the time range of the layer metadata
+  (e.g. after a previous UDF that dropped the time dimension or changed the labels) no longer fail with "Instant ... is outside TemporalWindows",
+  for both the `Python` and `Python-Jep` runtime. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 
 ## 0.74.0
 

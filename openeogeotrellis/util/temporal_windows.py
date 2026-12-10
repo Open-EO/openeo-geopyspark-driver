@@ -5,11 +5,9 @@ Chunk a temporal dimension into consecutive windows of an ISO 8601 duration, opt
 All datetimes are expected to be naive UTC (like `SpaceTimeKey.instant` in geopyspark).
 """
 
-import bisect
 import datetime
-import itertools
 import re
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Tuple
 
 from dateutil.relativedelta import relativedelta
 
@@ -65,91 +63,122 @@ def window_anchor(start: datetime.datetime, size: relativedelta) -> datetime.dat
     return anchor
 
 
-def temporal_window_bounds(
-    start: datetime.datetime,
-    end: datetime.datetime,
-    size: relativedelta,
-    max_windows: int = DEFAULT_MAX_WINDOWS,
-) -> List[datetime.datetime]:
+class TemporalWindows:
     """
-    Boundaries `b` of consecutive, half-open windows `[b[i], b[i+1])` of the given size,
-    covering `start` up to and including `end`.
+    Consecutive, half-open windows `[start(i), start(i + 1))` for every (also negative) window index `i`,
+    with `start(i) = anchor + i * size` (instead of cumulatively adding `size`, to avoid drift due to month-end clamping),
+    optionally extended with `overlap` on both sides: `[start(i) - overlap, start(i + 1) + overlap)`.
 
-    Boundaries are computed as `anchor + i * size` (instead of cumulatively adding `size`)
-    to avoid drift due to month-end clamping.
-
-    :raises ValueError: when more than `max_windows` windows would be needed.
+    The windows are computed on the fly, so every instant is in a window
+    (also outside the time range of a layer's metadata, e.g. after a UDF that changed the labels).
     """
-    anchor = window_anchor(start, size)
-    bounds = [anchor]
-    while len(bounds) < 2 or bounds[-1] <= end:
-        if len(bounds) > max_windows:
+
+    def __init__(self, anchor: datetime.datetime, size: relativedelta, overlap: Optional[relativedelta] = None):
+        if not size or any(v < 0 for v in _components(size)):
+            raise ValueError(f"window size must be positive, but got {size!r}")
+        if overlap and any(v < 0 for v in _components(overlap)):
+            raise ValueError(f"overlap must not be negative, but got {overlap!r}")
+        self.anchor = anchor
+        self.size = size
+        self.overlap = overlap or None
+        size_months, size_fixed = _split(size)
+        # To estimate the window of an instant (exact without months, otherwise off by at most a few windows).
+        self._average_size = size_months * _AVERAGE_MONTH + size_fixed
+        overlap_months, overlap_fixed = _split(overlap or relativedelta())
+        # Upper limit of the shift by the overlap (a month has at most 31 days).
+        self._max_overlap = overlap_months * datetime.timedelta(days=31) + overlap_fixed
+
+    @classmethod
+    def covering(
+        cls,
+        start: datetime.datetime,
+        end: datetime.datetime,
+        size: relativedelta,
+        overlap: Optional[relativedelta] = None,
+        max_windows: int = DEFAULT_MAX_WINDOWS,
+    ) -> "TemporalWindows":
+        """
+        Windows anchored at the calendar-aligned start of the window containing `start` (see `window_anchor`).
+
+        :raises ValueError: when more than `max_windows` windows are needed to cover `start` up to and including `end`.
+        """
+        windows = cls(window_anchor(start, size), size, overlap=overlap)
+        if windows.index(end) - windows.index(start) + 1 > max_windows:
             raise ValueError(
                 f"temporal window size {size} results in more than {max_windows} windows between {start} and {end}"
             )
-        bounds.append(anchor + size * len(bounds))
-    return bounds
-
-
-class TemporalWindows:
-    """
-    Consecutive, half-open windows `[bounds[i], bounds[i+1])`,
-    optionally extended with `overlap` on both sides: `[bounds[i] - overlap, bounds[i+1] + overlap)`.
-    """
-
-    def __init__(self, bounds: Sequence[datetime.datetime], overlap: Optional[relativedelta] = None):
-        if len(bounds) < 2:
-            raise ValueError(f"at least 2 window bounds required, but got {bounds!r}")
-        self.bounds = list(bounds)
-        self.overlap = overlap or None
-        self._lower = [b - overlap for b in self.bounds[:-1]] if overlap else self.bounds[:-1]
-        self._upper = [b + overlap for b in self.bounds[1:]] if overlap else self.bounds[1:]
-        # Month-end clamping can make the shifted bounds non-monotonic (e.g. Mar 30 18:00 - P1M > Mar 31 00:00 - P1M),
-        # so bisect on monotonic envelopes to find candidates, and check those exactly.
-        self._lower_envelope = list(itertools.accumulate(reversed(self._lower), min))[::-1]
-        self._upper_envelope = list(itertools.accumulate(self._upper, max))
-
-    def __len__(self) -> int:
-        return len(self.bounds) - 1
+        return windows
 
     def __repr__(self) -> str:
-        return (
-            f"TemporalWindows({len(self)} windows from {self.bounds[0]} to {self.bounds[-1]}, overlap={self.overlap})"
-        )
+        return f"TemporalWindows(anchor={self.anchor}, size={self.size}, overlap={self.overlap})"
 
     def start(self, i: int) -> datetime.datetime:
-        return self.bounds[i]
+        """Start of window `i` (inclusive, without overlap)."""
+        return self.anchor + self.size * i
 
     def contains(self, i: int, instant: datetime.datetime) -> bool:
         """Is `instant` in window `i`, without overlap?"""
-        return self.bounds[i] <= instant < self.bounds[i + 1]
+        return self.start(i) <= instant < self.start(i + 1)
 
-    def window_start(self, instant: datetime.datetime) -> Optional[datetime.datetime]:
-        """Start of the window (without overlap) containing `instant`, or None if not covered."""
-        i = bisect.bisect_right(self.bounds, instant) - 1
-        return self.bounds[i] if 0 <= i < len(self) else None
+    def index(self, instant: datetime.datetime) -> int:
+        """Index of the window (without overlap) containing `instant`."""
+        i = (instant - self.anchor) // self._average_size
+        while self.start(i) > instant:
+            i -= 1
+        while self.start(i + 1) <= instant:
+            i += 1
+        return i
+
+    def window_start(self, instant: datetime.datetime) -> datetime.datetime:
+        """Start of the window (without overlap) containing `instant`."""
+        return self.start(self.index(instant))
 
     def indices(self, instant: datetime.datetime) -> List[int]:
-        """Indices of all windows (including their overlap) containing `instant` (empty if not covered)."""
-        first = bisect.bisect_right(self._upper_envelope, instant)
-        last = bisect.bisect_right(self._lower_envelope, instant) - 1
-        return [i for i in range(first, last + 1) if self._lower[i] <= instant < self._upper[i]]
+        """Indices of all windows (including their overlap) containing `instant`."""
+        if not self.overlap:
+            return [self.index(instant)]
+        # Month-end clamping can make the extended windows non-monotonic
+        # (e.g. Mar 30 18:00 - P1M > Mar 31 00:00 - P1M), so check all candidates.
+        first = self.index(instant - self._max_overlap)
+        last = self.index(instant + self._max_overlap)
+        return [
+            i
+            for i in range(first, last + 1)
+            if self.start(i) - self.overlap <= instant < self.start(i + 1) + self.overlap
+        ]
 
-    def to_epoch_millis(self) -> Tuple[List[int], List[int], List[int]]:
+    def to_jvm_args(self) -> Tuple[int, int, int, int, int]:
         """
-        Window bounds, extended (with overlap) window starts and extended window ends in epoch millis
-        (e.g. for `org.openeo.geotrellis.udf.TemporalWindows`).
+        Anchor (epoch micros), size (months, micros) and overlap (months, micros),
+        e.g. for `org.openeo.geotrellis.udf.CalendarTemporalWindows`.
         """
+        size_months, size_fixed = _split(self.size)
+        overlap_months, overlap_fixed = _split(self.overlap or relativedelta())
         return (
-            [_epoch_millis_ceil(b) for b in self.bounds],
-            [_epoch_millis_ceil(b) for b in self._lower],
-            [_epoch_millis_ceil(b) for b in self._upper],
+            (self.anchor - _EPOCH) // _MICROSECOND,
+            size_months,
+            size_fixed // _MICROSECOND,
+            overlap_months,
+            overlap_fixed // _MICROSECOND,
         )
 
 
 _EPOCH = datetime.datetime(1970, 1, 1)
+_MICROSECOND = datetime.timedelta(microseconds=1)
+# Average month of the Gregorian calendar.
+_AVERAGE_MONTH = datetime.timedelta(days=30.436875)
 
 
-def _epoch_millis_ceil(instant: datetime.datetime) -> int:
-    # Round up: an instant in whole millis `t` is `>= instant` (or `< instant`) iff it is `>=` (or `<`) the result.
-    return -((_EPOCH - instant) // datetime.timedelta(milliseconds=1))
+def _components(delta: relativedelta) -> Tuple[int, ...]:
+    return (delta.years, delta.months, delta.days, delta.hours, delta.minutes, delta.seconds, delta.microseconds)
+
+
+def _split(delta: relativedelta) -> Tuple[int, datetime.timedelta]:
+    """Calendar months and fixed part of a `relativedelta` (which first adds the months, then the fixed part)."""
+    return delta.years * 12 + delta.months, datetime.timedelta(
+        days=delta.days,
+        hours=delta.hours,
+        minutes=delta.minutes,
+        seconds=delta.seconds,
+        microseconds=delta.microseconds,
+    )
