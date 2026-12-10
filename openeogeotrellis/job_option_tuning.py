@@ -119,12 +119,14 @@ def determine_auto_job_options(
         for tuner in tuners:
             tuned = tuner.tune(profile)
             if not set(tuned) <= tuner.owned_options:
-                raise ValueError(f"Tuner {tuner.name!r} set options it does not own: {set(tuned) - tuner.owned_options}")
+                raise ValueError(
+                    f"Tuner {type(tuner).__name__!r} set options it does not own: {set(tuned) - tuner.owned_options}"
+                )
             if overlap := set(tuned) & set(job_options):
                 raise ValueError(f"Conflicting tuning of {overlap}")
             if tuned:
                 job_options.update(tuned)
-                reasons.append(tuner.name)
+                reasons.append(type(tuner).__name__)
     except Exception as e:
         logger_adapter.warning(f"Failed to determine automatic job options, not tuning: {e!r}", exc_info=True)
         return {}

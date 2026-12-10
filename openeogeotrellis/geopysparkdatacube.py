@@ -72,7 +72,7 @@ from openeogeotrellis.utils import (
     normalize_temporal_extent,
 )
 from openeogeotrellis.udf import run_udf_code
-from openeogeotrellis.util.audience_logging import user_code_log_context
+from openeo_driver.util.logging import user_code_log_context
 from openeogeotrellis._version import __version__ as softwareversion
 from openeogeotrellis.vectorcube import (
     AggregateSpatialResultCSV,

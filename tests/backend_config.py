@@ -1,12 +1,21 @@
 import os
 from pathlib import Path, PurePath
 
+import attrs
+
 from openeo_driver.users.oidc import OidcProvider
 from openeo_driver.workspace import DiskWorkspace
 
 from openeogeotrellis.workspace import StacApiWorkspace
 from openeogeotrellis.config import GpsBackendConfig
-from openeogeotrellis.config.job_option_tuning import MaxExecutorsTuner, SmallJobCriteria
+from openeogeotrellis.config.job_option_tuning import (
+    BACKEND_DEFAULT,
+    ExecutorTuning,
+    FirstApplicableTuner,
+    MemoryTuner,
+    ResourceHints,
+    SmallJobCriteria,
+)
 from openeogeotrellis.workspace import ObjectStorageWorkspace
 
 oidc_providers = [
@@ -79,6 +88,17 @@ workspaces = {
 }
 
 
+small_job = SmallJobCriteria(
+    included_collections=[
+        "SENTINEL2_L2A",
+        "SENTINEL2_L1C",
+        "COPERNICUS_30",
+        "COPERNICUS_90",
+    ],
+)
+# Tests' SMALL_EXTENT (~800 pixels) is small, but not very small.
+very_small_job = attrs.evolve(small_job, max_estimated_input_pixel=100)
+
 config = GpsBackendConfig(
     id="gps-test-dummy",
     capabilities_title="Dummy GeoPysSpark Backend",
@@ -124,18 +144,21 @@ config = GpsBackendConfig(
         },
     ],
     job_option_tuners=[
-        MaxExecutorsTuner(
-            small_job=SmallJobCriteria(
-                included_collections=[
-                    "SENTINEL2_L2A",
-                    "SENTINEL2_L1C",
-                    "COPERNICUS_30",
-                    "COPERNICUS_90",
-                    "ESA_WORLDCOVER_10M_2020_V1",
-                    "ESA_WORLDCOVER_10M_2021_V2",
-                ],
-            ),
-            max_executors=5,
+        FirstApplicableTuner(
+            tuners=[
+                ExecutorTuning(small_job=very_small_job, min_executors=0, max_executors=1),
+                ExecutorTuning(small_job=small_job, max_executors=5),
+            ]
+        ),
+        MemoryTuner(
+            small_job=small_job,
+            executor_memory="1400m",
+            min_executor_memory_overhead="600m",
+            process_hints={
+                "run_udf": ResourceHints(uses_python=True),
+                "predict_onnx": ResourceHints(min_executor_memory_overhead=BACKEND_DEFAULT),
+            },
+            data_source_type_hints={"file-s3": ResourceHints(uses_python=True)},
         ),
     ],
 )

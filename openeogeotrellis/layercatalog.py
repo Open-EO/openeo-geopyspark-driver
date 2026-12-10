@@ -45,7 +45,7 @@ from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, GeopysparkCubeMetadata
 from openeogeotrellis.load_stac import load_stac
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.utils import (
     dict_merge_recursive,
     to_projected_polygons,

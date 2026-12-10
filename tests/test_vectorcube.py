@@ -29,7 +29,7 @@ from openeogeotrellis.ml.aggregatespatialvectorcube import (
     AggregateSpatialVectorCubeInMemory,
     AggregateSpatialVectorCubeParquet,
 )
-from openeogeotrellis.util.audience_logging import AudienceLoggingFilter
+from openeo_driver.util.logging import AudienceLoggingFilter
 from openeogeotrellis.utils import to_projected_polygons
 from openeogeotrellis.vectorcube import (
     AggregateSpatialResultCSV,

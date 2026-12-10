@@ -11,7 +11,7 @@ from openeo_driver.backend import UserDefinedProcesses, UserDefinedProcessMetada
 from openeo_driver.errors import ProcessGraphNotFoundException
 
 from openeogeotrellis.config import get_backend_config
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 
 
 class ZooKeeperUserDefinedProcessRepository(UserDefinedProcesses):

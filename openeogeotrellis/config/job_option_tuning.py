@@ -2,12 +2,7 @@
 Job option tuners: automatic tuning of performance related job options
 (see `openeogeotrellis.job_option_tuning`).
 
-A tuner is enabled by listing it in the backend config `job_option_tuners`,
-and is configured through its own attributes, e.g.:
-
-    job_option_tuners=[
-        MaxExecutorsTuner(small_job=SmallJobCriteria(included_collections=["SENTINEL2_L2A"]), max_executors=5),
-    ]
+A tuner is enabled by listing it in the backend config `job_option_tuners`.
 
 More info on small jobs: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
 """
@@ -15,7 +10,16 @@ More info on small jobs: https://github.com/Open-EO/openeo-geopyspark-driver/iss
 from __future__ import annotations
 
 import abc
-from typing import TYPE_CHECKING, ClassVar, Dict, FrozenSet, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Dict,
+    FrozenSet,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import attrs
 
@@ -61,7 +65,7 @@ class SmallJobCriteria:
     max_estimated_input_pixel: float = 1_000_000
     # Only collections that are very reliable can be part of a small job.
     # E.g. `["SENTINEL2_L2A", "COPERNICUS_30"]`.
-    included_collections: Tuple[str, ...] = attrs.field(default=(), converter=tuple)
+    included_collections: Union[Tuple[str, ...], List[str]] = attrs.field(default=(), converter=tuple)
 
 
 def _overhead_bytes(value: str) -> int:
@@ -88,29 +92,75 @@ class JobOptionTuner(abc.ABC):
     Enabled by listing an instance in the backend config `job_option_tuners`.
     """
 
-    name: ClassVar[str]
-    owned_options: ClassVar[FrozenSet[str]]
+    @property
+    @abc.abstractmethod
+    def owned_options(self) -> FrozenSet[str]:
+        """Job options this tuner may set."""
 
     @abc.abstractmethod
     def tune(self, profile: JobProfile) -> Dict[str, object]:
         """Job options to set, or an empty dict if the tuner does not apply."""
 
 
-@attrs.frozen
-class MaxExecutorsTuner(JobOptionTuner):
-    """Rigid proof of concept: fixed `max-executors` for small jobs.
-    On Kubernetes, keep this >= minExecutors (2) of the SparkApplication."""
+def _validate_min_executors(instance, attribute, value):
+    if value is not None and not (0 <= value <= instance.max_executors):
+        raise ValueError(f"min_executors should be between 0 and max_executors ({instance.max_executors}), got {value}")
 
-    name = "max-executors"
-    owned_options = frozenset({"max-executors"})
+
+@attrs.frozen
+class ExecutorTuning(JobOptionTuner):
+    """
+    Fixed `max-executors` (and optionally `min-executors`) for small jobs.
+    Without `min_executors`, the backend default `default_min_executors` applies,
+    so `max_executors` should not be below it.
+    On Kubernetes, `min_executors=0` allows running on the driver only until executors are needed.
+    """
+
+    owned_options = frozenset({"max-executors", "min-executors"})
 
     small_job: SmallJobCriteria = attrs.Factory(SmallJobCriteria)
-    max_executors: int = 5
+    max_executors: int = attrs.field(default=5, validator=attrs.validators.ge(1))
+    min_executors: Optional[int] = attrs.field(default=None, validator=_validate_min_executors)
 
     def tune(self, profile: JobProfile) -> Dict[str, object]:
         if not profile.is_small_job(self.small_job):
             return {}
-        return {"max-executors": self.max_executors}
+        if self.min_executors is None:
+            from openeogeotrellis.config import get_backend_config
+
+            default_min_executors = get_backend_config().default_min_executors
+            if self.max_executors < default_min_executors:
+                raise ValueError(
+                    f"max_executors {self.max_executors} is below default_min_executors {default_min_executors}:"
+                    " set min_executors explicitly"
+                )
+            return {"max-executors": self.max_executors}
+        return {"max-executors": self.max_executors, "min-executors": self.min_executors}
+
+
+# Deprecated alias, kept for backend configs that still use the old name.
+MaxExecutorsTuner = ExecutorTuning
+
+
+@attrs.frozen
+class FirstApplicableTuner(JobOptionTuner):
+    """
+    Only applies the first of the given tuners that applies (returns options), so that tuners that set
+    the same options can be combined, e.g. a stricter setting for very small jobs and a looser one for small jobs.
+    Order matters: put the most specific (strictest criteria) tuner first.
+    """
+
+    tuners: Tuple[JobOptionTuner, ...] = attrs.field(converter=tuple, validator=attrs.validators.min_len(1))
+
+    @property
+    def owned_options(self) -> FrozenSet[str]:
+        return frozenset(o for t in self.tuners for o in t.owned_options)
+
+    def tune(self, profile: JobProfile) -> Dict[str, object]:
+        for tuner in self.tuners:
+            if tuned := tuner.tune(profile):
+                return tuned
+        return {}
 
 
 def _default_process_hints() -> Dict[str, ResourceHints]:
@@ -133,7 +183,6 @@ def _default_data_source_type_hints() -> Dict[str, ResourceHints]:
 class MemoryTuner(JobOptionTuner):
     """Lean memory settings for small jobs that don't use Python."""
 
-    name = "memory"
     owned_options = frozenset({"python-memory", "executor-memory", "executor-memoryOverhead"})
 
     small_job: SmallJobCriteria = attrs.Factory(SmallJobCriteria)
@@ -163,7 +212,7 @@ class MemoryTuner(JobOptionTuner):
 
     def _resource_hints(self, profile: JobProfile) -> Sequence[ResourceHints]:
         """Resource hints of all processes and collections in the job."""
-        hints = [h for node in profile.nodes if (h := self.process_hints.get(node.get("process_id")))]
+        hints = [h for node in profile.nodes if (h := self.process_hints.get(node.get("process_id", "")))]
         for collection_id in profile.collection_ids:
             hints.append(self._collection_hint(profile, collection_id))
         return hints
@@ -178,7 +227,7 @@ class MemoryTuner(JobOptionTuner):
         if merged := data_source.get("merged_collections"):
             # Virtual merged collection: combine the hints of the underlying collections.
             return _combine_hints([self._collection_hint(profile, cid, _seen | {collection_id}) for cid in merged])
-        type_hint = self.data_source_type_hints.get(data_source.get("type"), ResourceHints())
+        type_hint = self.data_source_type_hints.get(data_source.get("type", ""), ResourceHints())
         if resources := vito.get("resources"):
             # Explicit catalog hints override the data source type fallback field by field.
             return ResourceHints.from_dict(resources, defaults=type_hint)
