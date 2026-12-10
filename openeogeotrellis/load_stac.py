@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
@@ -22,6 +23,7 @@ from openeo_driver.util.geometry import BoundingBox
 from openeo_driver.utils import EvalEnv
 
 from openeogeotrellis.constants import EVAL_ENV_KEY
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.geopysparkcubemetadata import GeopysparkCubeMetadata
 from openeogeotrellis.utils import get_jvm, map_optional, normalize_temporal_extent, to_projected_polygons
 
@@ -51,6 +53,7 @@ if TYPE_CHECKING:
     from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
 
 logger = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(logger)
 
 
 class NoDataAvailableException(OpenEOApiException):
@@ -233,7 +236,7 @@ def _prepare_context(
     # Feature flags: merge global (e.g. from layer catalog info) and user-provided (higher precedence)
     feature_flags = {**(feature_flags or {}), **load_params.get("featureflags", {})}
 
-    logger.info(f"load_stac with {url=} {load_params=} {feature_flags=}")
+    _dev_log.info(f"load_stac with {url=} {load_params=} {feature_flags=}")
 
     # Collect some  feature flags
     allow_empty_cubes = feature_flags.get("allow_empty_cube", env.get(EVAL_ENV_KEY.ALLOW_EMPTY_CUBES, False))
@@ -278,7 +281,8 @@ def _prepare_context(
         # `available_band_names`: all bands that were detected in STAC metadata,
         #       mainly to be used as fallback band listing when no user-specified band selection was made,
         #       and bit of validation too where appropriate.
-        with TimingLogger(title=f"construct_item_collection({url=})", logger=logger.info):
+        stac_start = time.perf_counter()
+        with TimingLogger(title=f"construct_item_collection({url=})", logger=_dev_log.info):
             stac_source = construct_item_collection(
                 url=url,
                 spatiotemporal_extent=spatiotemporal_extent,
@@ -295,13 +299,19 @@ def _prepare_context(
             available_band_names = stac_source.band_names
             netcdf_with_time_dimension = stac_source.netcdf_with_time_dimension
 
+        stac_elapsed = time.perf_counter() - stac_start
         items_found = len(item_collection.items) > 0
+        logger.info(f"load_stac: retrieved {len(item_collection.items)} STAC item(s) from {url} in {stac_elapsed:.2f}s")
         if not allow_empty_cubes and not items_found:
             raise NoDataAvailableException(message=f"No data available with load_stac of {url=} ({pg_node_id})")
 
         if serialize_item_collection and pg_node_id and (job_dir := env.get(EVAL_ENV_KEY.JOB_DIR)):
             item_collection_path = Path(job_dir) / get_stac_item_collection_filename(pg_node_id=pg_node_id)
             item_collection.to_file(path=item_collection_path)
+
+        # The JVM sar_backscatter (v3) implementation recognizes Sentinel-1 GRD items through
+        # their product/calibration/noise annotation assets, which are not band assets and must be passed explicitly.
+        include_sar_annotation_assets = load_params.sar_backscatter is not None
 
         asset_table: AssetTable = build_asset_table(
             item_collection=item_collection,
@@ -311,6 +321,7 @@ def _prepare_context(
             pixel_value_scaling_mode=pixel_value_scaling_mode,
             use_raw_asset_href=use_raw_asset_href,
             feature_flags=feature_flags,
+            include_sar_annotation_assets=include_sar_annotation_assets,
         )
         resolution_tracker = asset_table.resolution_tracker
         observed_epsgs = asset_table.observed_epsgs

@@ -9,6 +9,7 @@ import pytest
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.save_result import JSONResult, SaveResult
 
+from openeogeotrellis.integrations.job_storage import get_job_storage
 from openeogeotrellis.job_results.finalize import finalize_job, write_failure_metadata
 from openeogeotrellis.job_results.settings import JobResultsSettings, ResultCubeMetadata
 
@@ -27,11 +28,10 @@ def _settings(**overrides) -> JobResultsSettings:
         processing_facility="VITO - SPARK",
         processing_software="openeo-geotrellis-dummy-version",
         provider={},
-        job_local_href_format="file",
-        s3_bucket_name=None,
         gdalinfo_from_file=True,
         gdalinfo_use_subprocess=False,
         item_collection_glob="items_*.json",
+        job_storage=get_job_storage(),
         export_workspace_merge_derived_from_links=True,
     )
     values.update(overrides)

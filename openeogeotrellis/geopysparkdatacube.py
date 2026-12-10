@@ -57,6 +57,7 @@ from openeogeotrellis.ml.aggregatespatialvectorcube import (
     AggregateSpatialVectorCubeInMemory,
     AggregateSpatialVectorCubeParquet,
 )
+from openeogeotrellis.util.aggregate_spatial_output import AggregateSpatialOutput
 from openeogeotrellis.util.datetime import to_datetime_utc
 from openeogeotrellis.util.geometry import bbox_to_geojson
 from openeogeotrellis.job_results import items as job_items
@@ -66,11 +67,12 @@ from openeogeotrellis.utils import (
     log_memory,
     ensure_executor_logging,
     get_jvm,
-    temp_csv_dir,
+    temp_shared_dir,
     reproject_cellsize,
     normalize_temporal_extent,
 )
 from openeogeotrellis.udf import run_udf_code
+from openeo_driver.util.logging import user_code_log_context
 from openeogeotrellis._version import __version__ as softwareversion
 from openeogeotrellis.vectorcube import (
     AggregateSpatialResultCSV,
@@ -82,6 +84,18 @@ from openeogeotrellis.vectorcube import (
 _log = logging.getLogger(__name__)
 
 SpatialExtent = collections.namedtuple("SpatialExtent", ["top", "bottom", "right", "left", "height", "width"])
+
+
+def _run_apply_metadata_udf(udf_code: str, metadata: GeopysparkCubeMetadata, context: dict) -> GeopysparkCubeMetadata:
+    """Run the `apply_metadata` function of a UDF (in an executor), with user-facing logging."""
+    from openeo.udf.run_code import load_module_from_string
+
+    with user_code_log_context(_log, "run_udf: apply_metadata failed"):
+        module = load_module_from_string(udf_code)
+        functions = [(k, v) for (k, v) in module.items() if callable(v) and k == "apply_metadata"]
+        if not functions:
+            raise ValueError("run_udf: apply_metadata function not found in the provided code.")
+        return functions[0][1](metadata, context)
 
 def callsite(func):
     def try_str(f):
@@ -1360,15 +1374,7 @@ class GeopysparkDataCube(DriverDataCube):
 
         @ensure_executor_logging
         def get_metadata(x):
-            from openeo.udf.run_code import load_module_from_string
-            module = load_module_from_string(udf_code)
-            functions = list([(k, v) for (k, v) in module.items() if callable(v) and k == "apply_metadata"])
-            if len(functions)>=1:
-                apply_metadata_func = functions[0][1]
-                transformed_metadata = apply_metadata_func(metadata,context)
-                return transformed_metadata
-            else:
-                raise ValueError("run_udf: apply_metadata function not found in the provided code.")
+            return _run_apply_metadata_udf(udf_code, metadata, context)
         metadata_list = pysc.parallelize([0]).map(get_metadata).collect()
         result_metadata: GeopysparkCubeMetadata = metadata_list[0]
 
@@ -2050,28 +2056,20 @@ class GeopysparkDataCube(DriverDataCube):
                 )
                 return AggregateSpatialVectorCubeInMemory(jdf, regions=regions, metadata=self.metadata)
 
-            temp_dir = temp_csv_dir(message=f"{type(self).__name__}.zonal_statistics (spatial)")
-            output_format = get_backend_config().aggregate_spatial_output_format
-            if output_format == "csv":
-                self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
-                    func,
-                    wrapped,
-                    geometry_wkts,
-                    geometries_srs,
-                    temp_dir
-                )
-                return AggregateSpatialVectorCube(temp_dir, regions=regions, metadata=self.metadata)
-            # Only reachable with a Parquet-capable (#969) geotrellis-extensions jar.
-            self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
-                func,
-                wrapped,
-                geometry_wkts,
-                geometries_srs,
-                temp_dir,
-                output_format,
-                "file",
+            output = AggregateSpatialOutput.from_config(
+                message=f"{type(self).__name__}.zonal_statistics (spatial)"
             )
-            return AggregateSpatialVectorCubeParquet(temp_dir, regions=regions, metadata=self.metadata)
+            # Parquet and distributed output are only supported by a geotrellis-extensions jar with #969/#971.
+            output_dir = output.write_and_fetch(
+                lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
+                    func, wrapped, geometry_wkts, geometries_srs, *output_args
+                )
+            )
+            if output.format == "csv":
+                return AggregateSpatialVectorCube(output_dir, regions=regions, metadata=self.metadata, cleanup=True)
+            return AggregateSpatialVectorCubeParquet(
+                output_dir, regions=regions, metadata=self.metadata, cleanup=True
+            )
         else:
             from_date = insert_timezone(layer_metadata.bounds.minKey.instant)
             to_date = insert_timezone(layer_metadata.bounds.maxKey.instant)
@@ -2092,47 +2090,47 @@ class GeopysparkDataCube(DriverDataCube):
                             func, wrapped, projected_polygons
                         )
                         return AggregateSpatialResultInMemory(jdf, regions=regions, metadata=self.metadata)
-                    temp_dir = temp_csv_dir(
+                    output = AggregateSpatialOutput.from_config(
                         message=f"{type(self).__name__}.zonal_statistics (projected_polygons)"
                     )
                     # TODO: We lose band names while these can be useful in for example "vector_to_raster".
-                    output_format = get_backend_config().aggregate_spatial_output_format
-                    if output_format == "csv":
-                        self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
-                            func,
-                            wrapped,
-                            projected_polygons,
-                            temp_dir,
+                    # Parquet and distributed output are only supported by a geotrellis-extensions jar with #671/#971.
+                    output_dir = output.write_and_fetch(
+                        lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
+                            func, wrapped, projected_polygons, *output_args
                         )
-                        return AggregateSpatialResultCSV(temp_dir, regions=regions, metadata=self.metadata)
-                    # Only reachable with a Parquet-capable (#671) geotrellis-extensions jar.
-                    self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
-                        func,
-                        wrapped,
-                        projected_polygons,
-                        temp_dir,
-                        output_format,
-                        "file",
                     )
-                    return AggregateSpatialResultParquet(temp_dir, regions=regions, metadata=self.metadata)
+                    if output.format == "csv":
+                        return AggregateSpatialResultCSV(
+                            output_dir, regions=regions, metadata=self.metadata, cleanup=True
+                        )
+                    return AggregateSpatialResultParquet(
+                        output_dir, regions=regions, metadata=self.metadata, cleanup=True
+                    )
             else:
                 geometry_wkts = regions_to_wkt(regions)
                 geometries_srs = "EPSG:4326"
 
-                temp_dir = temp_csv_dir(
+                max_in_memory = get_backend_config().aggregate_spatial_in_memory_max_polygons
+                if max_in_memory > 0 and len(geometry_wkts) <= max_in_memory:
+                    # Only reachable with an in-memory capable (#970) geotrellis-extensions jar.
+                    jdf = self._compute_stats_geotrellis().compute_generic_timeseries_dataframe_from_datacube(
+                        func, wrapped, geometry_wkts, geometries_srs
+                    )
+                    return AggregateSpatialResultInMemory(jdf, regions=regions, metadata=self.metadata)
+
+                output = AggregateSpatialOutput.from_config(
                     message=f"{type(self).__name__}.zonal_statistics (no projected_polygons)"
                 )
-                self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
-                    func,
-                    wrapped,
-                    geometry_wkts,
-                    geometries_srs,
-                    temp_dir,
+                # Parquet and distributed output are only supported by a geotrellis-extensions jar with #970/#971.
+                output_dir = output.write_and_fetch(
+                    lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
+                        func, wrapped, geometry_wkts, geometries_srs, *output_args
+                    )
                 )
-
-                return AggregateSpatialResultCSV(
-                    temp_dir, regions=regions, metadata=self.metadata
-                )
+                if output.format == "csv":
+                    return AggregateSpatialResultCSV(output_dir, regions=regions, metadata=self.metadata, cleanup=True)
+                return AggregateSpatialResultParquet(output_dir, regions=regions, metadata=self.metadata, cleanup=True)
 
             return AggregatePolygonResult(
                 timeseries=timeseries,
@@ -2218,8 +2216,24 @@ class GeopysparkDataCube(DriverDataCube):
         if req_id is not None:
             gps.get_spark_context().setJobGroup(req_id,f"save_result {req_id}",interruptOnCancel=True)
 
-        def to_native_bbox(bbox: Optional["Extent"]) -> Optional[Tuple[float, float, float, float]]:
-            return None if bbox is None else (bbox.xmin(), bbox.ymin(), bbox.xmax(), bbox.ymax())
+        def temporal_extent_for_stac() -> Tuple[Optional[str], Optional[str]]:
+            """Requested temporal extent (from load_collection/filter_temporal) as ISO strings, used for the STAC item."""
+            if not self.metadata.temporal_extent:
+                return None, None
+
+            def to_utc_iso(value) -> Optional[str]:
+                if value is None:
+                    return None
+                ts = pd.Timestamp(value)
+                ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+                return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            date_from, date_to = self.metadata.temporal_extent
+            return to_utc_iso(date_from), to_utc_iso(date_to)
+
+        def set_temporal_extent(options):
+            options.setTemporalExtent(*temporal_extent_for_stac())
+            return options
 
         if self.metadata.spatial_extent and strict_cropping:
             bbox = self.metadata.spatial_extent
@@ -2227,15 +2241,19 @@ class GeopysparkDataCube(DriverDataCube):
             if isinstance(crs, int):
                 crs = "EPSG:%d" % crs
             crop_bounds = self._reproject_extent(
-                src_crs=CRS.from_user_input(crs), dst_crs=max_level.layer_metadata.crs,
-                xmin=bbox["west"], ymin=bbox["south"], xmax=bbox["east"], ymax=bbox["north"]
+                src_crs=CRS.from_user_input(crs),
+                dst_crs=max_level.layer_metadata.crs,
+                xmin=bbox["west"],
+                ymin=bbox["south"],
+                xmax=bbox["east"],
+                ymax=bbox["north"],
             )
-            crop_extent = get_jvm().geotrellis.vector.Extent(float(crop_bounds.xmin), float(crop_bounds.ymin),
-                                                                   float(crop_bounds.xmax), float(crop_bounds.ymax))
+            crop_extent = get_jvm().geotrellis.vector.Extent(
+                float(crop_bounds.xmin), float(crop_bounds.ymin), float(crop_bounds.xmax), float(crop_bounds.ymax)
+            )
         else:
             crop_bounds = None
             crop_extent = None
-
 
         loggable_options = {k: v for k, v in format_options.items() if k != "s3_client"}
         _log.info(f"save_result format {format} with bounds {crop_bounds} and options {loggable_options}")
@@ -2283,27 +2301,6 @@ class GeopysparkDataCube(DriverDataCube):
         else:
             save_filename = filename
             save_directory = directory
-
-        def to_written_asset(asset_key, asset) -> "job_items.WrittenAsset":
-            asset_metadata = asset.metadata()
-            bands = []
-
-            for band in asset_metadata.getOrDefault("bands", []):
-                band = dict(band)
-                if "statistics" in band:
-                    band["statistics"] = dict(band.get("statistics"))
-                bands.append(band)
-            return job_items.WrittenAsset(
-                key=asset_key,
-                path=str(asset.path()),
-                proj_bbox=tuple(asset_metadata.get("proj:bbox")),
-                proj_shape=tuple(asset_metadata.get("proj:shape")),
-                proj_epsg=asset_metadata.get("proj:epsg"),
-                bands=bands,
-                data_type=asset.dataType(),
-                nodata=asset.nodata(),  # py4j takes care of the conversion from java.lang.Number
-            )
-
 
         if format in ["GTIFF", "PNG"]:
             def get_color_cmap():
@@ -2353,6 +2350,7 @@ class GeopysparkDataCube(DriverDataCube):
                     gtiff_options.setCompression(compression, zlevel, predictor)
                     gtiff_options.setRetainNoDataTiles(retain_nodata_tiles)
                     gtiff_options.setAddBandStatistics(add_bands_statistics)
+                    set_temporal_extent(gtiff_options)
                     if filename_prefix.isDefined():
                         gtiff_options.setFilenamePrefix(filename_prefix.get())
                     gtiff_options.setResampleMethod(overview_resample)
@@ -2370,37 +2368,18 @@ class GeopysparkDataCube(DriverDataCube):
                             zlevel=zlevel,
                         )
 
-                        written = [
-                            job_items.WrittenItem(
-                                id=java_item.id(),
-                                datetime=java_item.datetime(),
-                                bbox=to_native_bbox(java_item.bbox()),
-                                crs=max_level.layer_metadata.crs,
-                                assets=[to_written_asset(k, a) for k, a in java_item.assets().items()],
-                            )
-                            for java_item in java_items
-                        ]
-                        return with_gdalinfo(job_items.build_items(written, format_type="image/tiff; application=geotiff; profile=cloud-optimize"))
+                        return with_gdalinfo(job_items.items_from_java(java_items))
                     else:
                         _log.info("save_result save_stitched")
                         java_item = self._save_stitched(max_level, save_filename, gtiff_options, crop_bounds, zlevel=zlevel)
-
-                        written_item = job_items.WrittenItem(
-                            id=java_item.id(),
-                            datetime=java_item.datetime(),
-                            bbox=to_native_bbox(java_item.bbox()),
-                            crs=max_level.layer_metadata.crs,
-                            assets=[
-                                to_written_asset(k, a) for k, a in java_item.assets().items()
-                            ],
-                        )
-                        return with_gdalinfo(job_items.build_items([written_item],format_type="image/tiff; application=geotiff; profile=cloud-optimize"))
+                        return with_gdalinfo(job_items.items_from_java([java_item]))
                 else:
                     _log.info("save_result: saveRDD")
                     gtiff_options = get_jvm().org.openeo.geotrellis.geotiff.GTiffOptions()
                     gtiff_options.setBigTiff(bigtiff)
                     gtiff_options.setCompression(compression, zlevel, predictor)
                     gtiff_options.setAddBandStatistics(add_bands_statistics)
+                    set_temporal_extent(gtiff_options)
                     if filename_prefix.isDefined():
                         gtiff_options.setFilenamePrefix(filename_prefix.get())
                     gtiff_options.setSeparateAssetPerBand(separate_asset_per_band)
@@ -2490,20 +2469,7 @@ class GeopysparkDataCube(DriverDataCube):
                                 )
                             )
 
-                        # TODO: introduce feature flag
-                        written = [
-                            job_items.WrittenItem(
-                                id=java_item.id(),
-                                datetime=java_item.datetime(),
-                                bbox=to_native_bbox(java_item.bbox()),
-                                crs=max_level.layer_metadata.crs,
-                                assets=[to_written_asset(k, a) for k, a in java_item.assets().items()],
-                            )
-                            for java_item in java_items
-                        ]
-                        return with_gdalinfo(
-                            job_items.build_items(written, format_type="image/tiff; application=geotiff; profile=cloud-optimize")
-                        )
+                        return with_gdalinfo(job_items.items_from_java(java_items))
                     elif batch_mode and not is_temporal_layer and sample_by_feature:
                         format_opts.validate_sample_by_feature_with_separate_asset_per_band()
                         # EP-3874 user requests to output data by polygon
@@ -2518,22 +2484,7 @@ class GeopysparkDataCube(DriverDataCube):
                         java_items = get_jvm().org.openeo.geotrellis.geotiff.package.saveSamplesSpatial(
                             max_level_rdd, save_directory, projected_polygons, labels, compression,
                             gtiff_options)
-                        written = [
-                            job_items.WrittenItem(
-                                id=java_item.id(),
-                                datetime=java_item.datetime(),
-                                bbox=to_native_bbox(java_item.bbox()),
-                                crs=max_level.layer_metadata.crs,
-                                assets=[
-                                    to_written_asset(k, a)
-                                    for k, a in java_item.assets().items()
-                                ],
-                            )
-                            for java_item in java_items
-                        ]
-                        return with_gdalinfo(
-                            job_items.build_items(written, format_type="image/tiff; application=geotiff; profile=cloud-optimize")
-                        )  # TODO: retain backwards compatibility
+                        return with_gdalinfo(job_items.items_from_java(java_items))
                     else:
                         if tile_grid:
                             java_items = self._save_stitched_tile_grid(
@@ -2554,38 +2505,25 @@ class GeopysparkDataCube(DriverDataCube):
                                 gtiff_options,
                             )
 
-                        written = [
-                            job_items.WrittenItem(
-                                id=java_item.id(),
-                                bbox=to_native_bbox(java_item.bbox()),
-                                crs=max_level.layer_metadata.crs,
-                                assets=[
-                                    to_written_asset(k, a)
-                                    for k, a in java_item.assets().items()
-                                ],
-                            )
-                            for java_item in java_items
-                        ]
-                        return with_gdalinfo(
-                            job_items.build_items(written, format_type="image/tiff; application=geotiff; profile=cloud-optimize")
-                        )
+                        return with_gdalinfo(job_items.items_from_java(java_items))
             else:
                 if not save_filename.endswith(".png"):
                     save_filename = save_filename + ".png"
 
                 png_options = get_jvm().org.openeo.geotrellis.png.PngOptions()
+                set_temporal_extent(png_options)
                 color_cmap = get_color_cmap()
                 if color_cmap is not None:
                     png_options.setColorMap(color_cmap)
+                png_crop_extent = None
                 if crop_bounds:
-                    crop_extent = get_jvm().geotrellis.vector.Extent(crop_bounds.xmin, crop_bounds.ymin, crop_bounds.xmax, crop_bounds.ymax)
-                    get_jvm().org.openeo.geotrellis.png.package.saveStitched(self._wrap_with_band_names(max_level.srdd.rdd()), save_filename, crop_extent, png_options)
-                else:
-                    get_jvm().org.openeo.geotrellis.png.package.saveStitched(self._wrap_with_band_names(max_level.srdd.rdd()), save_filename, png_options)
-
-                return job_items.single_asset_item(
-                    asset_key="openEO", asset={"href": save_filename, "type": "image/png", "roles": ["data"]}
+                    png_crop_extent = get_jvm().geotrellis.vector.Extent(
+                        crop_bounds.xmin, crop_bounds.ymin, crop_bounds.xmax, crop_bounds.ymax
+                    )
+                java_item = get_jvm().org.openeo.geotrellis.png.package.saveStitched(
+                    self._wrap_with_band_names(max_level.srdd.rdd()), save_filename, png_crop_extent, png_options
                 )
+                return job_items.items_from_java([java_item])
 
         elif format == "NETCDF":
             band_names = ["var"]
@@ -2604,22 +2542,6 @@ class GeopysparkDataCube(DriverDataCube):
                 for tag, value in band_metadata.items():
                     bands_metadata[band_name][tag] = str(value)
 
-            def netcdf_items(java_items) -> dict:
-                written = [
-                    job_items.WrittenItem(
-                        id=java_item.id(),
-                        datetime=java_item.datetime(),
-                        bbox=to_native_bbox(java_item.bbox()),
-                        crs=max_level.layer_metadata.crs,
-                        assets=[
-                            to_written_asset(k, a)
-                            for k, a in java_item.assets().items()
-                        ],
-                    )
-                    for java_item in java_items
-                ]
-                return job_items.build_items(written, format_type="application/x-netcdf")
-
             if batch_mode and sample_by_feature:
                 _log.info("Output one netCDF file per feature.")
                 geometries = format_options['geometries']
@@ -2634,6 +2556,7 @@ class GeopysparkDataCube(DriverDataCube):
                 netcdf_options.setBandsMetadata(bands_metadata)
                 netcdf_options.setAddBandStatistics(add_bands_statistics)
                 netcdf_options.setRetainNoDataTiles(retain_nodata_tiles)
+                set_temporal_extent(netcdf_options)
                 if max_level.layer_type != gps.LayerType.SPATIAL:
                     _log.debug(f"projected_polygons carries {len(projected_polygons.polygons())} polygons")
                     java_items = get_jvm().org.openeo.geotrellis.netcdf.NetCDFRDDWriter.saveSamples(
@@ -2654,7 +2577,7 @@ class GeopysparkDataCube(DriverDataCube):
                         filename_prefix,
                     )
 
-                return netcdf_items(java_items)
+                return job_items.items_from_java(java_items)
             else:
                 originalName = pathlib.Path(filename)
                 filename_tmp = format_options.get("filename_prefix", "openEO") + ".nc" if originalName.name == "out" else originalName.name
@@ -2668,6 +2591,7 @@ class GeopysparkDataCube(DriverDataCube):
                     netcdf_options.setZLevel(zlevel)
                     netcdf_options.setAddBandStatistics(add_bands_statistics)
                     netcdf_options.setRetainNoDataTiles(retain_nodata_tiles)
+                    set_temporal_extent(netcdf_options)
                     if strict_cropping:
                         netcdf_options.setCropBounds(crop_extent)
                         java_items = get_jvm().org.openeo.geotrellis.netcdf.NetCDFRDDWriter.writeRasters(
@@ -2687,7 +2611,7 @@ class GeopysparkDataCube(DriverDataCube):
                                 filename,
                                 netcdf_options,
                             )
-                    return netcdf_items(java_items)
+                    return job_items.items_from_java(java_items)
 
                 else:
                     if not tiled:
@@ -2723,7 +2647,7 @@ class GeopysparkDataCube(DriverDataCube):
                 zarr_file = zarr_file + ".zarr"
             if filename_prefix and filename_prefix.isDefined():
                 p = pathlib.Path(zarr_file)
-                ext = p.name[p.name.index("."):]
+                ext = p.name[p.name.index(".") :]
                 zarr_file = str(p.parent / (filename_prefix.get() + ext))
             zarr_options = get_jvm().org.openeo.geotrellis.zarr.ZarrOptions()
             if self.metadata.has_band_dimension():
@@ -2735,22 +2659,29 @@ class GeopysparkDataCube(DriverDataCube):
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
 
-            self._save_zarr_executors(max_level, zarr_file, zarr_options)
-            to_zip = format_opts.to_zip
+            to_zip = format_opts.to_zip or not batch_mode
+            if batch_mode:
+                temp_dir = None
+                write_zarr_path = zarr_file
+            else:
+                # ZARR chunks are written by executors, so stage on storage shared with the driver
+                temp_dir = temp_shared_dir(prefix="zarr_", message="sync ZARR output")
+                write_zarr_path = os.path.join(temp_dir, os.path.basename(zarr_file))
+
+            set_temporal_extent(zarr_options)
+            java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
+            items = job_items.items_from_java([java_item])
             if to_zip:
-                shutil.make_archive(zarr_file, 'zip', zarr_file)
-                return {str(os.path.basename(zarr_file + ".zip")):{
-                    "href": zarr_file + ".zip",
-                    "roles": ["data"],
-                    "type": "application/zip",
-                }}
-            return {
-                str(save_filename):{
-                    "href": zarr_file,
-                    "roles": ["data"],
-                    "type": "application/x-zarr",
-                }
-            }
+                # TODO: move the zipping to openeo-geotrellis-extensions, so the item is final when it is returned.
+                shutil.make_archive(write_zarr_path, "zip", write_zarr_path)
+                zip_file = write_zarr_path+ ".zip"
+                href = zarr_file + ".zip"
+                if temp_dir:
+                    shutil.move(zip_file, href)
+                for item in items.values():
+                    for asset in item["assets"].values():
+                        asset.update(href=href, type="application/zip")
+            return items
 
         elif format == "DEBUG_GENERAL":
             # Write debug information to a json file without going through spark.
@@ -2998,9 +2929,9 @@ class GeopysparkDataCube(DriverDataCube):
         jvm = get_jvm()
         wrapped = self._wrap_with_band_names(layer.srdd.rdd())
         if layer.layer_type != gps.LayerType.SPATIAL:
-            jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarr(wrapped, path, zarr_options)
+            return jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarr(wrapped, path, zarr_options)
         else:
-            jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarrSpatial(wrapped, path, zarr_options)
+            return jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarrSpatial(wrapped, path, zarr_options)
 
     @callsite
     def ndvi(self, **kwargs) -> 'GeopysparkDataCube':

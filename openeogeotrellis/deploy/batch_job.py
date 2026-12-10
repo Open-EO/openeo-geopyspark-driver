@@ -21,10 +21,11 @@ from openeo_driver.util.logging import (
     LOG_HANDLER_STDERR_JSON,
     LOGGING_CONTEXT_BATCH_JOB,
     GlobalExtraLoggingFilter,
+    get_logging_config,
     setup_logging,
 )
-from openeogeotrellis.util.audience_logging import AUDIENCE_USER, get_logging_config
-from openeo_driver.utils import EvalEnv
+from openeo_driver.util.logging import AUDIENCE_USER, DeveloperLogger
+from openeo_driver.utils import EvalEnv, smart_bool
 from openeo_driver.views import OPENEO_API_VERSION_DEFAULT
 from openeo_driver.workspacerepository import backend_config_workspace_repository
 from py4j.protocol import Py4JError, Py4JJavaError
@@ -43,6 +44,7 @@ from openeogeotrellis.deploy import load_custom_processes
 from openeogeotrellis.deploy import batch_job_metadata
 from openeogeotrellis.integrations.gdal import localize_s3_asset
 from openeogeotrellis.integrations.hadoop import setup_kerberos_auth
+from openeogeotrellis.integrations.job_storage import get_job_storage
 from openeogeotrellis.integrations.s3proxy.s3_user_context import should_proxy_be_used
 from openeogeotrellis.job_options import JobOptions
 from openeogeotrellis.job_results import finalize
@@ -68,6 +70,7 @@ from openeogeotrellis.utils import (
 )
 
 logger = logging.getLogger("openeogeotrellis.deploy.batch_job")
+_dev_log = DeveloperLogger(logger)
 
 
 OPENEO_LOGGING_THRESHOLD = os.environ.get("OPENEO_LOGGING_THRESHOLD", "INFO")
@@ -117,11 +120,11 @@ def _get_access_token(conf: SparkConf) -> Optional[str]:
 
 
 def main(argv: List[str]) -> None:
-    logger.debug(f"batch_job.py argv: {argv}")
-    logger.debug(f"batch_job.py {os.getpid()=} {os.getppid()=} {os.getcwd()=}")
-    logger.debug(f"batch_job.py version info {get_backend_config().capabilities_deploy_metadata}")
+    _dev_log.debug(f"batch_job.py argv: {argv}")
+    _dev_log.debug(f"batch_job.py {os.getpid()=} {os.getppid()=} {os.getcwd()=}")
+    _dev_log.debug(f"batch_job.py version info {get_backend_config().capabilities_deploy_metadata}")
     # TODO: lower log level once dust of 3.11 migration has settled
-    logger.info(f"batch_job.py {sys.version=}")
+    _dev_log.info(f"batch_job.py {sys.version=}")
 
     if len(argv) < 9:
         raise Exception(
@@ -264,7 +267,7 @@ def run_job(
 
     stac11_mode = parsed_job_options.stac_version == "1.1"
     omit_derived_from_links = parsed_job_options.omit_derived_from_links or stac11_mode
-    logger.info(f"{stac11_mode=} {job_options.get('stac-version')=}")
+    _dev_log.info(f"{stac11_mode=} {job_options.get('stac-version')=}")
 
     settings = _build_job_results_settings(
         job_options=job_options,
@@ -281,8 +284,8 @@ def run_job(
     hooks = GeoPySparkJobResultsHooks(job_dir=job_dir, output_file=output_file, dependencies=dependencies, job_options = parsed_job_options)
 
     try:
-        logger.info(f"Job spec: {json.dumps(job_specification, indent=1)}")
-        logger.debug(f"{job_dir=}, {output_file=}, {metadata_file=}")
+        _dev_log.info(f"Job spec: {json.dumps(job_specification, indent=1)}")
+        _dev_log.debug(f"{job_dir=}, {output_file=}, {metadata_file=}")
         process_graph = job_specification["process_graph"]
 
         try:
@@ -302,7 +305,7 @@ def run_job(
 
         logger.debug(f"Using backend implementation {backend_implementation}")
         correlation_id = get_job_id(default="unknown-job")
-        logger.info(f"Correlation id: {correlation_id}")
+        _dev_log.info(f"Correlation id: {correlation_id}")
         env_values = {
             "version": api_version or "1.0.0",
             "pyramid_levels": "highest",
@@ -315,6 +318,7 @@ def run_job(
             "sentinel_hub_client_alias": sentinel_hub_client_alias,
             "vault_token": vault_token,
             EVAL_ENV_KEY.JOB_DIR: job_dir,
+            EVAL_ENV_KEY.FORCE_S3PROXY: smart_bool(job_options.get("force-s3proxy", False)),
         }
         job_option_whitelist = [
             "data_mask_optimization",
@@ -377,8 +381,7 @@ def _build_job_results_settings(
         processing_facility="VITO - SPARK",  # TODO make configurable
         processing_software="openeo-geotrellis-" + __version__,
         provider={},  # filled in once the process graph is available, see run_job
-        job_local_href_format=backend_config.job_local_href_format,
-        s3_bucket_name=backend_config.s3_bucket_name,
+        job_storage=get_job_storage(),
         gdalinfo_from_file=backend_config.gdalinfo_from_file,
         gdalinfo_use_subprocess=backend_config.gdalinfo_use_subprocess,
         item_collection_glob=get_stac_item_collection_filename(pg_node_id="*"),
@@ -561,8 +564,9 @@ class GeoPySparkJobResultsHooks:
         return localize_s3_asset(href, job_dir)
 
     def output_href(self, href: str) -> str:
-        if self._is_kube_deploy:
-            return to_s3_url(str(href).strip("/"))
+        if ConfigParams().use_object_storage:
+            from openeogeotrellis.integrations.job_storage import get_job_storage
+            return get_job_storage().uri(str(href).strip("/"))
         return href
 
     def publish_metadata_file(self, metadata_file: Path) -> None:
@@ -658,7 +662,7 @@ def start_main():
     )
 
     try:
-        with TimingLogger(f"Starting batch job {os.getpid()=}", logger=logger):
+        with TimingLogger(f"Starting batch job {os.getpid()=}", logger=_dev_log):
             main(sys.argv)
     except BaseException as e:
         error_summary = GeoPySparkBackendImplementation.summarize_exception_static(e)

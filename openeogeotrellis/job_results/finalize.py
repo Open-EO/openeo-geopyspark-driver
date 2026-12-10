@@ -152,13 +152,13 @@ def finalize_job(
                 )
 
             if written_items and "assets" not in next(iter(written_items.values())):  # no "assets" property so assets themselves
-                assets = written_items
                 logger.warning(f"save_result: got an 'assets' object instead of items for {result_arg}")
                 # TODO: this is here to avoid having to sync changes with openeo-python-driver
                 # it can and should be removed as soon as we have introduced returning items in all SaveResult subclasses
                 item_id = str(uuid.uuid4())
-                written_items = {item_id: {"id": item_id, "assets": assets}}
+                written_items = {item_id: {"id": item_id, "assets": written_items}}
 
+            # TODO: enforces uniqueness across items within a single SaveResult; is this ever applicable?
             keys = set()
 
             def unique_key(asset_id, href):
@@ -186,12 +186,24 @@ def finalize_job(
                 keys.add(temp_key)
                 return temp_key
 
-            assets = {
-                unique_key(asset_key, asset.get("href", None)): asset
+            def to_stac10_asset(item: dict, asset: dict) -> dict:
+                # STAC 1.0 style asset: item level fields are copied onto the asset
+                asset = dict(asset)
+                properties = item.get("properties") or {}
+                for field in ("datetime", "start_datetime", "end_datetime"):
+                    if properties.get(field) is not None:
+                        asset.setdefault(field, properties[field])
+                for field in ("geometry", "bbox"):
+                    if item.get(field) is not None:
+                        asset.setdefault(field, item[field])
+                return asset
+
+            stac10_assets = {
+                unique_key(asset_key, asset.get("href", None)): to_stac10_asset(item, asset)
                 for item in written_items.values()
                 for asset_key, asset in item.get("assets", {}).items()
             }
-            return assets, written_items
+            return stac10_assets, written_items
 
         #this is where we write results and trigger spark execution
         if settings.concurrent_save_results == 1:
@@ -218,8 +230,7 @@ def finalize_job(
                             "rel": "derived_from",
                             "href": href_from_job_local_path(
                                 stac_item_collection_path.absolute(),
-                                job_local_href_format=settings.job_local_href_format,
-                                s3_bucket_name=settings.s3_bucket_name,
+                                job_storage=settings.job_storage,
                             ),
                             "type": "application/geo+json",
                             ITEM_LINK_PROPERTY.EXPOSE_AUXILIARY: True,

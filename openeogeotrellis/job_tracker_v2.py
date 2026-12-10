@@ -34,8 +34,9 @@ from openeo_driver.util.logging import (
     LOG_HANDLER_STDERR_BASIC,
     LOG_HANDLER_STDERR_JSON,
     GlobalExtraLoggingFilter,
+    get_logging_config,
 )
-from openeogeotrellis.util.audience_logging import AUDIENCE_USER, get_logging_config
+from openeo_driver.util.logging import AUDIENCE_USER
 import openeo_driver.utils
 
 from openeogeotrellis.backend import GpsBatchJobs, get_elastic_job_registry
@@ -430,9 +431,9 @@ class K8sStatusGetter(JobMetadataGetterInterface):
                                  f"but no CPU or memory usage was recorded: {cpu_seconds=} and {byte_seconds=}",
                                  extra={"job_id": job_id, "user_id": user_id})
                 if not cpu_seconds:
-                    cpu_seconds = get_backend_config().default_usage_cpu_seconds
+                    cpu_seconds = get_backend_config().job_tracker_fallback_usage_cpu_seconds
                 if not byte_seconds:
-                    byte_seconds = get_backend_config().default_usage_byte_seconds
+                    byte_seconds = get_backend_config().job_tracker_fallback_usage_byte_seconds
 
             return _Usage(cpu_seconds=cpu_seconds,
                           mb_seconds=byte_seconds / (1024 * 1024) if byte_seconds is not None else None,

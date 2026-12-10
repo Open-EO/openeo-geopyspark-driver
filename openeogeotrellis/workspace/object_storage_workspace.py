@@ -175,8 +175,12 @@ class ObjectStorageWorkspace(Workspace):
                     new_item.clear_links()  # sever ties with previous collection
                     merged_collection.add_item(new_item, strategy=href_layout_strategy())
 
+                # skip_unresolved: only (re)write the collection and the newly added items; resolving the
+                # existing items would GET and PUT every one of them, which is slow for large collections
                 merged_collection.normalize_hrefs(
-                    root_href=f"s3://{self.bucket}/{self._parent_prefix(target)}", strategy=href_layout_strategy()
+                    root_href=f"s3://{self.bucket}/{self._parent_prefix(target)}",
+                    strategy=href_layout_strategy(),
+                    skip_unresolved=True,
                 )
                 merged_collection.save(CatalogType.SELF_CONTAINED)
 

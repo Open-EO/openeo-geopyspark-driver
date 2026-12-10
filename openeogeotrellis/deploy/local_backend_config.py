@@ -51,7 +51,7 @@ config = GpsBackendConfig(
     calrissian_config=CalrissianConfig(
         namespace="calrissian-demo-project",
         input_staging_image="alpine:3.17.0",
-        calrissian_image="openeo-docker-local-prod.repo.vito.be/calrissian:vito.35baac4e",
+        calrissian_image="openeo-docker-local-prod.repo.vito.be/calrissian:vito.df8d2bc.develop",
         s3_bucket="calrissian",
     ),
     enable_basic_auth=True,

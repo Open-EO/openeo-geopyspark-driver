@@ -1,8 +1,14 @@
 import datetime
+import gc
 import json
+import logging
+import tempfile
+import uuid
+from pathlib import Path
 from typing import Sequence
 from unittest.mock import MagicMock
 
+import flask
 import geopandas as gpd
 import geopyspark.geotrellis
 import numpy as np
@@ -13,6 +19,7 @@ from geopyspark import Bounds, LayerType, TiledRasterLayer
 from openeo_driver.datacube import DriverDataCube, DriverVectorCube
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.utils import EvalEnv
+from openeo_driver.util.logging import LOG_HANDLER_FILE_JSON, get_logging_config
 from shapely.geometry.base import BaseGeometry
 
 from openeogeotrellis.backend import GeoPySparkBackendImplementation
@@ -22,8 +29,13 @@ from openeogeotrellis.ml.aggregatespatialvectorcube import (
     AggregateSpatialVectorCubeInMemory,
     AggregateSpatialVectorCubeParquet,
 )
+from openeo_driver.util.logging import AudienceLoggingFilter
 from openeogeotrellis.utils import to_projected_polygons
-from openeogeotrellis.vectorcube import AggregateSpatialResultCSV, AggregateSpatialResultParquet
+from openeogeotrellis.vectorcube import (
+    AggregateSpatialResultCSV,
+    AggregateSpatialResultInMemory,
+    AggregateSpatialResultParquet,
+)
 from tests.data import get_test_data_file
 
 
@@ -380,6 +392,123 @@ def test_aggregate_spatial_vector_cube_in_memory_matches_csv(tmp_path):
     assert result.prepare_for_json() == [[3.0], [4.0]]
 
 
+def _write_csv_result(directory, *, name="part-0.csv") -> str:
+    directory.mkdir()
+    (directory / name).write_text("feature_index,band_0\n0,1.0\n1,2.0\n")
+    return str(directory)
+
+
+def _write_parquet_result(directory) -> str:
+    import pandas as pd
+
+    directory.mkdir()
+    pd.DataFrame({"feature_index": [0, 1], "band_0": [1.0, 2.0]}).to_parquet(directory / "part-0.parquet")
+    return str(directory)
+
+
+def _regions():
+    from shapely.geometry import GeometryCollection, box
+
+    return GeometryCollection([box(0, 0, 1, 1), box(1, 1, 2, 2)])
+
+
+@pytest.mark.parametrize(
+    ["result_class", "write_result"],
+    [
+        (AggregateSpatialResultCSV, _write_csv_result),
+        (AggregateSpatialResultParquet, _write_parquet_result),
+        (AggregateSpatialVectorCube, _write_csv_result),
+        (AggregateSpatialVectorCubeParquet, _write_parquet_result),
+    ],
+)
+class TestAggregateSpatialResultCleanup:
+    def test_directory_removed_when_result_is_garbage_collected(self, tmp_path, result_class, write_result):
+        directory = write_result(tmp_path / "result")
+
+        result = result_class(directory, regions=_regions(), cleanup=True)
+        assert Path(directory).exists()
+
+        del result
+        gc.collect()
+        assert not Path(directory).exists()
+
+    def test_directory_kept_by_default(self, tmp_path, result_class, write_result):
+        directory = write_result(tmp_path / "result")
+
+        result = result_class(directory, regions=_regions())
+        del result
+        gc.collect()
+
+        assert Path(directory).exists()
+
+
+def test_aggregate_spatial_result_cleanup_waits_for_all_shallow_copies(tmp_path):
+    directory = _write_csv_result(tmp_path / "result")
+    result = AggregateSpatialVectorCube(directory, regions=_regions(), cleanup=True)
+
+    # `SaveResult.with_format` is used while evaluating a process graph and shares the directory with the original.
+    json_result = result.with_format("JSON")
+    del result
+    gc.collect()
+    assert Path(directory).exists()
+    assert json_result.prepare_for_json() == [[1.0], [2.0]]
+
+    del json_result
+    gc.collect()
+    assert not Path(directory).exists()
+
+
+def test_aggregate_spatial_vector_cube_response_stays_valid_after_cleanup(tmp_path):
+    directory = _write_csv_result(tmp_path / "result")
+    result = AggregateSpatialVectorCube(directory, regions=_regions(), format="CSV", cleanup=True)
+
+    with flask.Flask(__name__).test_request_context():
+        response = result.create_flask_response()
+        del result
+        gc.collect()
+        assert not Path(directory).exists()
+        assert b"".join(response.response).decode() == "feature_index,band_0\n0,1.0\n1,2.0\n"
+        response.close()
+
+
+def _in_memory_dataframe(monkeypatch, df):
+    monkeypatch.setattr("pyspark.sql.DataFrame", lambda jdf_, session: MagicMock(toPandas=lambda: df))
+    monkeypatch.setattr("pyspark.sql.SparkSession.builder", MagicMock())
+
+
+@pytest.mark.parametrize("result_class", [AggregateSpatialResultInMemory, AggregateSpatialVectorCubeInMemory])
+def test_aggregate_spatial_in_memory_result_removes_its_temp_dir(monkeypatch, result_class):
+    import pandas as pd
+
+    _in_memory_dataframe(monkeypatch, pd.DataFrame({"feature_index": [0, 1], "band_0": [1.0, 2.0]}))
+
+    result = result_class(MagicMock(), regions=_regions())
+    directory = Path(result._csv_dir)
+    assert (directory / "in_memory.csv").exists()
+
+    del result
+    gc.collect()
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize("result_class", [AggregateSpatialResultInMemory, AggregateSpatialVectorCubeInMemory])
+def test_aggregate_spatial_in_memory_result_removes_temp_dir_when_writing_fails(monkeypatch, tmp_path, result_class):
+    import pandas as pd
+
+    df = MagicMock(spec=pd.DataFrame)
+    df.columns = []
+    df.to_csv.side_effect = OSError("disk full")
+    _in_memory_dataframe(monkeypatch, df)
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+
+    with pytest.raises(OSError, match="disk full"):
+        result_class(MagicMock(), regions=_regions())
+
+    assert list(temp_root.iterdir()) == []
+
+
 def test_zonal_statistics_spatial_parquet_output(imagecollection_with_two_bands_spatial_only, monkeypatch):
     from openeogeotrellis.testing import gps_config_overrides
 
@@ -428,6 +557,54 @@ def test_zonal_statistics_spatial_default_still_csv(imagecollection_with_two_ban
     assert len(jvm_adapter.compute_generic_timeseries_from_spatial_datacube.call_args.args) == 5
 
 
+def _point_regions():
+    from shapely.geometry import GeometryCollection, Point
+
+    return GeometryCollection([Point(5.07, 51.21), Point(5.08, 51.22)])
+
+
+def test_zonal_statistics_wkt_parquet_output(imagecollection_with_two_bands_and_one_date, monkeypatch):
+    from openeogeotrellis.testing import gps_config_overrides
+
+    jvm_adapter = MagicMock()
+    monkeypatch.setattr(GeopysparkDataCube, "_compute_stats_geotrellis", lambda self: jvm_adapter)
+
+    with gps_config_overrides(aggregate_spatial_output_format="parquet"):
+        result = imagecollection_with_two_bands_and_one_date.zonal_statistics(_point_regions(), "mean")
+
+    assert isinstance(result, AggregateSpatialResultParquet)
+    args = jvm_adapter.compute_generic_timeseries_from_datacube.call_args.args
+    assert len(args) == 7
+    assert args[-2:] == ("parquet", "file")
+
+
+def test_zonal_statistics_wkt_in_memory_output(imagecollection_with_two_bands_and_one_date, monkeypatch):
+    from openeogeotrellis.testing import gps_config_overrides
+
+    jvm_adapter = MagicMock()
+    monkeypatch.setattr(GeopysparkDataCube, "_compute_stats_geotrellis", lambda self: jvm_adapter)
+    monkeypatch.setattr(
+        "openeogeotrellis.geopysparkdatacube.AggregateSpatialResultInMemory",
+        lambda jdf, regions, metadata=None: ("in-memory", jdf),
+    )
+
+    with gps_config_overrides(aggregate_spatial_in_memory_max_polygons=1000):
+        result = imagecollection_with_two_bands_and_one_date.zonal_statistics(_point_regions(), "mean")
+
+    assert result == ("in-memory", jvm_adapter.compute_generic_timeseries_dataframe_from_datacube.return_value)
+    jvm_adapter.compute_generic_timeseries_from_datacube.assert_not_called()
+
+
+def test_zonal_statistics_wkt_default_still_csv(imagecollection_with_two_bands_and_one_date, monkeypatch):
+    jvm_adapter = MagicMock()
+    monkeypatch.setattr(GeopysparkDataCube, "_compute_stats_geotrellis", lambda self: jvm_adapter)
+
+    result = imagecollection_with_two_bands_and_one_date.zonal_statistics(_point_regions(), "mean")
+
+    assert type(result) is AggregateSpatialResultCSV
+    assert len(jvm_adapter.compute_generic_timeseries_from_datacube.call_args.args) == 5
+
+
 def _skip_without_spatial_output_options_jar():
     from openeogeotrellis.utils import get_jvm
 
@@ -460,3 +637,77 @@ def test_aggregate_spatial_vector_cube_output_options_with_jvm(
 
     assert type(result) is expected_type
     assert result.prepare_for_json() == expected.prepare_for_json()
+
+
+@pytest.mark.parametrize(
+    ["output_format", "expected_type"],
+    [("csv", AggregateSpatialVectorCube), ("parquet", AggregateSpatialVectorCubeParquet)],
+)
+def test_aggregate_spatial_vector_cube_distributed_output_with_jvm(
+    imagecollection_with_two_bands_spatial_only, tmp_path, output_format, expected_type
+):
+    from openeogeotrellis.testing import gps_config_overrides
+
+    _skip_without_spatial_output_options_jar()
+    cube = imagecollection_with_two_bands_spatial_only
+    vector_cube = _feature_collection_vector_cube()
+
+    expected = cube.aggregate_spatial(vector_cube, _SPATIAL_AGGREGATE_PROCESS)
+    root = tmp_path / "distributed"
+    with gps_config_overrides(
+        aggregate_spatial_output_format=output_format,
+        aggregate_spatial_output_filesystem="distributed",
+        # `file://` is resolved by the same Hadoop filesystem API as `s3a://`
+        aggregate_spatial_distributed_output_root=f"file://{root}",
+    ):
+        result = cube.aggregate_spatial(vector_cube, _SPATIAL_AGGREGATE_PROCESS)
+
+    assert type(result) is expected_type
+    assert result.prepare_for_json() == expected.prepare_for_json()
+    assert list(root.iterdir()) == []
+
+
+def _csv_result_with_udf_data(tmp_path) -> AggregateSpatialResultCSV:
+    (tmp_path / "result.csv").write_text(
+        "feature_index,date,avg(band_0)\n0,2021-01-05T00:00:00.000Z,1.0\n1,2021-01-05T00:00:00.000Z,2.0\n"
+    )
+    return AggregateSpatialResultCSV(str(tmp_path), regions=None)
+
+
+def test_aggregate_spatial_result_csv_supports_udf_logs_user_facing(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    audience_filter = AudienceLoggingFilter()
+    caplog.handler.addFilter(audience_filter)
+    try:
+        result = _csv_result_with_udf_data(tmp_path)
+        assert result.supports_udf("import logging\nlogging.warning('top-level UDF log')\ndef udf_apply_udf_data(d): pass")
+        with pytest.raises(ModuleNotFoundError):
+            result.supports_udf("import no_such_module_for_udf_test")
+    finally:
+        caplog.handler.removeFilter(audience_filter)
+
+    audiences = {record.getMessage(): record.audience for record in caplog.records}
+    assert audiences["top-level UDF log"] == "user"
+    assert audiences["run_udf: UDF failed"] == "user"
+
+
+def test_aggregate_spatial_result_csv_run_udf_logs_user_facing_in_executor(tmp_path):
+    marker = f"udf-{uuid.uuid4()}"
+    udf = f"""
+import logging
+from openeo.udf import UdfData
+
+def udf_apply_udf_data(udf_data: UdfData) -> float:
+    logging.warning("log {marker}")
+    raise ValueError("failure {marker}")
+"""
+    result = _csv_result_with_udf_data(tmp_path)
+    with pytest.raises(Exception):
+        result.run_udf(udf, env=EvalEnv())
+
+    log_file = get_logging_config()["handlers"][LOG_HANDLER_FILE_JSON]["filename"]
+    records = [json.loads(line) for line in log_file.read_text().splitlines() if marker in line]
+    audiences = {r["message"]: r["audience"] for r in records}
+    assert audiences[f"log {marker}"] == "user"
+    assert audiences["run_udf: UDF failed"] == "user"
+    assert any(f"ValueError: failure {marker}" in r.get("exc_info", "") for r in records)

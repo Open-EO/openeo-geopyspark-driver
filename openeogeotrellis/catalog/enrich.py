@@ -14,10 +14,12 @@ from openeogeotrellis.catalog import (
 )
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.opensearch import OpenSearch, OpenSearchCdse, OpenSearchCreodias, OpenSearchOscars
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.util.logging import TrackingIter
 from openeogeotrellis.utils import dict_merge_recursive
 
 logger = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(logger)
 
 
 def enrich_catalog_metadata(
@@ -74,11 +76,11 @@ def enrich_catalog_metadata(
         enrichment_stats[f"data_source.enrich={needs_enrichment}"] += 1
         if not needs_enrichment:
             enrichment_stats["skip enrich from feature flag"] += 1
-            logger.debug(f"Skipping enrichment for {cid=}: enrichment disabled via feature flag")
+            _dev_log.debug(f"Skipping enrichment for {cid=}: enrichment disabled via feature flag")
             continue
 
         if os_cid and os_endpoint and os_variant != "disabled":
-            logger.debug(f"Enrich {cid=} ({data_source_type=}): {os_cid=} {os_endpoint=}")
+            _dev_log.debug(f"Enrich {cid=} ({data_source_type=}): {os_cid=} {os_endpoint=}")
             try:
                 enrichment_stats["opensearch get_metadata"] += 1
                 enrichment_metadata[cid] = opensearch_instance(endpoint=os_endpoint, variant=os_variant).get_metadata(
@@ -86,14 +88,14 @@ def enrich_catalog_metadata(
                 )
             except Exception as e:
                 enrichment_stats["opensearch fail"] += 1
-                logger.warning(f"Failed to enrich collection metadata of {cid}: {e}", exc_info=True)
+                _dev_log.warning(f"Failed to enrich collection metadata of {cid}: {e}", exc_info=True)
 
         elif (
             # Support multiple source types, as long as there is a STAC URL reference
             (data_source_type == "stac" and (stac_url := data_source.get("url")))
             or (data_source_type == "sentinel-hub" and (stac_url := data_source.get("stac_metadata_url")))
         ):
-            logger.debug(f"Enrich {cid=} ({data_source_type=}): {stac_url=}")
+            _dev_log.debug(f"Enrich {cid=} ({data_source_type=}): {stac_url=}")
             try:
                 enrichment_stats["_enrichment_metadata_from_stac"] += 1
                 enrichment_stats[f"_enrichment_metadata_from_stac for {data_source_type=}"] += 1
@@ -104,14 +106,14 @@ def enrich_catalog_metadata(
                 )
             except Exception as e:
                 enrichment_stats["stac fail"] += 1
-                logger.warning(f"Failed to enrich collection metadata of {cid}: {e}", exc_info=True)
+                _dev_log.warning(f"Failed to enrich collection metadata of {cid}: {e}", exc_info=True)
 
         else:
-            logger.info(f"No enrichment implementation for {data_source_type=}")
+            _dev_log.info(f"No enrichment implementation for {data_source_type=}")
             enrichment_stats["no enrichment implementation"] += 1
             enrichment_stats[f"no enrichment for {data_source_type=}"] += 1
 
-    logger.info(f"Enrichment stats: {collection_iterator=!s} {dict(enrichment_stats)=}")
+    _dev_log.info(f"Enrichment stats: {collection_iterator=!s} {dict(enrichment_stats)=}")
 
     if enrichment_metadata:
         # Collect links from both sources before merging, so we can combine them afterwards.

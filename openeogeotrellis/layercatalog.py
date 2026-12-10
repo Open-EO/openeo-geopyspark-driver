@@ -45,6 +45,7 @@ from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, GeopysparkCubeMetadata
 from openeogeotrellis.load_stac import load_stac
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.utils import (
     dict_merge_recursive,
     to_projected_polygons,
@@ -80,6 +81,7 @@ LARGE_LAYER_THRESHOLD_IN_PIXELS = pow(10, 11)
 LARGE_LAYER_THRESHOLD_IN_PIXELS_SENTINELHUB = pow(10, 10)
 
 logger = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(logger)
 
 
 class GeoPySparkLayerCatalog(CollectionCatalog):
@@ -1046,7 +1048,7 @@ def _read_catalog_file(path: Union[str, Path]) -> CatalogDict:
         raise ValueError(f"Failed to read layer catalog from {path=}: {e=}") from e
 
 
-@TimingLogger(title="_get_layer_catalog", logger=logger.info)
+@TimingLogger(title="_get_layer_catalog", logger=_dev_log.info)
 def _get_layer_catalog(
     catalog_files: Optional[List[str]] = None,
     enrich_metadata: Optional[bool] = None,
