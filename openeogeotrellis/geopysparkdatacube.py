@@ -728,7 +728,7 @@ class GeopysparkDataCube(DriverDataCube):
             ret = float_cube._apply_to_levels_geotrellis_rdd(rdd_function, self.metadata, gps.LayerType.SPACETIME)
             if new_bands:
                 self.metadata.band_dimension.bands = [Band(b) for b in new_bands]
-            if earliest_window_start:
+            if earliest_window_start and isinstance(ret.metadata, GeopysparkCubeMetadata):
                 # A UDF that drops the time dimension labels its result with the window start
                 ret.metadata = ret.metadata.with_extended_temporal_extent_start(min(earliest_window_start))
             return ret
@@ -887,7 +887,7 @@ class GeopysparkDataCube(DriverDataCube):
             updated_cube_metadata = self.apply_metadata(udf_code, udf_context)
         earliest_window_start = []
         result = self.apply_to_levels(partial(rdd_function, self.metadata), updated_cube_metadata)
-        if earliest_window_start:
+        if earliest_window_start and isinstance(result.metadata, GeopysparkCubeMetadata):
             result.metadata = result.metadata.with_extended_temporal_extent_start(min(earliest_window_start))
         return result
 
