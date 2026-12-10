@@ -1,4 +1,4 @@
-# The base image is buiild from vito CI/CD pipeline:
+# The base image is buiild from vito CI/CD pipeline. At this moment, they are behind a VPN:
 FROM openeo-docker-local.repo.vito.be/openeo-base:latest
 # docker build -t openeo_docker_local . -f docker/local_batch_job/Dockerfile
 
