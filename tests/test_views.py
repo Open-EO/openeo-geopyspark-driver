@@ -62,6 +62,10 @@ class TestCapabilities:
         assert "netCDF" in formats["output"]
         assert "Parquet" in formats["output"]
         assert "description" in deep_get(formats, "output", "PNG", "parameters", "colormap")
+        assert "filename_prefix" in deep_get(formats, "output", "Zarr", "parameters")
+        assert "description" in deep_get(formats, "output", "Zarr", "parameters", "filename_prefix")
+        output_formats = api100.get("/output_formats").assert_status_code(200).json
+        assert output_formats == formats["output"]
 
     @pytest.mark.parametrize(
         ["path", "expected"],
