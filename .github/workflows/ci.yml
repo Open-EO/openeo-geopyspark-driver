@@ -106,6 +106,9 @@ jobs:
 
       - name: Install project and test dependencies
         run: |
+          # `jep_openeo_numpy` is only available on the internal (Jenkins) index:
+          # use the precompiled jep wheel from JEP_FIND_LINKS instead.
+          sed -i "s/jep_openeo_numpy==4.1.2/jep==4.1.1/" setup.py
           uv pip install \
             --find-links "${JEP_FIND_LINKS}" \
             --find-links "${GEOPYSPARK_FIND_LINKS}" \
