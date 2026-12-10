@@ -20,6 +20,7 @@ without compromising stable operations.
 - Added new tools for more fine grained job options tuning: `ExecutorTuning` and `FirstApplicableTuner`. [#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104)
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
 - Audience-based logging (`AudienceLoggingFilter`, `UserFacingLogger`, `DeveloperLogger`, `user_facing_log_context`, ...) now lives in `openeo_driver.util.logging` (openeo-python-driver [#577](https://github.com/Open-EO/openeo-python-driver/issues/577)); `openeogeotrellis.util.audience_logging` is removed and `openeo_driver.util.logging.get_logging_config` adds the audience filter itself.
+- Batch job metadata: better tracking of `job_metadata.json` writes (log each write phase, size and upload), enforce standard JSON (no NaN/Infinity) and (re)write the file atomically (temp file + rename), so that a failing (re)write no longer leaves behind an empty or truncated `job_metadata.json` ([#2015](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2015))
 
 ## 0.74.0
 
