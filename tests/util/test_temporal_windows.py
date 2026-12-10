@@ -254,3 +254,20 @@ class TestTemporalWindows:
         assert not windows.contains(1, dt(2017, 9, 30, 23))
         assert windows.contains(1, dt(2017, 10, 1))
         assert not windows.contains(1, dt(2017, 11, 1))
+
+    def test_to_epoch_millis(self):
+        windows = TemporalWindows(self.bounds, overlap=relativedelta(days=5))
+        assert windows.to_epoch_millis() == (
+            [1504224000000, 1506816000000, 1509494400000],
+            [1503792000000, 1506384000000],
+            [1507248000000, 1509926400000],
+        )
+        assert TemporalWindows(self.bounds).to_epoch_millis() == (
+            [1504224000000, 1506816000000, 1509494400000],
+            [1504224000000, 1506816000000],
+            [1506816000000, 1509494400000],
+        )
+
+    def test_to_epoch_millis_rounds_up(self):
+        bounds = [dt(1970, 1, 1, 0, 0, 0, 1), dt(1970, 1, 1, 0, 0, 0, 1000), dt(1969, 12, 31, 23, 59, 59, 999_999)]
+        assert TemporalWindows(sorted(bounds)).to_epoch_millis()[0] == [0, 1, 1]
