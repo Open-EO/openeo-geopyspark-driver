@@ -1,3 +1,4 @@
+import datetime
 import logging
 from typing import List, Union, Optional, Tuple, NamedTuple
 
@@ -10,6 +11,7 @@ from openeo.metadata import (
     SpatialDimension,
 )
 from openeo_driver.util.geometry import BoundingBox
+from openeogeotrellis.util.datetime import to_datetime_naive
 from openeogeotrellis.utils import reproject_cellsize
 
 _log = logging.getLogger(__name__)
@@ -120,6 +122,21 @@ class GeopysparkCubeMetadata(CollectionMetadata):
             dimensions=dimensions,
             temporal_extent=temporal_extent,
         )
+
+    def with_extended_temporal_extent_start(self, start: datetime.datetime) -> "GeopysparkCubeMetadata":
+        """Make sure the temporal extent starts at or before `start` (naive UTC); no-op without temporal extent."""
+        extent = self.temporal_dimension.extent if self.has_temporal_dimension() else None
+        if not (extent and extent[0]):
+            return self
+        if start >= to_datetime_naive(extent[0]):
+            return self
+        if isinstance(extent[0], datetime.datetime):
+            new_start = start.replace(tzinfo=extent[0].tzinfo)
+        elif "T" in extent[0]:
+            new_start = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            new_start = start.strftime("%Y-%m-%d")
+        return self.with_temporal_extent((new_start, extent[1]))
 
     def with_new_band_names(self, override_band_names: List[str]):
         if self.has_band_dimension():

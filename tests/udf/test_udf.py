@@ -3,6 +3,7 @@ import logging
 import re
 import tarfile
 import textwrap
+import traceback
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -22,7 +23,7 @@ from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.deploy.batch_job import run_job
 from openeogeotrellis.testing import gps_config_overrides
 import openeogeotrellis.udf as udf_module
-from openeogeotrellis.util.audience_logging import AudienceLoggingFilter
+from openeo_driver.util.logging import AudienceLoggingFilter
 from openeogeotrellis.udf import (
     UdfDependencyHandlingFailure,
     UdfRuntimeSpecified,
@@ -91,6 +92,57 @@ def test_run_udf_code_marks_udf_logs_as_user_facing(caplog):
 
     record = next(record for record in caplog.records if record.getMessage() == "user-authored UDF log")
     assert record.audience == "user"
+
+
+def test_apply_metadata_udf_logs_and_failure_are_user_facing(caplog):
+    from openeo.metadata import CollectionMetadata
+
+    from openeogeotrellis.geopysparkdatacube import _run_apply_metadata_udf
+
+    caplog.set_level(logging.DEBUG)
+    audience_filter = AudienceLoggingFilter()
+    caplog.handler.addFilter(audience_filter)
+    metadata = CollectionMetadata({"cube:dimensions": {"bands": {"type": "bands", "values": ["B01"]}}})
+    udf_code = (
+        "import logging\n"
+        "def apply_metadata(metadata, context):\n"
+        "    logging.warning('user-authored UDF log')\n"
+        "    import no_such_module_for_udf_test\n"
+    )
+    try:
+        with pytest.raises(ModuleNotFoundError):
+            _run_apply_metadata_udf(udf_code, metadata, {})
+    finally:
+        caplog.handler.removeFilter(audience_filter)
+
+    audiences = {record.getMessage(): record.audience for record in caplog.records}
+    assert audiences["user-authored UDF log"] == "user"
+    assert audiences["run_udf: apply_metadata failed"] == "user"
+    failure = next(r for r in caplog.records if r.getMessage() == "run_udf: apply_metadata failed")
+    assert "No module named 'no_such_module_for_udf_test'" in "".join(traceback.format_exception(*failure.exc_info))
+
+
+def test_run_udf_code_logs_failure_as_user_facing(caplog):
+    caplog.set_level(logging.DEBUG)
+    audience_filter = AudienceLoggingFilter()
+    caplog.handler.addFilter(audience_filter)
+    try:
+        with pytest.raises(ModuleNotFoundError):
+            run_udf_code(
+                code=(
+                    "from openeo.udf import UdfData\n"
+                    "def apply_udf_data(data: UdfData):\n"
+                    "    import no_such_module_for_udf_test\n"
+                ),
+                data=UdfData(structured_data_list=[StructuredData([1])]),
+                require_executor_context=False,
+            )
+    finally:
+        caplog.handler.removeFilter(audience_filter)
+
+    failure = next(r for r in caplog.records if r.getMessage() == "run_udf: UDF failed")
+    assert failure.audience == "user"
+    assert "No module named 'no_such_module_for_udf_test'" in "".join(traceback.format_exception(*failure.exc_info))
 
 
 def test_run_udf_code_in_executor_per_item(spark_context):

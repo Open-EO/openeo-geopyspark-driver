@@ -4,6 +4,7 @@ import collections.abc
 import contextlib
 import dataclasses
 import datetime
+import functools
 import grp
 import itertools
 import json
@@ -24,7 +25,6 @@ from typing import Callable, Iterable, Optional, Tuple, Union, TypeVar, Iterator
 import dateutil.parser
 import pyproj
 import pytz
-from epsel import on_first_time
 from kazoo.client import KazooClient
 
 from openeo.util import rfc3339
@@ -38,9 +38,9 @@ from openeo_driver.util.logging import (
     GlobalExtraLoggingFilter,
     FlaskRequestCorrelationIdLogging,
     FlaskUserIdLogging,
+    get_logging_config,
     setup_logging,
 )
-from openeogeotrellis.util.audience_logging import get_logging_config
 from openeo_driver.util.utm import auto_utm_epsg_for_geometry
 from py4j.clientserver import ClientServer
 from py4j.java_gateway import JVMView
@@ -451,42 +451,62 @@ def set_permissions(path: Path, mode: int, user=None, group=None):
             logger.warning(f"Could not change user/group of {path} to {user}/{group}, no permissions.")
 
 
+def _setup_context_aware_logging(user_id: Optional[str], request_id: str):
+    job_id = get_job_id()
+    in_batch_job_context = job_id is not None
+
+    if in_batch_job_context:
+        user_id = os.environ["OPENEO_USER_ID"]
+
+        GlobalExtraLoggingFilter.set("user_id", user_id)
+        GlobalExtraLoggingFilter.set("job_id", job_id)
+    else:  # executors started from Flask, CLI ...
+        # TODO: This code path probably violates the GlobalExtraLoggingFilter constraint of
+        #       only using it for global/immutable context data, and might start failing
+        #       if GlobalExtraLoggingFilter starts being more picky about that constraint.
+        GlobalExtraLoggingFilter.set("user_id", user_id)
+        GlobalExtraLoggingFilter.set("req_id", request_id)
+
+    logging_config = get_logging_config(
+        root_handlers=[LOG_HANDLER_STDERR_JSON if ConfigParams().is_kube_deploy else LOG_HANDLER_FILE_JSON],
+        loggers={
+            "openeo": {"level": "DEBUG"},
+            "openeo_driver": {"level": "DEBUG"},
+            "openeogeotrellis": {"level": "DEBUG"},
+            "kazoo": {"level": "WARN"},
+            "cropsar": {"level": "DEBUG"},
+        },
+        context=LOGGING_CONTEXT_BATCH_JOB,
+        root_level=os.environ.get("OPENEO_LOGGING_THRESHOLD", "INFO"),
+    )
+    setup_logging(logging_config)
+
+
+_executor_logging_setup_for: Optional[Tuple[Optional[str], Optional[str]]] = None
+
+
+def _ensure_context_aware_logging(user_id: Optional[str], request_id: Optional[str]):
+    """Set up executor logging once per process (and again when user/request context changes)."""
+    global _executor_logging_setup_for
+    if _executor_logging_setup_for != (user_id, request_id):
+        _setup_context_aware_logging(user_id=user_id, request_id=request_id)
+        _executor_logging_setup_for = (user_id, request_id)
+
+
 def ensure_executor_logging(f) -> Callable:
-    def setup_context_aware_logging(user_id: Optional[str], request_id: str):
-        job_id = get_job_id()
-        in_batch_job_context = job_id is not None
+    # Note: intentionally not using a global registry of decorated functions (like `epsel.on_first_time`),
+    # because cloudpickle serializes such module globals by value when pickling the (non-importable) wrapper,
+    # dragging along all other decorated functions (and their possibly unpicklable closures, e.g. locks).
+    # Module-level functions referenced here are importable, so they are pickled by reference.
+    user_id = FlaskUserIdLogging.get_user_id()
+    request_id = FlaskRequestCorrelationIdLogging.get_request_id()
 
-        if in_batch_job_context:
-            user_id = os.environ["OPENEO_USER_ID"]
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        _ensure_context_aware_logging(user_id=user_id, request_id=request_id)
+        return f(*args, **kwargs)
 
-            GlobalExtraLoggingFilter.set("user_id", user_id)
-            GlobalExtraLoggingFilter.set("job_id", job_id)
-        else:  # executors started from Flask, CLI ...
-            # TODO: This code path probably violates the GlobalExtraLoggingFilter constraint of
-            #       only using it for global/immutable context data, and might start failing
-            #       if GlobalExtraLoggingFilter starts being more picky about that constraint.
-            GlobalExtraLoggingFilter.set("user_id", user_id)
-            GlobalExtraLoggingFilter.set("req_id", request_id)
-
-        logging_config = get_logging_config(
-            root_handlers=[LOG_HANDLER_STDERR_JSON if ConfigParams().is_kube_deploy else LOG_HANDLER_FILE_JSON],
-            loggers={
-                "openeo": {"level": "DEBUG"},
-                "openeo_driver": {"level": "DEBUG"},
-                "openeogeotrellis": {"level": "DEBUG"},
-                "kazoo": {"level": "WARN"},
-                "cropsar": {"level": "DEBUG"},
-            },
-            context=LOGGING_CONTEXT_BATCH_JOB,
-            root_level=os.environ.get("OPENEO_LOGGING_THRESHOLD", "INFO"),
-        )
-        setup_logging(logging_config)
-
-    decorator = on_first_time(partial(setup_context_aware_logging,
-                                      user_id=FlaskUserIdLogging.get_user_id(),
-                                      request_id=FlaskRequestCorrelationIdLogging.get_request_id()))
-
-    return decorator(f)
+    return wrapper
 
 
 def drop_empty_from_aggregate_polygon_result(result: dict):

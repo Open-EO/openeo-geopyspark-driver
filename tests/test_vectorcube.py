@@ -1,7 +1,9 @@
 import datetime
 import gc
 import json
+import logging
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Sequence
 from unittest.mock import MagicMock
@@ -17,6 +19,7 @@ from geopyspark import Bounds, LayerType, TiledRasterLayer
 from openeo_driver.datacube import DriverDataCube, DriverVectorCube
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.utils import EvalEnv
+from openeo_driver.util.logging import LOG_HANDLER_FILE_JSON, get_logging_config
 from shapely.geometry.base import BaseGeometry
 
 from openeogeotrellis.backend import GeoPySparkBackendImplementation
@@ -26,6 +29,7 @@ from openeogeotrellis.ml.aggregatespatialvectorcube import (
     AggregateSpatialVectorCubeInMemory,
     AggregateSpatialVectorCubeParquet,
 )
+from openeo_driver.util.logging import AudienceLoggingFilter
 from openeogeotrellis.utils import to_projected_polygons
 from openeogeotrellis.vectorcube import (
     AggregateSpatialResultCSV,
@@ -661,3 +665,49 @@ def test_aggregate_spatial_vector_cube_distributed_output_with_jvm(
     assert type(result) is expected_type
     assert result.prepare_for_json() == expected.prepare_for_json()
     assert list(root.iterdir()) == []
+
+
+def _csv_result_with_udf_data(tmp_path) -> AggregateSpatialResultCSV:
+    (tmp_path / "result.csv").write_text(
+        "feature_index,date,avg(band_0)\n0,2021-01-05T00:00:00.000Z,1.0\n1,2021-01-05T00:00:00.000Z,2.0\n"
+    )
+    return AggregateSpatialResultCSV(str(tmp_path), regions=None)
+
+
+def test_aggregate_spatial_result_csv_supports_udf_logs_user_facing(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    audience_filter = AudienceLoggingFilter()
+    caplog.handler.addFilter(audience_filter)
+    try:
+        result = _csv_result_with_udf_data(tmp_path)
+        assert result.supports_udf("import logging\nlogging.warning('top-level UDF log')\ndef udf_apply_udf_data(d): pass")
+        with pytest.raises(ModuleNotFoundError):
+            result.supports_udf("import no_such_module_for_udf_test")
+    finally:
+        caplog.handler.removeFilter(audience_filter)
+
+    audiences = {record.getMessage(): record.audience for record in caplog.records}
+    assert audiences["top-level UDF log"] == "user"
+    assert audiences["run_udf: UDF failed"] == "user"
+
+
+def test_aggregate_spatial_result_csv_run_udf_logs_user_facing_in_executor(tmp_path):
+    marker = f"udf-{uuid.uuid4()}"
+    udf = f"""
+import logging
+from openeo.udf import UdfData
+
+def udf_apply_udf_data(udf_data: UdfData) -> float:
+    logging.warning("log {marker}")
+    raise ValueError("failure {marker}")
+"""
+    result = _csv_result_with_udf_data(tmp_path)
+    with pytest.raises(Exception):
+        result.run_udf(udf, env=EvalEnv())
+
+    log_file = get_logging_config()["handlers"][LOG_HANDLER_FILE_JSON]["filename"]
+    records = [json.loads(line) for line in log_file.read_text().splitlines() if marker in line]
+    audiences = {r["message"]: r["audience"] for r in records}
+    assert audiences[f"log {marker}"] == "user"
+    assert audiences["run_udf: UDF failed"] == "user"
+    assert any(f"ValueError: failure {marker}" in r.get("exc_info", "") for r in records)

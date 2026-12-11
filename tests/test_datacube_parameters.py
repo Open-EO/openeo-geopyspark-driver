@@ -6,7 +6,6 @@ from openeogeotrellis import datacube_parameters
 from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.utils import get_jvm
-from openeogeotrellis.zarr_sharding import ZarrShard, ZarrShardingNotPossible
 
 
 def test_data_cube_params():
@@ -43,22 +42,3 @@ def test_data_cube_params_retain_nodata_tiles(config_default, feature_flags, exp
         cube_params, _ = datacube_parameters.create(load_params, env, get_jvm())
 
     assert cube_params.retainNoDataTiles() == expected
-
-
-def test_data_cube_params_zarr_shard_uses_fixed_layout():
-    load_params = LoadParameters(
-        global_extent={"east": 2.0, "west": 1.0, "south": 2.0, "north": 3.0, "crs": "EPSG:4326"},
-    )
-
-    cube_params, _ = datacube_parameters.create(load_params, EvalEnv({EVAL_ENV_KEY.REQUIRE_BOUNDS: True}), get_jvm())
-    assert cube_params.fixedLayout() is False
-
-    env = EvalEnv({EVAL_ENV_KEY.REQUIRE_BOUNDS: True, EVAL_ENV_KEY.ZARR_SHARD: ZarrShard.whole_output()})
-    cube_params, _ = datacube_parameters.create(load_params, env, get_jvm())
-    assert cube_params.fixedLayout() is True
-
-
-def test_data_cube_params_zarr_shard_needs_a_global_extent():
-    env = EvalEnv({EVAL_ENV_KEY.REQUIRE_BOUNDS: True, EVAL_ENV_KEY.ZARR_SHARD: ZarrShard.whole_output()})
-    with pytest.raises(ZarrShardingNotPossible):
-        datacube_parameters.create(LoadParameters(), env, get_jvm())

@@ -11,13 +11,14 @@ from openeo_driver.backend import UserDefinedProcesses, UserDefinedProcessMetada
 from openeo_driver.errors import ProcessGraphNotFoundException
 
 from openeogeotrellis.config import get_backend_config
+from openeo_driver.util.logging import DeveloperLogger
 
 
 class ZooKeeperUserDefinedProcessRepository(UserDefinedProcesses):
     # TODO: encode user id before using in zookeeper path (it could contain characters that don't play nice)
     # TODO: include version number in payload to allow schema updates?
 
-    _log = logging.getLogger(__name__)
+    _log = DeveloperLogger(logging.getLogger(__name__))
 
     def __init__(self, hosts: List[str], root: str = "/openeo/udps", *, zk_client_reuse: bool = False):
         self._hosts = ",".join(hosts)

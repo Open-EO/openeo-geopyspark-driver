@@ -62,9 +62,11 @@ from openeogeotrellis.stac.stac_object_fetching import (
     JitteredRetry,
     await_stac_object,
 )
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.util.logging import TrackingIter
 
 logger = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(logger)
 
 STAC_API_PER_PAGE_LIMIT_DEFAULT = 100
 STAC_API_MAX_ITEMS_DEFAULT = 5000
@@ -345,7 +347,7 @@ class ItemCollection:
                     query_info += f" {search_request.method} {search_request.url_with_parameters()}"
                 else:
                     query_info += f" {search_request.method} {search_request.url} {search_request.get_parameters()=}"
-                logger.info(f"ItemCollection.from_stac_api: STAC API request: {query_info}")
+                logger.info(f"load_stac: {collection.id} STAC API request: {query_info}")
 
                 items_from_query: Iterator[pystac.Item] = (
                     _pystac_item_from_dict_lenient(item) for item in search_request.items_as_dicts()
@@ -361,17 +363,17 @@ class ItemCollection:
                         # TODO also do filtering with spatial_filtering_geometries here?
                     )
                 )
-                logger.info(f"ItemCollection.from_stac_api: {tracking_iter_raw=!s} {tracking_iter_filtered=!s}")
+                _dev_log.info(f"ItemCollection.from_stac_api: {tracking_iter_raw=!s} {tracking_iter_filtered=!s}")
                 if max_items and tracking_iter_raw.count >= max_items:
                     logger.warning(
-                        f"ItemCollection.from_stac_api: reached {max_items=}: {tracking_iter_raw!s}, item collection is probably incomplete"
+                        f"load_stac:  {collection.id} reached {max_items=}: {tracking_iter_raw!s}, item collection is probably incomplete"
                     )
 
                 if len(query_bboxes) > 1:
                     # Only track seen items when we're going to check for duplicates (multiple query bboxes)
                     seen_item_ids.update(item.id for item in items)
 
-            logger.info(f"ItemCollection.from_stac_api: Collected {len(items)} items (from {query_bboxes=})")
+            _dev_log.info(f"ItemCollection.from_stac_api: Collected {len(items)} items (from {query_bboxes=})")
         except Exception as e:
             raise LoadStacException(
                 url=original_url, info=f"failed to construct ItemCollection from STAC API. {query_info=} {e=}"
@@ -394,9 +396,9 @@ class ItemCollection:
     def deduplicated(self, deduplicator: ItemDeduplicator) -> "ItemCollection":
         """Create new ItemCollection by deduplicating items using the given deduplicator."""
         orig_count = len(self.items)
-        logger.info(f"ItemCollection.deduplicated: deduplicating {orig_count} items using {deduplicator=}")
+        _dev_log.info(f"ItemCollection.deduplicated: deduplicating {orig_count} items using {deduplicator=}")
         items = deduplicator.deduplicate(items=self.items)
-        logger.info(f"ItemCollection.deduplicated: from {orig_count} to {len(items)} items")
+        _dev_log.info(f"ItemCollection.deduplicated: from {orig_count} to {len(items)} items")
         return ItemCollection(items=items)
 
     def iter_items_with_band_assets(self) -> Iterator[Tuple[pystac.Item, Dict[str, pystac.Asset]]]:
@@ -457,7 +459,7 @@ class LiveStacSourceResolver:
         self._polling = polling or PollingConfig.from_backend_config()
 
     def resolve(self, url: str, *, spatiotemporal_extent: SpatioTemporalExtent) -> StacResolution:
-        logger.info(f"LiveStacSourceResolver: fetching STAC object from {url=} {spatiotemporal_extent=}")
+        _dev_log.info(f"LiveStacSourceResolver: fetching STAC object from {url=} {spatiotemporal_extent=}")
         stac_object = await_stac_object(
             url=url,
             poll_interval_seconds=self._polling.poll_interval_seconds,
@@ -502,7 +504,7 @@ class OwnJobStacSourceResolver:
         if not dependency_job_info:
             return None
 
-        logger.info(f"OwnJobStacSourceResolver: loading from dependency job {dependency_job_info.id!r}")
+        _dev_log.info(f"OwnJobStacSourceResolver: loading from dependency job {dependency_job_info.id!r}")
         item_collection = ItemCollection.from_own_job(
             job=dependency_job_info,
             spatiotemporal_extent=spatiotemporal_extent,
@@ -595,7 +597,7 @@ def construct_item_collection(
         band_names = []
     else:
         stac_object = resolution.stac_object
-        logger.info(f"construct_item_collection: got {type(stac_object).__name__} {stac_object.id!r}")
+        _dev_log.info(f"construct_item_collection: got {type(stac_object).__name__} {stac_object.id!r}")
 
         if isinstance(stac_object, pystac.Item):
             if property_filter_pg_map:
@@ -608,7 +610,7 @@ def construct_item_collection(
             collection_summary = {}
             band_names = stac_metadata_parser.bands_from_stac_item(item=item).band_names()
             item_collection = ItemCollection.from_stac_item(item=item, spatiotemporal_extent=spatiotemporal_extent)
-            logger.info(f"construct_item_collection: single Item, {band_names=}, collected {len(item_collection.items)} item(s)")
+            _dev_log.info(f"construct_item_collection: single Item, {band_names=}, collected {len(item_collection.items)} item(s)")
         elif isinstance(stac_object, pystac.Collection) and _supports_item_search(stac_object):
             collection = stac_object
             netcdf_with_time_dimension = contains_netcdf_with_time_dimension(collection)
@@ -623,7 +625,7 @@ def construct_item_collection(
             collection_summary = collection_dict
 
             band_names = stac_metadata_parser.bands_from_stac_collection(collection=collection).band_names()
-            logger.info(f"construct_item_collection: STAC API Collection {collection.id!r}, {band_names=}, {netcdf_with_time_dimension=}")
+            _dev_log.info(f"construct_item_collection: STAC API Collection {collection.id!r}, {band_names=}, {netcdf_with_time_dimension=}")
 
             # TODO: _experimental_properties_prefix is just a temporary feature flag to allow easy fall back to old behavior.
             #       Ideally however, this prefix stuff should just be dropped #1584
@@ -632,7 +634,7 @@ def construct_item_collection(
                 properties=property_filter_pg_map, env=env, properties_prefix=properties_prefix
             )
             if property_filter_adaptations := feature_flags.get("property_filter_adaptations"):
-                logger.debug(f"AdaptingPropertyFilter with {property_filter_adaptations=}")
+                _dev_log.debug(f"AdaptingPropertyFilter with {property_filter_adaptations=}")
                 property_filter = AdaptingPropertyFilter(
                     properties=property_filter_pg_map,
                     env=env,
@@ -644,7 +646,7 @@ def construct_item_collection(
                 EVAL_ENV_KEY.STAC_API_FILTER_BY_GEOMETRY, default=STAC_API_FILTER_BY_GEOMETRY_DEFAULT
             )
 
-            with TimingLogger(title=f"ItemCollection.from_stac_api from {url=}", logger=logger.info):
+            with TimingLogger(title=f"ItemCollection.from_stac_api from {url=}", logger=_dev_log.info):
                 item_collection = ItemCollection.from_stac_api(
                     collection=stac_object,
                     original_url=url,
@@ -677,12 +679,12 @@ def construct_item_collection(
                 netcdf_with_time_dimension = contains_netcdf_with_time_dimension(collection=catalog)
 
             band_names = stac_metadata_parser.bands_from_stac_object(obj=stac_object).band_names()
-            logger.info(f"construct_item_collection: static Catalog {catalog.id!r}, {band_names=}, {netcdf_with_time_dimension=}")
+            _dev_log.info(f"construct_item_collection: static Catalog {catalog.id!r}, {band_names=}, {netcdf_with_time_dimension=}")
 
-            with TimingLogger(title=f"ItemCollection.from_stac_catalog from {url=}", logger=logger.info):
+            with TimingLogger(title=f"ItemCollection.from_stac_catalog from {url=}", logger=_dev_log.info):
                 item_collection = ItemCollection.from_stac_catalog(catalog, spatiotemporal_extent=spatiotemporal_extent)
 
-    logger.info(f"construct_item_collection: collected {len(item_collection.items)} items")
+    _dev_log.info(f"construct_item_collection: collected {len(item_collection.items)} items")
 
     # Deduplicate items
     # TODO: smarter and more fine-grained deduplication behavior?

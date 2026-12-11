@@ -299,34 +299,7 @@ class GpsBackendConfig(OpenEoBackendConfig):
     Automatic tuning of performance related job options (see `openeogeotrellis.job_option_tuning`).
     Only the listed tuners are enabled (empty list: no tuning), each configured through its own settings
     (see `openeogeotrellis.config.job_option_tuning`). Tuners must own disjoint job options.
-
-    Example:
-
-        from openeogeotrellis.config.job_option_tuning import (
-            BACKEND_DEFAULT, MaxExecutorsTuner, MemoryTuner, ResourceHints, SmallJobCriteria,
-        )
-
-        small_job = SmallJobCriteria(
-            max_nodes=5,
-            max_estimated_input_pixel=1_000_000,
-            included_collections=["SENTINEL2_L2A", "COPERNICUS_30"],
-        )
-        config = GpsBackendConfig(
-            ...,
-            job_option_tuners=[
-                MaxExecutorsTuner(small_job=small_job, max_executors=5),
-                MemoryTuner(
-                    small_job=small_job,
-                    executor_memory="1400m",
-                    min_executor_memory_overhead="600m",
-                    process_hints={
-                        "run_udf": ResourceHints(uses_python=True),
-                        "predict_onnx": ResourceHints(min_executor_memory_overhead=BACKEND_DEFAULT),
-                    },
-                    data_source_type_hints={"file-s3": ResourceHints(uses_python=True)},
-                ),
-            ],
-        )
+    Example: `tests/backend_config.py`.
     """
     job_option_tuners: List[JobOptionTuner] = attrs.field(factory=list, validator=validate_disjoint_tuners)
 
@@ -373,21 +346,6 @@ class GpsBackendConfig(OpenEoBackendConfig):
     Can be overridden by the "retain_nodata_tiles" feature flag.
     """
     default_retain_nodata_tiles: bool = False
-
-    """
-    Default width and height (in pixels) of the parts in which a large Zarr output is computed when
-    the "zarr-sharding" job option is enabled.
-    Can be overridden per `save_result` with the "shard_size" format option.
-    It has to be a multiple of the chunk size of the output.
-    """
-    default_zarr_shard_size: int = 2048
-
-    """
-    Default number of parts of a Zarr output (see "zarr-sharding") that are computed at the same time.
-    Can be overridden with the "zarr-shard-parallelism" job option, up to `max_zarr_shard_parallelism`.
-    """
-    default_zarr_shard_parallelism: int = 2
-    max_zarr_shard_parallelism: int = 8
 
     job_dependencies_poll_interval_seconds: float = 60  # poll every x seconds
     job_dependencies_max_poll_delay_seconds: float = 60 * 60 * 24 * 7  # for a maximum delay of y seconds
