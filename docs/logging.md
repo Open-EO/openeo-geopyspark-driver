@@ -20,7 +20,7 @@ Records without an `audience` field (e.g. logs written before this feature) stay
 ## Default behavior
 
 Use plain `logging`. A filter (`AudienceLoggingFilter`, installed by
-`openeogeotrellis.util.audience_logging.get_logging_config`) stamps every record:
+`openeo_driver.util.logging.get_logging_config`) stamps every record:
 
 - **`user`** by default, at any level: a plain `_log.info(...)` is visible to users.
 - **`developer`** for `DEBUG`, `INFO` and `WARNING` records of external dependencies
@@ -41,7 +41,7 @@ _log.info("Requested extent contains no products")   # audience: user (default)
 Use `DeveloperLogger`, or set the field explicitly:
 
 ```python
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 
 dev_log = DeveloperLogger(logging.getLogger(__name__))
 dev_log.info("Retrying STAC request after timeout")            # audience: developer
@@ -62,7 +62,7 @@ recoverable errors, Spark internals) as developer-only. `UserFacingLogger` and
 gets `audience: user`. Wrap new code paths that execute user-supplied code the same way:
 
 ```python
-from openeogeotrellis.util.audience_logging import user_facing_log_context
+from openeo_driver.util.logging import user_facing_log_context
 
 with user_facing_log_context():
     result = run_user_code()

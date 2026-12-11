@@ -1150,24 +1150,48 @@ class TestLayerCatalogManagerCliApp:
         assert "Building metadata for collection_id='FOO'" in caplog.text
         assert caplog.text == dirty_equals.IsStr(regex=r".*registry\.get_stats.*register\W+2.*", regex_flags=re.DOTALL)
 
+    @pytest.mark.parametrize(
+        ["on_unmanaged_collections", "extra_generate_args", "expected_collections", "expected_log"],
+        [
+            ("report", [], ["FOO", "UNMANAGED", "BAR"], "Unmanaged collections: ['UNMANAGED']"),
+            ("report", ["-k", "FOO"], ["FOO", "UNMANAGED"], "Unmanaged collections: ['UNMANAGED']"),
+            ("drop", [], ["FOO", "BAR"], "Dropping 1 unmanaged collections: ['UNMANAGED']"),
+            (
+                "drop",
+                ["-k", "FOO"],
+                ["FOO", "UNMANAGED"],
+                "Not dropping 1 unmanaged collections because: active collection filter: cid_substring='FOO'",
+            ),
+        ],
+    )
     def test_handle_generate_with_existing(
-        self, cli_app: LayerCatalogManagerCliApp, registry, tmp_path, caplog
+        self,
+        on_unmanaged_collections,
+        extra_generate_args,
+        expected_collections,
+        expected_log,
+        registry,
+        tmp_path,
+        caplog,
     ) -> None:
+        cli_app = LayerCatalogManagerCliApp(on_unmanaged_collections=on_unmanaged_collections)
         catalog_path = tmp_path / "catalog.json"
         pre_existing = [
             {"id": "FOO", "description": "Original 'FOO'"},
             {"id": "UNMANAGED", "description": "Some unmanaged collection"},
         ]
         catalog_path.write_text(json.dumps(pre_existing))
-        cli_app.main(["generate", str(catalog_path)], registry=registry)
+        cli_app.main(["generate", str(catalog_path)] + extra_generate_args, registry=registry)
         catalog = json.loads(catalog_path.read_text())
         assert catalog == [
-            {"id": "FOO", "description": "Dummy 'FOO' collection"},
-            {"id": "UNMANAGED", "description": "Some unmanaged collection"},
-            {"id": "BAR", "description": "Dummy 'BAR' collection"},
+            {
+                "FOO": {"id": "FOO", "description": "Dummy 'FOO' collection"},
+                "UNMANAGED": {"id": "UNMANAGED", "description": "Some unmanaged collection"},
+                "BAR": {"id": "BAR", "description": "Dummy 'BAR' collection"},
+            }[c]
+            for c in expected_collections
         ]
-
-        assert "Unmanaged collections: ['UNMANAGED']" in caplog.text
+        assert expected_log in caplog.text
 
     def test_handle_generate_partitioning(self, cli_app: LayerCatalogManagerCliApp, registry, tmp_path, caplog) -> None:
         default_catalog_path = tmp_path / "catalog.json"

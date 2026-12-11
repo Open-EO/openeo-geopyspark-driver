@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import logging
 import os
 from pathlib import Path
 from typing import List, Optional, Union, Dict
@@ -15,6 +16,7 @@ from openeo_driver.util.auth import ClientCredentials
 from openeo_driver.utils import smart_bool
 
 from openeogeotrellis import get_backend_version
+from openeogeotrellis.config.job_option_tuning import JobOptionTuner, validate_disjoint_tuners
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.config.integrations.calrissian_config import CalrissianConfig
 
@@ -24,6 +26,8 @@ from openeogeotrellis.deploy import (
     build_gps_backend_deploy_metadata,
     find_geotrellis_jars,
 )
+
+_log = logging.getLogger(__name__)
 
 
 def _default_capabilities_deploy_metadata() -> dict:
@@ -111,6 +115,11 @@ class GpsBackendConfig(OpenEoBackendConfig):
     # `aggregate_spatial` with at most this number of polygons collects the result in memory
     # instead of writing files (0 disables).
     aggregate_spatial_in_memory_max_polygons: int = 0
+
+    # TODO: eliminate hardcoded VITO/Terrascope specific defaults?
+    shared_temp_parent_candidates: List[str] = attrs.Factory(
+        lambda: ["/data/projects/OpenEO/timeseries", "/shared_pod_volume"]
+    )
 
     setup_kerberos_auth: bool = not _is_kube_deploy
 
@@ -281,15 +290,24 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     default_max_executors: int = 100
 
-    # More small_job_* info here: https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104
-    # Empty dict disables (default). E.g. `{"max-executors": 5}`.
-    # On Kubernetes, keep max-executors >= minExecutors (2) of the SparkApplication.
-    small_job_options: dict = attrs.Factory(dict)
-    small_job_max_nodes: int = 5
-    small_job_max_estimated_input_pixel: float = 1_000_000
-    # Only collections that are very reliable can get the small_job_options.
-    # E.g. `["SENTINEL2_L2A", "COPERNICUS_30"]`.
-    small_job_included_collections: List[str] = attrs.Factory(list)
+    """
+    The default minimum number of executors for batch jobs (Spark dynamic allocation).
+    """
+    default_min_executors: int = 2
+
+    """
+    Automatic tuning of performance related job options (see `openeogeotrellis.job_option_tuning`).
+    Only the listed tuners are enabled (empty list: no tuning), each configured through its own settings
+    (see `openeogeotrellis.config.job_option_tuning`). Tuners must own disjoint job options.
+    Example: `tests/backend_config.py`.
+    """
+    job_option_tuners: List[JobOptionTuner] = attrs.field(factory=list, validator=validate_disjoint_tuners)
+
+    # Deprecated and ignored, replaced by `job_option_tuners`.
+    small_job_options: Optional[dict] = None
+    small_job_max_nodes: Optional[int] = None
+    small_job_max_estimated_input_pixel: Optional[float] = None
+    small_job_included_collections: Optional[List[str]] = None
 
     default_driver_memory: str = "8G"
 
@@ -328,21 +346,6 @@ class GpsBackendConfig(OpenEoBackendConfig):
     Can be overridden by the "retain_nodata_tiles" feature flag.
     """
     default_retain_nodata_tiles: bool = False
-
-    """
-    Default width and height (in pixels) of the parts in which a large Zarr output is computed when
-    the "zarr-sharding" job option is enabled.
-    Can be overridden per `save_result` with the "shard_size" format option.
-    It has to be a multiple of the chunk size of the output.
-    """
-    default_zarr_shard_size: int = 2048
-
-    """
-    Default number of parts of a Zarr output (see "zarr-sharding") that are computed at the same time.
-    Can be overridden with the "zarr-shard-parallelism" job option, up to `max_zarr_shard_parallelism`.
-    """
-    default_zarr_shard_parallelism: int = 2
-    max_zarr_shard_parallelism: int = 8
 
     job_dependencies_poll_interval_seconds: float = 60  # poll every x seconds
     job_dependencies_max_poll_delay_seconds: float = 60 * 60 * 24 * 7  # for a maximum delay of y seconds
@@ -470,6 +473,11 @@ class GpsBackendConfig(OpenEoBackendConfig):
     read_results_metadata_file_retry_settings: dict = attrs.Factory(lambda: dict(tries=1))  # fail immediately
 
     load_stac_deduplicate_items_default: Union[bool, dict] = False
+
+    # Default sar_backscatter `implementation_version` option: "1", "2" or "3"
+    sar_backscatter_default_implementation_version: str = attrs.field(
+        default="2", validator=attrs.validators.in_(["1", "2", "3"])
+    )
 
     credit_check: CreditCheck = AlwaysAllowCreditCheck()
 

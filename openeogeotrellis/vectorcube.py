@@ -23,9 +23,16 @@ from openeo_driver.save_result import AggregatePolygonResultCSV, JSONResult
 from openeo_driver.utils import EvalEnv
 
 from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup
-from openeogeotrellis.util.audience_logging import user_facing_log_context
+from openeo_driver.util.logging import user_code_log_context, user_facing_log_context
+from openeogeotrellis.utils import ensure_executor_logging
 
 _log = logging.getLogger(__name__)
+
+
+def _load_udf_module(udf: str) -> dict:
+    """Load UDF code (running its top-level statements), with user-facing logging."""
+    with user_code_log_context(_log, "run_udf: UDF failed"):
+        return openeo.udf.run_code.load_module_from_string(code=udf)
 
 
 class AggregateSpatialResultCSV(AggregatePolygonResultCSV, SupportsRunUdf):
@@ -46,8 +53,7 @@ class AggregateSpatialResultCSV(AggregatePolygonResultCSV, SupportsRunUdf):
         self._cleanup = DirectoryCleanup(csv_dir) if cleanup else None
 
     def supports_udf(self, udf: str, runtime:str="Python") -> bool:
-        with user_facing_log_context():
-            udf_globals = openeo.udf.run_code.load_module_from_string(code=udf)
+        udf_globals = _load_udf_module(udf)
         return any(
             name in udf_globals
             for name in [
@@ -58,8 +64,7 @@ class AggregateSpatialResultCSV(AggregatePolygonResultCSV, SupportsRunUdf):
 
     def run_udf(self, udf: str, *, runtime: str = "Python", context: Optional[dict] = None, env: EvalEnv):
         # TODO: leverage `runtime` argument?
-        with user_facing_log_context():
-            udf_globals = openeo.udf.run_code.load_module_from_string(code=udf)
+        udf_globals = _load_udf_module(udf)
 
         csv_paths = list(Path(self._csv_dir).glob("*.csv"))
         _log.info(
@@ -87,9 +92,11 @@ class AggregateSpatialResultCSV(AggregatePolygonResultCSV, SupportsRunUdf):
 
         id_index = columns.index("feature_index")
 
+        @ensure_executor_logging
         def map_timeseries_rows(id_bands: Tuple[str,List]):
 
-            result = callback(id_bands)
+            with user_code_log_context(_log, "run_udf: UDF failed"):
+                result = callback(id_bands)
             if isinstance(result,pd.Series):
                 result = pd.DataFrame(result).T
             else:

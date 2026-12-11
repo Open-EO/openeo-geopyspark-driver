@@ -13,11 +13,13 @@ from openeo_driver.config.load import exec_py_file
 from openeo_driver.server import build_backend_deploy_metadata
 
 import openeogeotrellis
+from openeo_driver.util.logging import DeveloperLogger
 
 _log = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(_log)
 
 
-def load_custom_processes(*, path: Optional[Path] = None, logger=_log, _name="custom_processes"):
+def load_custom_processes(*, path: Optional[Path] = None, logger=_dev_log, _name="custom_processes"):
     """Try loading optional `custom_processes` module"""
     # TODO: use backend_config instead of env var?
     path = path or os.environ.get("OPENEO_CUSTOM_PROCESSES")

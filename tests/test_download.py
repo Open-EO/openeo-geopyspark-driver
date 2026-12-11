@@ -1,10 +1,12 @@
 import json
+import zipfile
 from pathlib import Path
 from unittest import skip
 
 import dirty_equals
 import geopyspark as gps
 import pytest
+import zarr
 from openeo_driver.errors import ProcessParameterInvalidException
 import xarray as xr
 from openeo.metadata import Band
@@ -475,7 +477,7 @@ class TestDownload:
     def test_zarr(self, tmp_path, to_zip, expected_href_suffix, expected_type):
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
         file_path = str(tmp_path / "res.zarr")
-        items = imagecollection.write_assets(file_path, format="ZARR", format_options={"to_zip": to_zip})
+        items = imagecollection.write_assets(file_path, format="ZARR", format_options={"to_zip": to_zip, "batch_mode": True})
         item_id = _single_item_id(items)
         assert items == {
             item_id: {
@@ -502,54 +504,78 @@ class TestDownload:
             }
         }
         assert Path(file_path + ".zip").exists() == to_zip
-        ds = xr.open_zarr(file_path)
-        assert len(ds.variables) == 5
-        assert "band_one" in ds.variables
-        band1 = ds.band_one
-        assert len(band1.dims) == 3
-        assert band1.dims == ("time","y","x")
-        assert len(band1.attrs) == 2
+        ds = zarr.open_group(file_path, mode="r")
+        assert len(list(ds.array_keys())) == 5
+        assert "band_one" in ds
+        band1 = ds["band_one"]
+        assert len(band1.shape) == 3
+        assert tuple(band1.attrs["_ARRAY_DIMENSIONS"]) == ("time","y","x")
+        assert len(band1.attrs) == 3  # _CRS, extent and _ARRAY_DIMENSIONS
         assert "_CRS" in band1.attrs
         assert "wkt" in band1.attrs.get("_CRS")
         assert "extent" in band1.attrs
-        assert len(band1.extent) == 2
-        assert "spatial" in band1.extent
-        assert band1.extent.get("spatial").get("bbox") == [[0.0,0.0,4.0,4.0]]
-        assert "temporal" in band1.extent
-        assert band1.extent.get("temporal").get("interval") == [['2017-09-25T11:37:00Z', '2017-09-25T11:37:00Z']]
+        assert len(band1.attrs["extent"]) == 2
+        assert "spatial" in band1.attrs["extent"]
+        assert band1.attrs["extent"].get("spatial").get("bbox") == [[0.0,0.0,4.0,4.0]]
+        assert "temporal" in band1.attrs["extent"]
+        assert band1.attrs["extent"].get("temporal").get("interval") == [['2017-09-25T11:37:00Z', '2017-09-25T11:37:00Z']]
 
-        assert "band_two" in ds.variables
-        band2 = ds.band_two
-        assert len(band2.dims) == 3
-        assert band2.dims == ("time","y","x")
-        assert len(band2.attrs) == 2
+        assert "band_two" in ds
+        band2 = ds["band_two"]
+        assert len(band2.shape) == 3
+        assert tuple(band2.attrs["_ARRAY_DIMENSIONS"]) == ("time","y","x")
+        assert len(band2.attrs) == 3  # _CRS, extent and _ARRAY_DIMENSIONS
         assert "_CRS" in band2.attrs
         assert "wkt" in band2.attrs.get("_CRS")
         assert "extent" in band2.attrs
-        assert len(band2.extent) == 2
-        assert "spatial" in band2.extent
-        assert band2.extent.get("spatial").get("bbox") == [[0.0,0.0,4.0,4.0]]
-        assert "temporal" in band2.extent
-        assert band2.extent.get("temporal").get("interval") == [['2017-09-25T11:37:00Z', '2017-09-25T11:37:00Z']]
+        assert len(band2.attrs["extent"]) == 2
+        assert "spatial" in band2.attrs["extent"]
+        assert band2.attrs["extent"].get("spatial").get("bbox") == [[0.0,0.0,4.0,4.0]]
+        assert "temporal" in band2.attrs["extent"]
+        assert band2.attrs["extent"].get("temporal").get("interval") == [['2017-09-25T11:37:00Z', '2017-09-25T11:37:00Z']]
 
-        assert "x" in ds.variables
-        x = ds.x
-        assert x.dims == ("x",)
-        assert "y" in ds.variables
-        y = ds.y
-        assert y.dims == ("y",)
-        assert "time" in ds.variables
-        time = ds.time
-        assert time.dims == ("time",)
+        assert "x" in ds
+        x = ds["x"]
+        assert tuple(x.attrs["_ARRAY_DIMENSIONS"]) == ("x",)
+        assert "y" in ds
+        y = ds["y"]
+        assert tuple(y.attrs["_ARRAY_DIMENSIONS"]) == ("y",)
+        assert "time" in ds
+        time = ds["time"]
+        assert tuple(time.attrs["_ARRAY_DIMENSIONS"]) == ("time",)
 
         file_path_netcdf = str(tmp_path / "res.nc")
         imagecollection.write_assets(file_path_netcdf,format="NETCDF")
         ds_netcdf = xr.open_dataset(file_path_netcdf)
-        assert (ds_netcdf.t.data == ds.time.values).all()
-        assert (ds_netcdf.x.data == ds.x.values).all()
-        assert (ds_netcdf.y.data == ds.y.values).all()
-        assert (ds_netcdf.band_one.data==band1.data[0]).all()
-        assert (ds_netcdf.band_two.data == band2.data[0]).all()
+        assert (ds_netcdf.t.data == time[:].astype("datetime64[ms]")).all()  # time is stored as milliseconds since epoch
+        assert (ds_netcdf.x.data == x[:]).all()
+        assert (ds_netcdf.y.data == y[:]).all()
+        assert (ds_netcdf.band_one.data==band1[0]).all()
+        assert (ds_netcdf.band_two.data == band2[0]).all()
+
+        if to_zip:
+            assert Path(file_path + ".zip").exists()
+
+    def test_zarr_sync(self, tmp_path):
+        """Synchronous processing: target is an existing (placeholder) file, result must be a single zip file."""
+        input_layer = layer_with_two_bands_and_one_date()
+        cube = GeopysparkDataCube(pyramid=gps.Pyramid({0: input_layer}))
+        cube.metadata = cube.metadata.add_dimension("band_one", "band_one", "bands")
+        cube.metadata = cube.metadata.append_band(Band("band_two", "", ""))
+        file_path = tmp_path / "openeo-pydrvr-xyz.save_result.zarr"
+        file_path.touch()
+
+        res = cube.save_result(str(file_path), format="ZARR", format_options={"to_zip": False})
+
+        assert res == str(file_path) + ".zip"
+        assert zipfile.is_zipfile(res)
+        extract_dir = tmp_path / "extracted.zarr"
+        with zipfile.ZipFile(res) as zf:
+            zf.extractall(extract_dir)
+        ds = zarr.open_group(str(extract_dir), mode="r")
+        assert "band_one" in ds
+        assert "band_two" in ds
+        assert tuple(ds["band_one"].attrs["_ARRAY_DIMENSIONS"]) == ("time", "y", "x")
 
     def test_write_assets_png(self, tmp_path):
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
