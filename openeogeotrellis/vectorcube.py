@@ -5,19 +5,16 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Optional, Callable, List, Tuple, Union
+from typing import Optional, Callable, List, Tuple
 
-import numpy as np
 import pandas
 import pandas as pd
 import pyspark.sql
 from pyspark.sql import SparkSession
-from shapely.geometry import GeometryCollection
-from shapely.geometry.base import BaseGeometry
 
 import openeo.udf
 import openeo.udf.run_code
-from openeo_driver.datacube import DriverVectorCube, SupportsRunUdf
+from openeo_driver.datacube import SupportsRunUdf
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import AggregatePolygonResultCSV, JSONResult
 from openeo_driver.utils import EvalEnv
@@ -255,59 +252,6 @@ class AggregateSpatialResultCSV(AggregatePolygonResultCSV, SupportsRunUdf):
         return callback
 
 
-def _timeseries_from_dataframe(
-    df: pd.DataFrame, regions: Union[GeometryCollection, DriverVectorCube, BaseGeometry]
-) -> Tuple[dict, list]:
-    """
-    Build the `{timestamp: [[band values] for each region]}` timeseries structure (and the `raster:bands` statistics)
-    of an `aggregate_spatial` result from a dataframe with `feature_index`, `date` and band columns.
-    Same as `AggregatePolygonResultCSV.get_data`, but without reading CSV files.
-    """
-    # TODO: add a hook for the dataframe to `AggregatePolygonResultCSV` in openeo-python-driver instead of copying this
-    features = df.feature_index.unique()
-    # Integer indices: int64 when read from CSV, int32 when the JVM wrote them (as `IntegerType`) to Parquet or collected them in memory.
-    if pd.api.types.is_integer_dtype(features.dtype):
-        if isinstance(regions, DriverVectorCube):
-            amount_of_regions = len(regions.get_geometries())
-        elif isinstance(regions, str):
-            raise ValueError(f"regions as str (path) is no longer supported: {regions!r}")
-        elif isinstance(regions, GeometryCollection):
-            amount_of_regions = len(regions.geoms)
-        else:
-            _log.warning("Using polygon with largest index to estimate how many input polygons there where.")
-            amount_of_regions = features.max() + 1
-        features = np.arange(0, amount_of_regions)
-    else:
-        features.sort()
-
-    def _flatten_df(df):
-        df.index = df.feature_index
-        df = df.reindex(features)
-        return df.drop(columns="feature_index").values.tolist()
-
-    data = {
-        pd.to_datetime(date).tz_convert("UTC").strftime("%Y-%m-%dT%XZ"): _flatten_df(
-            df[df.date == date].drop(columns="date")
-        )
-        for date in df.date.unique()
-    }
-
-    def stats(band):
-        series = df[band]
-        return {
-            "statistics": {
-                "mean": series.mean(),
-                "minimum": series.min(),
-                "maximum": series.max(),
-                "stddev": series.std(),
-                "valid_percent": (100.0 * len(series.dropna()) / len(series)) if len(series) else None,
-            }
-        }
-
-    # TODO #298 `raster:bands>statistics` has moved to common STAC in raster extension 2.0.0
-    return data, [stats(b) for b in df.columns[2:].values]
-
-
 class _AggregateSpatialResultFromDataFrame(AggregateSpatialResultCSV):
     """
     `aggregate_spatial` result (with time dimension) that is not available as CSV file(s) in the first place
@@ -335,13 +279,6 @@ class _AggregateSpatialResultFromDataFrame(AggregateSpatialResultCSV):
         if not self._csv_generated:
             self._write_csv()
             self._csv_generated = True
-
-    def get_data(self):
-        if self.data is None:
-            self.data, self.raster_bands = _timeseries_from_dataframe(self._stats_dataframe(), self._regions)
-        if self.is_format("covjson", "coveragejson"):
-            return self.to_covjson()
-        return self.data
 
     def to_csv(self, destination=None):
         self._ensure_csv()

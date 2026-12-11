@@ -5,18 +5,14 @@ import shutil
 import tempfile
 from typing import List, Optional, Union
 
-import geopandas as gpd
 import geopyspark as gps
 import pandas as pd
 import pyspark.sql
 from pyspark.mllib.regression import LabeledPoint
 from pyspark.mllib.tree import RandomForest
-from shapely.geometry import GeometryCollection
-from shapely.geometry.base import BaseGeometry
 
-from openeo_driver.datacube import DriverVectorCube
 from openeo_driver.errors import OpenEOApiException, ProcessParameterInvalidException
-from openeo_driver.save_result import AggregatePolygonSpatialResult, clean_parquet_column_name, get_temp_file
+from openeo_driver.save_result import AggregatePolygonSpatialResult
 from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup
 from openeogeotrellis.ml.geopysparkrandomforestmodel import GeopySparkRandomForestModel
 from openeogeotrellis.ml.geopysparkcatboostmodel import GeopySparkCatBoostModel
@@ -41,48 +37,6 @@ class AggregateSpatialVectorCube(AggregatePolygonSpatialResult):
         """
         super().__init__(csv_dir, regions=regions, metadata=metadata, **kwargs)
         self._cleanup = DirectoryCleanup(csv_dir) if cleanup else None
-
-    def _stats_dataframe(self) -> pd.DataFrame:
-        """The aggregated statistics: one row per feature, identified by the `feature_index` column."""
-        return pd.read_csv(self._csv_path())
-
-    # The three methods below only differ from `AggregatePolygonSpatialResult` in reading the statistics
-    # through `_stats_dataframe()` instead of always reading the CSV file,
-    # so that Parquet and in-memory results do not need a CSV round trip.
-    # TODO: add the `_stats_dataframe` hook to `AggregatePolygonSpatialResult` in openeo-python-driver instead
-
-    def prepare_for_json(self) -> List[List[float]]:
-        return self._band_values_by_geometry(self._stats_dataframe())
-
-    def to_geoparquet(self, destination: Optional[str] = None) -> str:
-        filename = destination or get_temp_file(suffix=".parquet")
-
-        if not isinstance(self._regions, DriverVectorCube):
-            raise NotImplementedError(type(self._regions))
-
-        gdf = self._regions._geometries.copy()
-        gdf["feature_index"] = gdf.index
-        stats = self._stats_dataframe()
-
-        (
-            gdf.join(stats.set_index("feature_index"), on="feature_index")
-            .rename(columns=clean_parquet_column_name)
-            .to_parquet(filename)
-        )
-        return filename
-
-    def _get_geodataframe(self) -> gpd.GeoDataFrame:
-        if isinstance(self._regions, DriverVectorCube):
-            gdf = gpd.GeoDataFrame(geometry=self._regions.get_geometries())
-        elif isinstance(self._regions, GeometryCollection):
-            gdf = gpd.GeoDataFrame(geometry=list(self._regions.geoms))
-        elif isinstance(self._regions, BaseGeometry):
-            gdf = gpd.GeoDataFrame(geometry=[self._regions])
-        else:
-            raise NotImplementedError
-        gdf["feature_index"] = gdf.index
-        gdf = gdf.join(self._stats_dataframe().set_index("feature_index"), on="feature_index")
-        return gdf.drop(columns=["feature_index"])
 
     @classmethod
     def _check_features_and_labels(cls, features: List[List[float]], labels: List[int]):
