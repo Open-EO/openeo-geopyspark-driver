@@ -23,6 +23,10 @@ without compromising stable operations.
 - `apply_neighborhood` with a UDF: support temporal window sizes such as `P10D`, `P1M` or `P1Y` (e.g. one UDF call per calendar month),
   optionally with a temporal `overlap` that gives the UDF extra context. Supported for the `Python` and `Python-Jep` runtimes. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 - `apply_neighborhood` with a UDF and temporal `size` `P1D`: with sub-daily data, the UDF now gets all observations of a day together. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
+- New experimental job option `sharding` (with `shard-parallelism`, and the `shard_size` format option of `save_result`):
+  a batch job with a single `save_result` to Zarr computes and writes the output in separate parts ("shards"),
+  each by its own Spark job, to limit the resources needed at the same time. Other jobs use the normal processing.
+  The shard planning is independent of the output format. See [docs/job_options.md](docs/job_options.md). [#2009](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2009), part of [#1842](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1842)
 
 ## 0.74.0
 
