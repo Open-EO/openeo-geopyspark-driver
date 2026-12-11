@@ -125,6 +125,7 @@ from openeogeotrellis.integrations.s3proxy.asset_urls import PresignedS3AssetUrl
 from openeogeotrellis.integrations.s3proxy.exceptions import ProxyException, S3ProxyUnsupportedBucketType
 from openeogeotrellis.integrations.s3proxy.s3_shared_context import presign_s3_urls_for_internal_usage
 from openeogeotrellis.integrations.job_storage import get_job_storage, get_results_metadata_key, JobStorage
+from openeogeotrellis.integrations import openeo_geopyspark_driver_code_ref as code_ref
 from openeogeotrellis.integrations.stac import ResilientStacIO
 from openeogeotrellis.integrations.traefik import Traefik
 from openeogeotrellis.integrations.yarn_jobrunner import YARNBatchJobRunner
@@ -2127,6 +2128,12 @@ class GpsBatchJobs(backend.BatchJobs):
                 eodata_mount=eodata_mount,
                 archives=",".join(archives),
                 py_files=py_files,
+                deps_py_files=code_ref.k8s_py_files(
+                    options.openeo_geopyspark_driver_code_ref,
+                    job_storage=job_storage,
+                    job_work_dir=job_work_dir,
+                    log=log,
+                ),
                 logging_threshold=options.log_level,
                 mount_tmp=mount_tmp,
                 use_pvc=use_pvc,

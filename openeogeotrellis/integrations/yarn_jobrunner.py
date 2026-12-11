@@ -22,6 +22,7 @@ import openeogeotrellis.integrations.freeipa
 from openeo_driver.views import OPENEO_API_VERSION_DEFAULT
 from openeogeotrellis import sentinel_hub
 from openeogeotrellis.config import get_backend_config
+from openeogeotrellis.integrations import openeo_geopyspark_driver_code_ref as code_ref
 from openeogeotrellis.job_options import JOB_OPTION_DISABLE, JobOptions
 from openeogeotrellis.udf import UDF_PYTHON_DEPENDENCIES_ARCHIVE_NAME, UDF_PYTHON_DEPENDENCIES_FOLDER_NAME
 from openeogeotrellis.udf.udf_runtime_images import UdfRuntimeImageRepository
@@ -514,7 +515,12 @@ class YARNBatchJobRunner:
                 queue=queue,
                 profile=profile,
                 dependencies=self.serialize_dependencies(job_info=job_info),
-                py_files=self.get_submit_py_files(log=log) + extra_py_files,
+                py_files=code_ref.yarn_py_files(
+                    options.openeo_geopyspark_driver_code_ref,
+                    py_files=self.get_submit_py_files(log=log) + extra_py_files,
+                    job_work_dir=job_work_dir,
+                    log=log,
+                ),
                 max_executors=str(options.max_executors),
                 user_id=user_id,
                 batch_job_id=job_id,
