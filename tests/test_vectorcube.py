@@ -15,6 +15,7 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 import xarray
+from geopandas.testing import assert_geodataframe_equal
 from geopyspark import Bounds, LayerType, TiledRasterLayer
 from openeo_driver.datacube import DriverDataCube, DriverVectorCube
 from openeo_driver.errors import OpenEOApiException
@@ -314,6 +315,31 @@ def test_raster_to_vector_and_apply_udf(imagecollection_with_two_bands_and_three
     assert all(vectorcube_udf_applied.get_geometries() == vectorcube.get_geometries())
 
 
+@pytest.mark.parametrize("index_dtype", ["int32", "int64"])
+def test_aggregate_spatial_result_parquet_missing_region(tmp_path, index_dtype):
+    import pandas as pd
+    from shapely.geometry import GeometryCollection, box
+
+    regions = GeometryCollection([box(0, 0, 1, 1), box(1, 1, 2, 2), box(2, 2, 3, 3)])
+    df = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2017-01-01", "2017-01-01"], utc=True),
+            "feature_index": pd.Series([0, 2], dtype=index_dtype),
+            "band_0": [1.0, 3.0],
+        }
+    )
+    parquet_dir = tmp_path / "parquet"
+    parquet_dir.mkdir()
+    df.to_parquet(parquet_dir / "part-0.parquet")
+
+    actual = AggregateSpatialResultParquet(str(parquet_dir), regions=regions)
+    # The region without any data (index 1) is padded, so values stay aligned with the geometries
+    data = actual.get_data()
+    assert list(data) == ["2017-01-01T00:00:00Z"]
+    values = [row[0] for row in data["2017-01-01T00:00:00Z"]]
+    assert values[0] == 1.0 and np.isnan(values[1]) and values[2] == 3.0
+
+
 def test_aggregate_spatial_result_parquet_matches_csv(tmp_path):
     import pandas as pd
     from shapely.geometry import GeometryCollection, box
@@ -476,37 +502,267 @@ def _in_memory_dataframe(monkeypatch, df):
     monkeypatch.setattr("pyspark.sql.SparkSession.builder", MagicMock())
 
 
-@pytest.mark.parametrize("result_class", [AggregateSpatialResultInMemory, AggregateSpatialVectorCubeInMemory])
-def test_aggregate_spatial_in_memory_result_removes_its_temp_dir(monkeypatch, result_class):
+@pytest.mark.parametrize(
+    ["result_class", "write_csv"],
+    [
+        (AggregateSpatialResultInMemory, lambda result: result.to_csv()),
+        (AggregateSpatialVectorCubeInMemory, lambda result: result._csv_path()),
+    ],
+)
+def test_aggregate_spatial_in_memory_result_removes_its_temp_dir(monkeypatch, result_class, write_csv):
     import pandas as pd
 
     _in_memory_dataframe(monkeypatch, pd.DataFrame({"feature_index": [0, 1], "band_0": [1.0, 2.0]}))
 
     result = result_class(MagicMock(), regions=_regions())
     directory = Path(result._csv_dir)
-    assert (directory / "in_memory.csv").exists()
+    assert directory.exists()
+    # the lazily written CSV also ends up in (and is removed with) the temp dir
+    assert Path(write_csv(result)).parent == directory
 
     del result
     gc.collect()
     assert not directory.exists()
 
 
-@pytest.mark.parametrize("result_class", [AggregateSpatialResultInMemory, AggregateSpatialVectorCubeInMemory])
-def test_aggregate_spatial_in_memory_result_removes_temp_dir_when_writing_fails(monkeypatch, tmp_path, result_class):
+@pytest.mark.parametrize(
+    ["result_class", "write_csv"],
+    [
+        (AggregateSpatialResultInMemory, lambda result: result.to_csv()),
+        (AggregateSpatialVectorCubeInMemory, lambda result: result._csv_path()),
+    ],
+)
+def test_aggregate_spatial_in_memory_result_removes_temp_dir_when_writing_fails(
+    monkeypatch, tmp_path, result_class, write_csv
+):
     import pandas as pd
 
     df = MagicMock(spec=pd.DataFrame)
     df.columns = []
-    df.to_csv.side_effect = OSError("disk full")
+
+    def disk_full(*args, **kwargs):
+        # raise a fresh exception: a stored exception instance would keep the traceback (and the result) alive
+        raise OSError("disk full")
+
+    df.to_csv.side_effect = disk_full
     _in_memory_dataframe(monkeypatch, df)
     temp_root = tmp_path / "tmp"
     temp_root.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
 
+    result = result_class(MagicMock(), regions=_regions())
     with pytest.raises(OSError, match="disk full"):
-        result_class(MagicMock(), regions=_regions())
+        write_csv(result)
 
+    del result
+    gc.collect()
     assert list(temp_root.iterdir()) == []
+
+
+def _spatial_stats_dataframe(num_features: int):
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "feature_index": list(reversed(range(num_features))),
+            "red(mean)": [float(i) for i in reversed(range(num_features))],
+            "nir": [10.0 + i for i in reversed(range(num_features))],
+        }
+    )
+
+
+def _spatial_result_variants(tmp_path, monkeypatch, vector_cube):
+    """The same statistics as CSV, Parquet and in-memory `aggregate_spatial` result."""
+    df = _spatial_stats_dataframe(len(vector_cube.get_geometries()))
+    csv_dir = tmp_path / "csv"
+    csv_dir.mkdir()
+    df.to_csv(csv_dir / "part-0.csv", index=False)
+    parquet_dir = tmp_path / "parquet"
+    parquet_dir.mkdir()
+    df.to_parquet(parquet_dir / "part-0.parquet")
+    _in_memory_dataframe(monkeypatch, df)
+    return {
+        "csv": AggregateSpatialVectorCube(str(csv_dir), regions=vector_cube),
+        "parquet": AggregateSpatialVectorCubeParquet(str(parquet_dir), regions=vector_cube),
+        "in_memory": AggregateSpatialVectorCubeInMemory(MagicMock(), regions=vector_cube),
+    }
+
+
+def _csv_files(directory) -> list:
+    return sorted(Path(directory).glob("*.csv"))
+
+
+def test_aggregate_spatial_vector_cube_parquet_and_in_memory_equal_csv_conversions(tmp_path, monkeypatch):
+    vector_cube = _feature_collection_vector_cube()
+    results = _spatial_result_variants(tmp_path, monkeypatch, vector_cube)
+
+    expected_json = results["csv"].prepare_for_json()
+    expected_geoparquet = gpd.read_parquet(results["csv"].to_geoparquet(str(tmp_path / "csv.parquet")))
+    expected_geodataframe = results["csv"]._get_geodataframe()
+    for name in ["parquet", "in_memory"]:
+        result = results[name]
+        assert result.prepare_for_json() == expected_json
+        geoparquet = gpd.read_parquet(result.to_geoparquet(str(tmp_path / f"{name}.parquet")))
+        assert_geodataframe_equal(geoparquet, expected_geoparquet)
+        assert_geodataframe_equal(result._get_geodataframe(), expected_geodataframe)
+        expected_cube = results["csv"].to_driver_vector_cube()
+        assert result.to_driver_vector_cube().get_bounding_box() == expected_cube.get_bounding_box()
+
+
+def test_aggregate_spatial_vector_cube_parquet_does_not_convert_to_csv_unless_requested(tmp_path, monkeypatch):
+    vector_cube = _feature_collection_vector_cube()
+    result = _spatial_result_variants(tmp_path, monkeypatch, vector_cube)["parquet"]
+
+    result.prepare_for_json()
+    result.to_geoparquet(str(tmp_path / "out.parquet"))
+    result._get_geodataframe()
+    assert _csv_files(result._csv_dir) == []
+
+    csv_path = Path(result._csv_path())
+    assert _csv_files(result._csv_dir) == [csv_path]
+    assert result._csv_path() == str(csv_path)
+
+
+def test_aggregate_spatial_vector_cube_parquet_without_output_raises_empty_result(tmp_path):
+    parquet_dir = tmp_path / "parquet"
+    parquet_dir.mkdir()
+    result = AggregateSpatialVectorCubeParquet(str(parquet_dir), regions=_regions())
+
+    with pytest.raises(OpenEOApiException, match="did not generate any output"):
+        result.prepare_for_json()
+
+
+def test_aggregate_spatial_vector_cube_in_memory_does_not_write_csv_unless_requested(tmp_path, monkeypatch):
+    vector_cube = _feature_collection_vector_cube()
+    result = _spatial_result_variants(tmp_path, monkeypatch, vector_cube)["in_memory"]
+
+    # repeated conversions keep working: the in-memory data is not modified by them
+    assert result.prepare_for_json() == result.prepare_for_json()
+    result.to_geoparquet(str(tmp_path / "out.parquet"))
+    result._get_geodataframe()
+    assert _csv_files(result._csv_dir) == []
+
+    csv_path = Path(result._csv_path())
+    assert _csv_files(result._csv_dir) == [csv_path]
+    assert result._csv_path() == str(csv_path)
+
+
+@pytest.mark.parametrize("variant", ["parquet", "in_memory"])
+def test_aggregate_spatial_vector_cube_csv_response_matches_csv_result(tmp_path, monkeypatch, variant):
+    vector_cube = _feature_collection_vector_cube()
+    results = _spatial_result_variants(tmp_path, monkeypatch, vector_cube)
+
+    with flask.Flask(__name__).test_request_context():
+        expected = b"".join(results["csv"].with_format("CSV").create_flask_response().response)
+        actual = b"".join(results[variant].with_format("CSV").create_flask_response().response)
+    assert actual == expected
+
+
+def _temporal_stats_dataframe(num_features: int):
+    import pandas as pd
+
+    dates = pd.to_datetime(["2017-01-01", "2017-01-15"], utc=True)
+    return pd.DataFrame(
+        {
+            "date": [date for date in dates for _ in range(num_features)],
+            "feature_index": list(range(num_features)) * len(dates),
+            "red": [float(i) for i in range(len(dates) * num_features)],
+            "nir": [100.0 + i for i in range(len(dates) * num_features)],
+        }
+    )
+
+
+def _temporal_result_variants(tmp_path, monkeypatch, vector_cube, df=None):
+    """The same statistics as CSV, Parquet and in-memory `aggregate_spatial` result (with time dimension)."""
+    if df is None:
+        df = _temporal_stats_dataframe(len(vector_cube.get_geometries()))
+    csv_dir = tmp_path / "csv"
+    csv_dir.mkdir()
+    # the date format written by the JVM
+    df.assign(date=df["date"].dt.strftime("%Y-%m-%dT%H:%M:%S.000+00:00")).to_csv(csv_dir / "part-0.csv", index=False)
+    parquet_dir = tmp_path / "parquet"
+    parquet_dir.mkdir()
+    df.to_parquet(parquet_dir / "part-0.parquet")
+    _in_memory_dataframe(monkeypatch, df.copy())
+    return {
+        "csv": AggregateSpatialResultCSV(str(csv_dir), regions=vector_cube),
+        "parquet": AggregateSpatialResultParquet(str(parquet_dir), regions=vector_cube),
+        "in_memory": AggregateSpatialResultInMemory(MagicMock(), regions=vector_cube),
+    }
+
+
+@pytest.mark.parametrize("variant", ["parquet", "in_memory"])
+def test_aggregate_spatial_result_parquet_and_in_memory_equal_csv_conversions(tmp_path, monkeypatch, variant):
+    vector_cube = _feature_collection_vector_cube()
+    results = _temporal_result_variants(tmp_path, monkeypatch, vector_cube)
+    expected, actual = results["csv"], results[variant]
+
+    assert actual.get_data() == expected.get_data()
+    assert len(actual.get_data()) == 2
+    assert actual.raster_bands == expected.raster_bands
+    assert actual.to_covjson() == expected.to_covjson()
+    assert actual.prepare_for_json() == expected.prepare_for_json()
+
+    expected_geoparquet = gpd.read_parquet(expected.to_geoparquet(str(tmp_path / "expected.parquet")))
+    geoparquet = gpd.read_parquet(actual.to_geoparquet(str(tmp_path / "actual.parquet")))
+    assert_geodataframe_equal(geoparquet, expected_geoparquet)
+
+    xarray.testing.assert_equal(
+        xarray.open_dataset(actual.to_netcdf(str(tmp_path / "actual.nc"))),
+        xarray.open_dataset(expected.to_netcdf(str(tmp_path / "expected.nc"))),
+    )
+    xarray.testing.assert_equal(
+        actual.to_driver_vector_cube().get_cube(), expected.to_driver_vector_cube().get_cube()
+    )
+
+
+@pytest.mark.parametrize("variant", ["parquet", "in_memory"])
+def test_aggregate_spatial_result_parquet_and_in_memory_do_not_write_csv_unless_requested(
+    tmp_path, monkeypatch, variant
+):
+    vector_cube = _feature_collection_vector_cube()
+    result = _temporal_result_variants(tmp_path, monkeypatch, vector_cube)[variant]
+
+    result.get_data()
+    result.prepare_for_json()
+    result.to_covjson()
+    result.to_geoparquet(str(tmp_path / "out.parquet"))
+    result.to_netcdf(str(tmp_path / "out.nc"))
+    result.to_driver_vector_cube()
+    assert _csv_files(result._csv_dir) == []
+
+    csv_path = Path(result.to_csv())
+    assert _csv_files(result._csv_dir) == [csv_path]
+    assert csv_path.read_text().splitlines()[0] == "date,feature_index,red,nir"
+    # generated once
+    assert Path(result.to_csv()) == csv_path
+    assert _csv_files(result._csv_dir) == [csv_path]
+
+
+def test_aggregate_spatial_result_parquet_without_output(tmp_path):
+    parquet_dir = tmp_path / "parquet"
+    parquet_dir.mkdir()
+    result = AggregateSpatialResultParquet(str(parquet_dir), regions=_regions())
+
+    with pytest.raises(OpenEOApiException, match="did not generate any output"):
+        result.get_data()
+    assert result.to_csv() is None
+
+
+@pytest.mark.parametrize("variant", ["parquet", "in_memory"])
+def test_aggregate_spatial_result_parquet_and_in_memory_empty_dataframe(tmp_path, monkeypatch, variant):
+    import pandas as pd
+
+    df = pd.DataFrame(
+        {
+            "date": pd.Series([], dtype="datetime64[ns, UTC]"),
+            "feature_index": pd.Series([], dtype="int64"),
+            "band_0": pd.Series([], dtype="float64"),
+        }
+    )
+    result = _temporal_result_variants(tmp_path, monkeypatch, _regions(), df=df)[variant]
+
+    assert result.get_data() == {}
 
 
 def test_zonal_statistics_spatial_parquet_output(imagecollection_with_two_bands_spatial_only, monkeypatch):
@@ -605,15 +861,6 @@ def test_zonal_statistics_wkt_default_still_csv(imagecollection_with_two_bands_a
     assert len(jvm_adapter.compute_generic_timeseries_from_datacube.call_args.args) == 5
 
 
-def _skip_without_spatial_output_options_jar():
-    from openeogeotrellis.utils import get_jvm
-
-    loader = get_jvm().java.lang.Thread.currentThread().getContextClassLoader()
-    adapter_class = loader.loadClass("org.openeo.geotrellis.ComputeStatsGeotrellisAdapter")
-    if "compute_generic_timeseries_dataframe_from_spatial_datacube" not in [m.getName() for m in adapter_class.getMethods()]:
-        pytest.skip("geotrellis-extensions jar without spatial aggregate_spatial output options (#969)")
-
-
 @pytest.mark.parametrize(
     ["config", "expected_type"],
     [
@@ -626,7 +873,6 @@ def test_aggregate_spatial_vector_cube_output_options_with_jvm(
 ):
     from openeogeotrellis.testing import gps_config_overrides
 
-    _skip_without_spatial_output_options_jar()
     cube = imagecollection_with_two_bands_spatial_only
     vector_cube = _feature_collection_vector_cube()
 
@@ -648,7 +894,6 @@ def test_aggregate_spatial_vector_cube_distributed_output_with_jvm(
 ):
     from openeogeotrellis.testing import gps_config_overrides
 
-    _skip_without_spatial_output_options_jar()
     cube = imagecollection_with_two_bands_spatial_only
     vector_cube = _feature_collection_vector_cube()
 

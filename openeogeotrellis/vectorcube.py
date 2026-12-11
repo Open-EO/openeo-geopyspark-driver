@@ -15,6 +15,7 @@ from pyspark.sql import SparkSession
 import openeo.udf
 import openeo.udf.run_code
 from openeo_driver.datacube import SupportsRunUdf
+from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import AggregatePolygonResultCSV, JSONResult
 from openeo_driver.utils import EvalEnv
 
@@ -251,60 +252,97 @@ class AggregateSpatialResultCSV(AggregatePolygonResultCSV, SupportsRunUdf):
         return callback
 
 
-class AggregateSpatialResultParquet(AggregateSpatialResultCSV):
+class _AggregateSpatialResultFromDataFrame(AggregateSpatialResultCSV):
     """
-    `aggregate_spatial` result (with time dimension) written as Parquet by the JVM.
+    `aggregate_spatial` result (with time dimension) that is not available as CSV file(s) in the first place
+    (written as Parquet by the JVM, or collected in memory).
 
-    The Parquet files are converted once to a CSV file in the same directory,
-    so all CSV based functionality (data access, save_result, run_udf) is reused.
+    The data access (`get_data` and everything built on it: JSON, netCDF, GeoParquet, CovJSON, vector cube)
+    uses the dataframe directly, without a CSV round trip.
+    A CSV file is only generated (once, in the result directory) for the consumers that need one:
+    `to_csv` (CSV output) and `run_udf`.
     """
 
-    def __init__(self, parquet_dir, regions, metadata=None, *, cleanup: bool = False):
-        super().__init__(parquet_dir, regions=regions, metadata=metadata, cleanup=cleanup)
-        self._converted = False
+    def __init__(self, csv_dir, regions, metadata=None, *, cleanup: bool = False):
+        super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=cleanup)
+        self._csv_generated = False
 
-    def _convert_to_csv(self):
-        if self._converted:
-            return
-        parquet_paths = sorted(glob.glob(os.path.join(self._csv_dir, "*.parquet")))
-        _log.info(f"{type(self).__name__}: converting {len(parquet_paths)} parquet file(s) in {self._csv_dir}")
-        if parquet_paths:
-            df = pd.concat(map(pd.read_parquet, parquet_paths))
-            if "date" in df.columns:
-                df["date"] = pd.to_datetime(df["date"], utc=True)
-            df.to_csv(os.path.join(self._csv_dir, "converted.csv"), index=False)
-        self._converted = True
+    def _stats_dataframe(self) -> pd.DataFrame:
+        """The aggregated statistics (`feature_index`, `date` and band columns). Callers must not modify it."""
+        raise NotImplementedError
 
-    def get_data(self):
-        self._convert_to_csv()
-        return super().get_data()
+    def _write_csv(self):
+        """Write the statistics as CSV file in `self._csv_dir`."""
+        raise NotImplementedError
+
+    def _ensure_csv(self):
+        if not self._csv_generated:
+            self._write_csv()
+            self._csv_generated = True
 
     def to_csv(self, destination=None):
-        self._convert_to_csv()
+        self._ensure_csv()
         return super().to_csv(destination)
 
     def run_udf(self, udf: str, *, runtime: str = "Python", context: Optional[dict] = None, env: EvalEnv):
-        self._convert_to_csv()
+        self._ensure_csv()
         return super().run_udf(udf, runtime=runtime, context=context, env=env)
 
 
-class AggregateSpatialResultInMemory(AggregateSpatialResultCSV):
+def _with_utc_dates(df: pd.DataFrame) -> pd.DataFrame:
+    if "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"], utc=True)
+    return df
+
+
+class AggregateSpatialResultParquet(_AggregateSpatialResultFromDataFrame):
+    """
+    `aggregate_spatial` result (with time dimension) written as Parquet by the JVM.
+
+    The Parquet file(s) are read directly. A CSV file is only generated when the result is requested as CSV
+    (or for `run_udf`).
+    """
+
+    def _parquet_paths(self) -> List[str]:
+        return sorted(glob.glob(os.path.join(self._csv_dir, "*.parquet")))
+
+    def _stats_dataframe(self) -> pd.DataFrame:
+        parquet_paths = self._parquet_paths()
+        if not parquet_paths:
+            raise OpenEOApiException(
+                status_code=500,
+                code="EmptyResult",
+                message="aggregate_spatial did not generate any output,"
+                f" intermediate output path on the server: {self._csv_dir}",
+            )
+        _log.info(f"{type(self).__name__}: reading {len(parquet_paths)} parquet file(s) in {self._csv_dir}")
+        return _with_utc_dates(pd.concat(map(pd.read_parquet, parquet_paths)))
+
+    def _write_csv(self):
+        if self._parquet_paths():
+            self._stats_dataframe().to_csv(os.path.join(self._csv_dir, "converted.csv"), index=False)
+
+
+class AggregateSpatialResultInMemory(_AggregateSpatialResultFromDataFrame):
     """
     `aggregate_spatial` result (with time dimension) collected in memory from a (small) JVM DataFrame.
 
-    The data is written to a driver-local temp CSV file (not on a shared volume),
-    so all CSV based functionality (data access, save_result, run_udf) is reused.
+    The data stays in memory. A CSV file is only written (once, to a driver-local temp directory,
+    not on a shared volume) when the result is requested as CSV (or for `run_udf`).
     """
 
     def __init__(self, jdf, regions, metadata=None):
         # `toPandas` collects the (small) result in the driver.
-        df = pyspark.sql.DataFrame(jdf, SparkSession.builder.getOrCreate()).toPandas()
-        if "date" in df.columns:
-            df["date"] = pd.to_datetime(df["date"], utc=True)
+        self._df = _with_utc_dates(pyspark.sql.DataFrame(jdf, SparkSession.builder.getOrCreate()).toPandas())
         csv_dir = tempfile.mkdtemp(prefix="aggregate_spatial_in_memory_")
         try:
-            df.to_csv(os.path.join(csv_dir, "in_memory.csv"), index=False)
+            super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True)
         except BaseException:
             shutil.rmtree(csv_dir, ignore_errors=True)
             raise
-        super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True)
+
+    def _stats_dataframe(self) -> pd.DataFrame:
+        return self._df
+
+    def _write_csv(self):
+        self._df.to_csv(os.path.join(self._csv_dir, "in_memory.csv"), index=False)
