@@ -438,6 +438,74 @@ def test_apply_neighborhood_udf_temporal_overlap_invalid(
         )
 
 
+@pytest.mark.parametrize("runtime", ["Python", "Python-Jep"])
+def test_apply_neighborhood_udf_temporal_windows_after_reducing_time(
+    imagecollection_with_two_bands_and_three_dates, runtime
+):
+    # Reducing the full time dimension labels the result with 2020-01-01, outside the time range of the layer metadata
+    reduced = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS_REDUCE, runtime=runtime),
+        size=_temporal_size(None),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(reduced) == {datetime.datetime(2020, 1, 1): {3}}
+    result = reduced.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS, runtime=runtime),
+        size=_temporal_size("P1M"),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == {datetime.datetime(2020, 1, 1): {1}}
+
+
+# UDF that shifts the labels by 60 days, beyond the time range of the layer metadata.
+UDF_SHIFT_DATES = """
+import pandas
+from openeo.udf import XarrayDataCube
+
+def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
+    array = cube.get_array()
+    return XarrayDataCube(array.assign_coords(t=pandas.DatetimeIndex(array.t.values) + pandas.Timedelta(days=60)))
+"""
+
+
+@pytest.mark.parametrize(
+    ["temporal_overlap", "expected_counts"],
+    [
+        # Shifted dates: 2017-11-24T11:37, 2017-11-29T00:37, 2017-12-24T11:37
+        (None, (2, 2, 1)),
+        # Window 2017-12 with overlap: [2017-11-26, 2018-01-06)
+        ("P5D", (2, 2, 2)),
+    ],
+)
+@pytest.mark.parametrize("runtime", ["Python", "Python-Jep"])
+def test_apply_neighborhood_udf_temporal_windows_after_shifting_dates(
+    imagecollection_with_two_bands_and_three_dates, temporal_overlap, expected_counts, runtime
+):
+    shifted = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
+        process=_udf_callback(UDF_SHIFT_DATES, runtime=runtime),
+        size=_temporal_size(None),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    result = shifted.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS, runtime=runtime),
+        size=_temporal_size("P1M"),
+        overlap=_temporal_overlap(temporal_overlap),
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 11, 24, 11, 37): {expected_counts[0]},
+        datetime.datetime(2017, 11, 29, 0, 37): {expected_counts[1]},
+        datetime.datetime(2017, 12, 24, 11, 37): {expected_counts[2]},
+    }
+
+
 def _cube_with_instants(instants: List[datetime.datetime]):
     """Cube with 2 bands of ones on 2x2 spatial keys, for each of the given (UTC) instants."""
     import geopyspark as gps

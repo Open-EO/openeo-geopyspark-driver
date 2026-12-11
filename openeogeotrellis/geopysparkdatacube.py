@@ -61,7 +61,7 @@ from openeogeotrellis.ml.aggregatespatialvectorcube import (
 from openeogeotrellis.util.aggregate_spatial_output import AggregateSpatialOutput
 from openeogeotrellis.util.datetime import to_datetime_naive, to_datetime_utc
 from openeogeotrellis.util.geometry import bbox_to_geojson
-from openeogeotrellis.util.temporal_windows import TemporalWindows, parse_iso8601_duration, temporal_window_bounds
+from openeogeotrellis.util.temporal_windows import TemporalWindows, parse_iso8601_duration
 from openeogeotrellis.job_results import items as job_items
 from openeogeotrellis.job_results.util import reproject_geometry
 from openeogeotrellis.utils import (
@@ -669,7 +669,7 @@ class GeopysparkDataCube(DriverDataCube):
         _ = compile(source=udf_code, filename='UDF.py', mode='exec')
 
         def temporal_windows(bounds: gps.Bounds) -> Optional[TemporalWindows]:
-            """Temporal windows covering the time range of a pyramid level (None for the full time dimension)."""
+            """Temporal windows anchored at the start of a pyramid level (None for the full time dimension)."""
             if temporal_window_size is None:
                 return None
             start = bounds.minKey.instant
@@ -678,12 +678,13 @@ class GeopysparkDataCube(DriverDataCube):
                 if extent_start:
                     start = min(start, to_datetime_naive(extent_start))
             try:
-                window_bounds = temporal_window_bounds(start, bounds.maxKey.instant, temporal_window_size)
+                windows = TemporalWindows.covering(
+                    start, bounds.maxKey.instant, temporal_window_size, overlap=temporal_window_overlap
+                )
             except ValueError as e:
                 raise ProcessParameterInvalidException(
                     parameter="size", process="apply_neighborhood", reason=str(e)
                 ) from e
-            windows = TemporalWindows(window_bounds, overlap=temporal_window_overlap)
             _log.info(f"[apply_tiles_spatiotemporal] {windows!r} of size {temporal_window_size}")
             return windows
 
@@ -701,7 +702,7 @@ class GeopysparkDataCube(DriverDataCube):
                 windows = temporal_windows(bounds)
                 if windows is not None:
                     first_label = windows.window_start(bounds.minKey.instant)
-                    if first_label is not None and first_label < bounds.minKey.instant:
+                    if first_label < bounds.minKey.instant:
                         earliest_window_start.append(first_label)
                 if windows is None:
                     tup = udf.runUserCodeSpatioTemporalWithBands(
@@ -715,7 +716,7 @@ class GeopysparkDataCube(DriverDataCube):
                         udf_context,
                         overlap_x,
                         overlap_y,
-                        *windows.to_epoch_millis(),
+                        *windows.to_jvm_args(),
                         squeeze_single_time_step,
                     )
                 if new_bands:
@@ -838,10 +839,7 @@ class GeopysparkDataCube(DriverDataCube):
                 spatial_key = gps.SpatialKey(key.col, key.row)
                 if windows is None:
                     return [((spatial_key, 0), (key, tile[1]))]
-                indices = windows.indices(key.instant)
-                if not indices:
-                    raise ValueError(f"Instant {key.instant} is outside {windows!r}")
-                return [((spatial_key, i), (key, tile[1])) for i in indices]
+                return [((spatial_key, i), (key, tile[1])) for i in windows.indices(key.instant)]
 
             rows = b.maxKey.row - b.minKey.row + 1
             partitions = (b.maxKey.col - b.minKey.col + 1) * (rows)
@@ -874,7 +872,7 @@ class GeopysparkDataCube(DriverDataCube):
                 # A UDF that drops the time dimension labels its result with the window start,
                 # which can be before the first input time step.
                 first_label = windows.window_start(b.minKey.instant)
-                if first_label is not None and first_label < b.minKey.instant:
+                if first_label < b.minKey.instant:
                     metadata_dict = metadata.to_dict()
                     metadata_dict["bounds"]["minKey"]["instant"] = _convert_to_unix_time(first_label)
                     metadata = Metadata.from_dict(metadata_dict)
