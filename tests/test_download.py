@@ -505,12 +505,14 @@ class TestDownload:
         }
         assert Path(file_path + ".zip").exists() == to_zip
         ds = zarr.open_group(file_path, mode="r")
+        assert ds.metadata.zarr_format == 3
         assert len(list(ds.array_keys())) == 5
         assert "band_one" in ds
         band1 = ds["band_one"]
         assert len(band1.shape) == 3
-        assert tuple(band1.attrs["_ARRAY_DIMENSIONS"]) == ("time","y","x")
-        assert len(band1.attrs) == 3  # _CRS, extent and _ARRAY_DIMENSIONS
+        assert tuple(band1.metadata.dimension_names) == ("time", "y", "x")
+        assert set(band1.attrs.keys()) == {"_CRS", "extent", "_FillValue"}
+        assert band1.attrs["_FillValue"] == -1
         assert "_CRS" in band1.attrs
         assert "wkt" in band1.attrs.get("_CRS")
         assert "extent" in band1.attrs
@@ -523,8 +525,9 @@ class TestDownload:
         assert "band_two" in ds
         band2 = ds["band_two"]
         assert len(band2.shape) == 3
-        assert tuple(band2.attrs["_ARRAY_DIMENSIONS"]) == ("time","y","x")
-        assert len(band2.attrs) == 3  # _CRS, extent and _ARRAY_DIMENSIONS
+        assert tuple(band2.metadata.dimension_names) == ("time", "y", "x")
+        assert set(band2.attrs.keys()) == {"_CRS", "extent", "_FillValue"}
+        assert band2.attrs["_FillValue"] == -1
         assert "_CRS" in band2.attrs
         assert "wkt" in band2.attrs.get("_CRS")
         assert "extent" in band2.attrs
@@ -536,13 +539,13 @@ class TestDownload:
 
         assert "x" in ds
         x = ds["x"]
-        assert tuple(x.attrs["_ARRAY_DIMENSIONS"]) == ("x",)
+        assert tuple(x.metadata.dimension_names) == ("x",)
         assert "y" in ds
         y = ds["y"]
-        assert tuple(y.attrs["_ARRAY_DIMENSIONS"]) == ("y",)
+        assert tuple(y.metadata.dimension_names) == ("y",)
         assert "time" in ds
         time = ds["time"]
-        assert tuple(time.attrs["_ARRAY_DIMENSIONS"]) == ("time",)
+        assert tuple(time.metadata.dimension_names) == ("time",)
 
         file_path_netcdf = str(tmp_path / "res.nc")
         imagecollection.write_assets(file_path_netcdf,format="NETCDF")
@@ -575,7 +578,7 @@ class TestDownload:
         ds = zarr.open_group(str(extract_dir), mode="r")
         assert "band_one" in ds
         assert "band_two" in ds
-        assert tuple(ds["band_one"].attrs["_ARRAY_DIMENSIONS"]) == ("time", "y", "x")
+        assert tuple(ds["band_one"].metadata.dimension_names) == ("time", "y", "x")
 
     def test_write_assets_png(self, tmp_path):
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
