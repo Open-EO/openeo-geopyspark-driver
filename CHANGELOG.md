@@ -34,7 +34,10 @@ without compromising stable operations.
 - Layer catalog management: automatically convert "recent" temporal extents to half-open to avoid baking in the build time.
 - STAC API requests: send a service account access token (OIDC client credentials) to configured STAC API URLs (new backend config `stac_api_access_tokens`), e.g. for throttling purposes ([#2101](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2101))
 - `save_result` Zarr: support and advertise `shard_size` and `chunk_size` format options for Zarr v3 sharded output ([openeo-geotrellis-extensions#858](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/858)).
-
+- New experimental job option `sharding` (with `shard-parallelism`, reusing the `shard_size` format option of `save_result`):
+  a batch job with a single `save_result` to Zarr computes and writes the output in separate parts ("shards"),
+  each by its own Spark job, to limit the resources needed at the same time. Other jobs use the normal processing.
+  See [docs/job_options.md](docs/job_options.md). [#2009](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2009), part of [#1842](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1842)
 
 ## 0.74.0
 
