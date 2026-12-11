@@ -58,6 +58,7 @@ from openeogeotrellis.udf import (
     install_python_udf_dependencies,
 )
 from openeogeotrellis.util.runtime import get_job_id
+from openeogeotrellis import sharding
 from openeogeotrellis.utils import (
     S3ClientBuilder,
     add_permissions,
@@ -344,7 +345,22 @@ def run_job(
                 "processing:expression": {"format": "openeo", "expression": pg_copy},
             },
         )
-        result = ProcessGraphDeserializer.evaluate(process_graph, env=env, do_dry_run=tracer)
+        result = None
+        if parsed_job_options.sharding:
+
+            def evaluate_for_shard(shard: sharding.Shard, shard_tracer: DryRunDataTracer):
+                # evaluation modifies the process graph and the dependencies
+                shard_env = env.push({EVAL_ENV_KEY.SHARD: shard, "dependencies": dependencies.copy()})
+                return ProcessGraphDeserializer.evaluate(deepcopy(pg_copy), env=shard_env, do_dry_run=shard_tracer)
+
+            if sharded := sharding.evaluate_sharded(
+                pg_copy,
+                evaluate=evaluate_for_shard,
+                parallelism=parsed_job_options.shard_parallelism,
+            ):
+                result, tracer = sharded.result, sharded.tracer
+        if result is None:
+            result = ProcessGraphDeserializer.evaluate(process_graph, env=env, do_dry_run=tracer)
         logger.info("Evaluated process graph, result (type {t}): {r!r}".format(t=type(result), r=result))
     except Exception:
         finalize.write_failure_metadata(metadata_file=metadata_file, settings=settings, hooks=hooks)
