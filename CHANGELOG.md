@@ -95,6 +95,8 @@ without compromising stable operations.
 - Fix ZARR output in synchronous processing: the Zarr store is now returned as a single zip file.
 
 
+- Include Python memory in executor-memory limit errors ([#1286](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1286)).
+
 ## 0.73.0
 
 - `merge_cubes`: preserve temporal metadata when merging a spatial cube with a spacetime cube ([#1830](https://github.com/Open-EO/openeo-geopyspark-driver/pull/1830))
