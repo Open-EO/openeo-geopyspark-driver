@@ -836,15 +836,6 @@ def test_zonal_statistics_wkt_default_still_csv(imagecollection_with_two_bands_a
     assert len(jvm_adapter.compute_generic_timeseries_from_datacube.call_args.args) == 5
 
 
-def _skip_without_spatial_output_options_jar():
-    from openeogeotrellis.utils import get_jvm
-
-    loader = get_jvm().java.lang.Thread.currentThread().getContextClassLoader()
-    adapter_class = loader.loadClass("org.openeo.geotrellis.ComputeStatsGeotrellisAdapter")
-    if "compute_generic_timeseries_dataframe_from_spatial_datacube" not in [m.getName() for m in adapter_class.getMethods()]:
-        pytest.skip("geotrellis-extensions jar without spatial aggregate_spatial output options (#969)")
-
-
 @pytest.mark.parametrize(
     ["config", "expected_type"],
     [
@@ -857,7 +848,6 @@ def test_aggregate_spatial_vector_cube_output_options_with_jvm(
 ):
     from openeogeotrellis.testing import gps_config_overrides
 
-    _skip_without_spatial_output_options_jar()
     cube = imagecollection_with_two_bands_spatial_only
     vector_cube = _feature_collection_vector_cube()
 
@@ -879,7 +869,6 @@ def test_aggregate_spatial_vector_cube_distributed_output_with_jvm(
 ):
     from openeogeotrellis.testing import gps_config_overrides
 
-    _skip_without_spatial_output_options_jar()
     cube = imagecollection_with_two_bands_spatial_only
     vector_cube = _feature_collection_vector_cube()
 
