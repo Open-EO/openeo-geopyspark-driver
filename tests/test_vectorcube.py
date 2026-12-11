@@ -315,6 +315,31 @@ def test_raster_to_vector_and_apply_udf(imagecollection_with_two_bands_and_three
     assert all(vectorcube_udf_applied.get_geometries() == vectorcube.get_geometries())
 
 
+@pytest.mark.parametrize("index_dtype", ["int32", "int64"])
+def test_aggregate_spatial_result_parquet_missing_region(tmp_path, index_dtype):
+    import pandas as pd
+    from shapely.geometry import GeometryCollection, box
+
+    regions = GeometryCollection([box(0, 0, 1, 1), box(1, 1, 2, 2), box(2, 2, 3, 3)])
+    df = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2017-01-01", "2017-01-01"], utc=True),
+            "feature_index": pd.Series([0, 2], dtype=index_dtype),
+            "band_0": [1.0, 3.0],
+        }
+    )
+    parquet_dir = tmp_path / "parquet"
+    parquet_dir.mkdir()
+    df.to_parquet(parquet_dir / "part-0.parquet")
+
+    actual = AggregateSpatialResultParquet(str(parquet_dir), regions=regions)
+    # The region without any data (index 1) is padded, so values stay aligned with the geometries
+    data = actual.get_data()
+    assert list(data) == ["2017-01-01T00:00:00Z"]
+    values = [row[0] for row in data["2017-01-01T00:00:00Z"]]
+    assert values[0] == 1.0 and np.isnan(values[1]) and values[2] == 3.0
+
+
 def test_aggregate_spatial_result_parquet_matches_csv(tmp_path):
     import pandas as pd
     from shapely.geometry import GeometryCollection, box

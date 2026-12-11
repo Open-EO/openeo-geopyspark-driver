@@ -265,7 +265,8 @@ def _timeseries_from_dataframe(
     """
     # TODO: add a hook for the dataframe to `AggregatePolygonResultCSV` in openeo-python-driver instead of copying this
     features = df.feature_index.unique()
-    if str(features.dtype) == "int64":
+    # Integer indices: int64 when read from CSV, int32 when the JVM wrote them (as `IntegerType`) to Parquet or collected them in memory.
+    if pd.api.types.is_integer_dtype(features.dtype):
         if isinstance(regions, DriverVectorCube):
             amount_of_regions = len(regions.get_geometries())
         elif isinstance(regions, str):
