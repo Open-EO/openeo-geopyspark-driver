@@ -20,18 +20,9 @@ without compromising stable operations.
 - Added new tools for more fine grained job options tuning: `ExecutorTuning` and `FirstApplicableTuner`. [#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104)
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
 - Audience-based logging (`AudienceLoggingFilter`, `UserFacingLogger`, `DeveloperLogger`, `user_facing_log_context`, ...) now lives in `openeo_driver.util.logging` (openeo-python-driver [#577](https://github.com/Open-EO/openeo-python-driver/issues/577)); `openeogeotrellis.util.audience_logging` is removed and `openeo_driver.util.logging.get_logging_config` adds the audience filter itself.
-- `apply_neighborhood` with a UDF: support ISO 8601 durations (e.g. `P1M`, `P10D`, `P1Y`, `PT6H`) as temporal `size`, besides `P1D` and `null` (full time dimension).
-  Time steps are grouped in consecutive windows aligned to January 1st (year-only sizes), the first of the month (sizes with months) or midnight of the first day (otherwise).
-  The UDF gets the time steps of each window with their original labels; if it drops the temporal dimension, the window start is used as label.
-  A temporal `overlap` (ISO 8601 duration) extends each window on both sides: the UDF also gets those time steps, but only the results within the window are kept,
-  and windows with only overlap data are skipped. A zero or `null` overlap means no overlap. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
-- `apply_neighborhood` with a UDF: temporal window sizes and overlaps (see above), and the `P1D` grouping per day (see below),
-  are now also supported for the `Python-Jep` runtime, with the same behaviour as the `Python` runtime
-  (e.g. UDF results without temporal dimension are labeled with the window start, or 2020-01-01 for the full time dimension;
-  result dimensions are reordered to `(t, bands, y, x)`). [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
-- `apply_neighborhood` with a UDF and temporal `size` `P1D` (without overlap) on sub-daily data: the UDF now gets all time steps of a (UTC) day, with a temporal dimension.
-  Days with a single time step are still passed without temporal dimension, for backwards compatibility ([#2066](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2066)). [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
-- `apply_neighborhood` with a UDF and a temporal window `size`: no longer fails on time steps outside the layer's time range (e.g. after a UDF that changed the labels). [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
+- `apply_neighborhood` with a UDF: support temporal window sizes such as `P10D`, `P1M` or `P1Y` (e.g. one UDF call per calendar month),
+  optionally with a temporal `overlap` that gives the UDF extra context. Supported for the `Python` and `Python-Jep` runtimes. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
+- `apply_neighborhood` with a UDF and temporal `size` `P1D`: with sub-daily data, the UDF now gets all observations of a day together. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 - Batch job results: include the padded output tiles in the STAC Collection extent when `tile_grid` is used ([#1946](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1946)).
 
 ## 0.74.0

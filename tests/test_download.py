@@ -6,6 +6,7 @@ from unittest import skip
 import dirty_equals
 import geopyspark as gps
 import pytest
+import zarr
 from openeo_driver.errors import ProcessParameterInvalidException
 import xarray as xr
 from openeo.metadata import Band
@@ -503,54 +504,57 @@ class TestDownload:
             }
         }
         assert Path(file_path + ".zip").exists() == to_zip
-        ds = xr.open_zarr(file_path)
-        assert len(ds.variables) == 5
-        assert "band_one" in ds.variables
-        band1 = ds.band_one
-        assert len(band1.dims) == 3
-        assert band1.dims == ("time","y","x")
-        assert len(band1.attrs) == 2
+        ds = zarr.open_group(file_path, mode="r")
+        assert ds.metadata.zarr_format == 3
+        assert len(list(ds.array_keys())) == 5
+        assert "band_one" in ds
+        band1 = ds["band_one"]
+        assert len(band1.shape) == 3
+        assert tuple(band1.metadata.dimension_names) == ("time", "y", "x")
+        assert set(band1.attrs.keys()) == {"_CRS", "extent", "_FillValue"}
+        assert band1.attrs["_FillValue"] == -1
         assert "_CRS" in band1.attrs
         assert "wkt" in band1.attrs.get("_CRS")
         assert "extent" in band1.attrs
-        assert len(band1.extent) == 2
-        assert "spatial" in band1.extent
-        assert band1.extent.get("spatial").get("bbox") == [[0.0,0.0,4.0,4.0]]
-        assert "temporal" in band1.extent
-        assert band1.extent.get("temporal").get("interval") == [['2017-09-25T11:37:00Z', '2017-09-25T11:37:00Z']]
+        assert len(band1.attrs["extent"]) == 2
+        assert "spatial" in band1.attrs["extent"]
+        assert band1.attrs["extent"].get("spatial").get("bbox") == [[0.0,0.0,4.0,4.0]]
+        assert "temporal" in band1.attrs["extent"]
+        assert band1.attrs["extent"].get("temporal").get("interval") == [['2017-09-25T11:37:00Z', '2017-09-25T11:37:00Z']]
 
-        assert "band_two" in ds.variables
-        band2 = ds.band_two
-        assert len(band2.dims) == 3
-        assert band2.dims == ("time","y","x")
-        assert len(band2.attrs) == 2
+        assert "band_two" in ds
+        band2 = ds["band_two"]
+        assert len(band2.shape) == 3
+        assert tuple(band2.metadata.dimension_names) == ("time", "y", "x")
+        assert set(band2.attrs.keys()) == {"_CRS", "extent", "_FillValue"}
+        assert band2.attrs["_FillValue"] == -1
         assert "_CRS" in band2.attrs
         assert "wkt" in band2.attrs.get("_CRS")
         assert "extent" in band2.attrs
-        assert len(band2.extent) == 2
-        assert "spatial" in band2.extent
-        assert band2.extent.get("spatial").get("bbox") == [[0.0,0.0,4.0,4.0]]
-        assert "temporal" in band2.extent
-        assert band2.extent.get("temporal").get("interval") == [['2017-09-25T11:37:00Z', '2017-09-25T11:37:00Z']]
+        assert len(band2.attrs["extent"]) == 2
+        assert "spatial" in band2.attrs["extent"]
+        assert band2.attrs["extent"].get("spatial").get("bbox") == [[0.0,0.0,4.0,4.0]]
+        assert "temporal" in band2.attrs["extent"]
+        assert band2.attrs["extent"].get("temporal").get("interval") == [['2017-09-25T11:37:00Z', '2017-09-25T11:37:00Z']]
 
-        assert "x" in ds.variables
-        x = ds.x
-        assert x.dims == ("x",)
-        assert "y" in ds.variables
-        y = ds.y
-        assert y.dims == ("y",)
-        assert "time" in ds.variables
-        time = ds.time
-        assert time.dims == ("time",)
+        assert "x" in ds
+        x = ds["x"]
+        assert tuple(x.metadata.dimension_names) == ("x",)
+        assert "y" in ds
+        y = ds["y"]
+        assert tuple(y.metadata.dimension_names) == ("y",)
+        assert "time" in ds
+        time = ds["time"]
+        assert tuple(time.metadata.dimension_names) == ("time",)
 
         file_path_netcdf = str(tmp_path / "res.nc")
         imagecollection.write_assets(file_path_netcdf,format="NETCDF")
         ds_netcdf = xr.open_dataset(file_path_netcdf)
-        assert (ds_netcdf.t.data == ds.time.values).all()
-        assert (ds_netcdf.x.data == ds.x.values).all()
-        assert (ds_netcdf.y.data == ds.y.values).all()
-        assert (ds_netcdf.band_one.data==band1.data[0]).all()
-        assert (ds_netcdf.band_two.data == band2.data[0]).all()
+        assert (ds_netcdf.t.data == time[:].astype("datetime64[ms]")).all()  # time is stored as milliseconds since epoch
+        assert (ds_netcdf.x.data == x[:]).all()
+        assert (ds_netcdf.y.data == y[:]).all()
+        assert (ds_netcdf.band_one.data==band1[0]).all()
+        assert (ds_netcdf.band_two.data == band2[0]).all()
 
         if to_zip:
             assert Path(file_path + ".zip").exists()
@@ -571,10 +575,10 @@ class TestDownload:
         extract_dir = tmp_path / "extracted.zarr"
         with zipfile.ZipFile(res) as zf:
             zf.extractall(extract_dir)
-        ds = xr.open_zarr(str(extract_dir))
-        assert "band_one" in ds.variables
-        assert "band_two" in ds.variables
-        assert ds.band_one.dims == ("time", "y", "x")
+        ds = zarr.open_group(str(extract_dir), mode="r")
+        assert "band_one" in ds
+        assert "band_two" in ds
+        assert tuple(ds["band_one"].metadata.dimension_names) == ("time", "y", "x")
 
     def test_write_assets_png(self, tmp_path):
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")

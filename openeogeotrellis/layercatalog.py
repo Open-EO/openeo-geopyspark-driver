@@ -702,8 +702,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
             _sar_args = _get_sar_backscatter_arguments(load_params=load_params, env=env)
             if (
                 "gamma0" in (_sar_args.coefficient or "")
+                or "sigma0-terrain" in (_sar_args.coefficient or "")
                 or _sar_args.local_incidence_angle
-                or str(_sar_args.options.get("implementation_version", "2")) == "3"
+                or str(_sar_args.options.get("implementation_version", get_backend_config().sar_backscatter_default_implementation_version)) == "3"
             ):
                 layer_source_type = "stac"
 
