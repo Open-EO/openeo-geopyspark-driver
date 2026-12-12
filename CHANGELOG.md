@@ -23,6 +23,7 @@ without compromising stable operations.
 - `apply_neighborhood` with a UDF: support temporal window sizes such as `P10D`, `P1M` or `P1Y` (e.g. one UDF call per calendar month),
   optionally with a temporal `overlap` that gives the UDF extra context. Supported for the `Python` and `Python-Jep` runtimes. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 - `apply_neighborhood` with a UDF and temporal `size` `P1D`: with sub-daily data, the UDF now gets all observations of a day together. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
+- Batch job results: include the padded output tiles in the STAC Collection extent when `tile_grid` is used ([#1946](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1946)).
 
 ## 0.74.0
 
