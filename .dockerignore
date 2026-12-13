@@ -1,33 +1,9 @@
+# Allowlist: exclude everything, then re-include only what the Dockerfiles COPY.
+# This keeps the build context small (no .git, tests, docs, jars, local outputs)
+# and independent of whatever untracked files are lying around in the checkout.
+*
+
+# docker/local_batch_job/Dockerfile: COPY ./openeogeotrellis
+!openeogeotrellis
 **/__pycache__
-**/.venv
-**/.venv*
-**/venv*
-**/.classpath
-**/.dockerignore
-**/.env
-# You may want git files when you use docker as a devcontainer in VSCode
-# **/.git
-# **/.gitignore
-**/.project
-**/.settings
-**/.toolstarget
-**/.vs
-**/.vscode
-**/*.*proj.user
-**/*.dbmdl
-**/*.jfm
-**/bin
-**/charts
-**/docker-compose*
-**/compose*
-**/Dockerfile*
-**/node_modules
-**/npm-debug.log
-**/obj
-**/secrets.dev.yaml
-**/values.dev.yaml
-README.md
-# jars/
-build/
-.eggs/
-openeo_geopyspark.egg-info/
+**/*.pyc

@@ -17,6 +17,8 @@ It starts `openeogeotrellis/deploy/local.py` through `spark-submit`.
 Environment variables are taken from `local_service.env`, where they can be easily adapted.
 Set `OPENEO_IMAGE` to use a different image, or `CONTAINER_CMD=docker` (or `podman`) to force a container runtime.
 
+If the image is not available to you, see [Building the container images](building_docker_images.md) to build your own.
+
 ```bash
 git clone https://github.com/Open-EO/openeo-geopyspark-driver.git
 cd openeo-geopyspark-driver/docker/local_openeo_server
