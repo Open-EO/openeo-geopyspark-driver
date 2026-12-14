@@ -318,6 +318,7 @@ class TestSmallJobOptions:
     # Tuned options of the default test backend config
     TUNED = {
         "max-executors": 5,
+        "min-executors": 1,
         "python-memory": "disable",
         "executor-memory": "1400m",
         "executor-memoryOverhead": "600m",
@@ -506,9 +507,9 @@ class TestSmallJobOptions:
         ["extent", "expected"],
         [
             # Very small: only the first tuner applies
-            ({"west": 5.0, "south": 51.0, "east": 5.001, "north": 51.001}, {"max-executors": 1, "min-executors": 0}),
+            ({"west": 5.0, "south": 51.0, "east": 5.001, "north": 51.001}, {"max-executors": 1, "min-executors": 1}),
             # Small, but not very small: falls back to the second tuner
-            (SMALL_EXTENT, {"max-executors": 5}),
+            (SMALL_EXTENT, {"max-executors": 5, "min-executors": 1}),
             (LARGE_EXTENT, {}),
         ],
     )
