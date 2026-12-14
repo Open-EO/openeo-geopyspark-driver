@@ -20,6 +20,7 @@ from openeo_driver.save_result import ImageCollectionResult
 from openeo_driver.testing import DictSubSet, ListSubSet
 from openeo_driver.utils import read_json
 import osgeo.gdal
+from pyspark import SparkConf
 from pytest import approx
 from shapely.geometry import box, mapping, shape
 
@@ -29,6 +30,7 @@ from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.deploy.batch_job import (
     _extract_and_install_udf_dependencies,
+    _get_user_access_token,
     run_job,
     start_main,
 )
@@ -122,6 +124,21 @@ def test_start_main_logs_failed_job_summary_as_user_facing(monkeypatch, caplog):
     [record] = [r for r in caplog.records if "OpenEO batch job failed" in r.getMessage()]
     assert record.audience == "user"
     assert "actionable diagnostic" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ["conf", "expected"],
+    [
+        ({}, None),
+        ({"spark.openeo.user_access_token": "t0k3n"}, "t0k3n"),
+        # Legacy key, e.g. from deployments with overridden SparkApplication template
+        ({"spark.openeo.access_token": "l3g4cy"}, "l3g4cy"),
+        ({"spark.openeo.user_access_token": "t0k3n", "spark.openeo.access_token": "l3g4cy"}, "t0k3n"),
+    ],
+)
+def test_get_user_access_token(conf, expected):
+    spark_conf = SparkConf(loadDefaults=False).setAll(list(conf.items()))
+    assert _get_user_access_token(spark_conf) == expected
 
 
 def test_extract_result_metadata_aggregate_spatial():

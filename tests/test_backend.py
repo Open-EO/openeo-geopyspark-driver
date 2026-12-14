@@ -1334,6 +1334,18 @@ def test_k8s_sparkapplication_dict_presigned_udf_dependencies(backend_config_pat
     assert app_dict["spec"]["deps"]["files"][-2:] == [f"{presigned}#lib", "https://example.com/helper.py"]
 
 
+def test_k8s_sparkapplication_dict_user_access_token(backend_config_path):
+    app_dict = k8s_render_manifest_template(
+        "sparkapplication.yaml.j2",
+        user_access_token="4cc3ss_t0k3n",
+        access_token="l3g6cy",
+        openeo_backend_config=os.environ.get(ConfigGetter.OPENEO_BACKEND_CONFIG, ""),
+        propagatable_web_app_driver_envars={},
+    )
+    assert app_dict["spec"]["sparkConf"]["spark.openeo.user_access_token"] == "4cc3ss_t0k3n"
+    assert app_dict["spec"]["sparkConf"]["spark.openeo.access_token"] == "l3g6cy"
+
+
 def test_k8s_s3_profiles_and_token():
     # Given a test token and test content for a AWS config file
     test_token = "mytoken1"

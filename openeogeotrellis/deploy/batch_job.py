@@ -115,8 +115,12 @@ def _get_vault_token(conf: SparkConf) -> Optional[str]:
     return conf.get("spark.openeo.vault.token")
 
 
-def _get_access_token(conf: SparkConf) -> Optional[str]:
-    return conf.get("spark.openeo.access_token")
+def _get_user_access_token(conf: SparkConf) -> str | None:
+    return (
+        conf.get("spark.openeo.user_access_token")
+        # TODO: eliminate support for this deprecated/legacy alias
+        or conf.get("spark.openeo.access_token")
+    )
 
 
 def main(argv: List[str]) -> None:
@@ -193,7 +197,7 @@ def main(argv: List[str]) -> None:
 
             default_sentinel_hub_credentials = _get_sentinel_hub_credentials_from_spark_conf(sc.getConf())
             vault_token = _get_vault_token(sc.getConf())
-            access_token = _get_access_token(sc.getConf())
+            user_access_token = _get_user_access_token(sc.getConf())
 
             if get_backend_config().setup_kerberos_auth:
                 setup_kerberos_auth(principal, key_tab)
@@ -211,7 +215,7 @@ def main(argv: List[str]) -> None:
                     default_sentinel_hub_credentials=default_sentinel_hub_credentials,
                     sentinel_hub_client_alias=sentinel_hub_client_alias,
                     vault_token=vault_token,
-                    access_token=access_token,
+                    user_access_token=user_access_token,
                 )
 
             if sc.getConf().get("spark.python.profile", "false").lower() == "true":
@@ -257,7 +261,7 @@ def run_job(
     default_sentinel_hub_credentials=None,
     sentinel_hub_client_alias="default",
     vault_token: str = None,
-    access_token: str = None,
+    user_access_token: str | None = None,
 ) -> None:
     dependencies = dependencies or []
 
@@ -309,7 +313,7 @@ def run_job(
         env_values = {
             "version": api_version or "1.0.0",
             "pyramid_levels": "highest",
-            "user": User(user_id=user_id, internal_auth_data=dict_no_none(access_token=access_token)),
+            "user": User(user_id=user_id, internal_auth_data=dict_no_none(access_token=user_access_token)),
             "require_bounds": True,
             "correlation_id": correlation_id,
             "dependencies": dependencies.copy(),  # will be mutated (popped) during evaluation
