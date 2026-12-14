@@ -49,7 +49,7 @@ from openeogeotrellis.integrations.kubernetes import ensure_kubernetes_config
 from openeogeotrellis.integrations.s3proxy import sts
 from openeogeotrellis.integrations.s3proxy.exceptions import CredentialsException, S3ProxyDisabled
 from openeogeotrellis.integrations.s3proxy.s3_uris import get_bucket_key_from_uri
-from openeogeotrellis.util.audience_logging import AUDIENCE_USER
+from openeo_driver.util.logging import AUDIENCE_USER
 from openeogeotrellis.util.byteunit import byte_string_as
 from openeogeotrellis.util.runtime import get_job_id, get_request_id, in_batch_job_context, ENV_VAR_OPENEO_BATCH_JOB_ID
 from openeogeotrellis.utils import S3ClientBuilder

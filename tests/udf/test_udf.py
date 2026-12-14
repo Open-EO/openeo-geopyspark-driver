@@ -23,7 +23,7 @@ from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.deploy.batch_job import run_job
 from openeogeotrellis.testing import gps_config_overrides
 import openeogeotrellis.udf as udf_module
-from openeogeotrellis.util.audience_logging import AudienceLoggingFilter
+from openeo_driver.util.logging import AudienceLoggingFilter
 from openeogeotrellis.udf import (
     UdfDependencyHandlingFailure,
     UdfRuntimeSpecified,

@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Union
 
 from openeo.util import TimingLogger
-from openeo_driver.jobregistry import JOB_STATUS, JobNotFoundException
+from openeo_driver.constants import JOB_STATUS
+from openeo_driver.errors import JobNotFoundException
 from openeo_driver.util.date_math import now_utc
 
 from openeogeotrellis.config import get_backend_config

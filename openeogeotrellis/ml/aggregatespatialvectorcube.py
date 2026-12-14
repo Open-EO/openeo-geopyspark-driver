@@ -11,7 +11,7 @@ import pyspark.sql
 from pyspark.mllib.regression import LabeledPoint
 from pyspark.mllib.tree import RandomForest
 
-from openeo_driver.errors import ProcessParameterInvalidException
+from openeo_driver.errors import OpenEOApiException, ProcessParameterInvalidException
 from openeo_driver.save_result import AggregatePolygonSpatialResult
 from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup
 from openeogeotrellis.ml.geopysparkrandomforestmodel import GeopySparkRandomForestModel
@@ -162,21 +162,29 @@ class AggregateSpatialVectorCubeParquet(AggregateSpatialVectorCube):
     """
     `aggregate_spatial` result without time dimension, written as Parquet by the JVM.
 
-    The Parquet file(s) are converted once to a CSV file in the same directory,
-    so all CSV based functionality of the parent class is reused.
+    The Parquet file(s) are read directly for the JSON, GeoParquet and vector cube conversions.
+    A CSV file is only generated (once, in the same directory) when the result is requested as CSV.
     """
 
     def __init__(self, parquet_dir, regions, metadata=None, **kwargs):
         super().__init__(parquet_dir, regions=regions, metadata=metadata, **kwargs)
         self._converted = False
 
+    def _stats_dataframe(self) -> pd.DataFrame:
+        parquet_paths = sorted(glob.glob(os.path.join(self._csv_dir, "*.parquet")))
+        if not parquet_paths:
+            raise OpenEOApiException(
+                status_code=500,
+                code="EmptyResult",
+                message="aggregate_spatial did not generate any output,"
+                f" intermediate output path on the server: {self._csv_dir}",
+            )
+        logger.info(f"{type(self).__name__}: reading {len(parquet_paths)} parquet file(s) in {self._csv_dir}")
+        return pd.concat(map(pd.read_parquet, parquet_paths))
+
     def _csv_path(self) -> str:
         if not self._converted:
-            parquet_paths = sorted(glob.glob(os.path.join(self._csv_dir, "*.parquet")))
-            logger.info(f"{type(self).__name__}: converting {len(parquet_paths)} parquet file(s) in {self._csv_dir}")
-            if parquet_paths:
-                df = pd.concat(map(pd.read_parquet, parquet_paths))
-                df.to_csv(os.path.join(self._csv_dir, "converted.csv"), index=False)
+            self._stats_dataframe().to_csv(os.path.join(self._csv_dir, "converted.csv"), index=False)
             self._converted = True
         return super()._csv_path()
 
@@ -185,17 +193,29 @@ class AggregateSpatialVectorCubeInMemory(AggregateSpatialVectorCube):
     """
     `aggregate_spatial` result without time dimension, collected in memory from a (small) JVM DataFrame.
 
-    The data is written to a driver-local temp CSV file (not on a shared volume),
-    so all CSV based functionality of the parent class is reused.
+    The data stays in memory for the JSON, GeoParquet and vector cube conversions.
+    A CSV file is only written (once, to a driver-local temp directory, not on a shared volume)
+    when the result is requested as CSV.
     """
 
     def __init__(self, jdf, regions, metadata=None, **kwargs):
         # `toPandas` collects the (small) result in the driver.
-        df = pyspark.sql.DataFrame(jdf, SparkSession.builder.getOrCreate()).toPandas()
+        self._df = pyspark.sql.DataFrame(jdf, SparkSession.builder.getOrCreate()).toPandas()
+        self._csv_written = False
         csv_dir = tempfile.mkdtemp(prefix="aggregate_spatial_in_memory_")
         try:
-            df.to_csv(os.path.join(csv_dir, "in_memory.csv"), index=False)
+            super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True, **kwargs)
         except BaseException:
             shutil.rmtree(csv_dir, ignore_errors=True)
             raise
-        super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True, **kwargs)
+
+    def _stats_dataframe(self) -> pd.DataFrame:
+        # A copy, because callers (e.g. `_band_values_by_geometry`) modify the dataframe.
+        return self._df.copy()
+
+    def _csv_path(self) -> str:
+        csv_path = os.path.join(self._csv_dir, "in_memory.csv")
+        if not self._csv_written:
+            self._df.to_csv(csv_path, index=False)
+            self._csv_written = True
+        return csv_path

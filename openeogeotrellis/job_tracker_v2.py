@@ -34,8 +34,9 @@ from openeo_driver.util.logging import (
     LOG_HANDLER_STDERR_BASIC,
     LOG_HANDLER_STDERR_JSON,
     GlobalExtraLoggingFilter,
+    get_logging_config,
 )
-from openeogeotrellis.util.audience_logging import AUDIENCE_USER, get_logging_config
+from openeo_driver.util.logging import AUDIENCE_USER
 import openeo_driver.utils
 
 from openeogeotrellis.backend import GpsBatchJobs, get_elastic_job_registry

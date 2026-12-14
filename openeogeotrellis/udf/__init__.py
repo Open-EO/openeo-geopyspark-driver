@@ -23,7 +23,7 @@ from openeo_driver.util.http import is_http_url
 
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
-from openeogeotrellis.util.audience_logging import user_code_log_context
+from openeo_driver.util.logging import user_code_log_context
 from openeogeotrellis.utils import ensure_executor_logging
 
 _log = logging.getLogger(__name__)
