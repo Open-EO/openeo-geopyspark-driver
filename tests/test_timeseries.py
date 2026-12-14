@@ -218,15 +218,8 @@ def test_zonal_statistics_parquet_output(imagecollection_with_two_bands_and_one_
 
 
 def test_zonal_statistics_parquet_output_with_jvm(imagecollection_with_two_bands_and_one_date):
-    from py4j.java_gateway import JavaClass
-
     from openeogeotrellis.testing import gps_config_overrides
-    from openeogeotrellis.utils import get_jvm
     from openeogeotrellis.vectorcube import AggregateSpatialResultParquet
-
-    output_options = get_jvm().org.openeo.geotrellis.aggregate_polygon.AggregateOutputOptions
-    if not isinstance(output_options, JavaClass):
-        pytest.skip("geotrellis-extensions jar without AggregateOutputOptions (#671)")
 
     cube = imagecollection_with_two_bands_and_one_date
     polygon = Polygon([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
@@ -240,13 +233,7 @@ def test_zonal_statistics_parquet_output_with_jvm(imagecollection_with_two_bands
 
 def test_zonal_statistics_in_memory_with_jvm(imagecollection_with_two_bands_and_one_date):
     from openeogeotrellis.testing import gps_config_overrides
-    from openeogeotrellis.utils import get_jvm
     from openeogeotrellis.vectorcube import AggregateSpatialResultInMemory
-
-    loader = get_jvm().java.lang.Thread.currentThread().getContextClassLoader()
-    adapter_class = loader.loadClass("org.openeo.geotrellis.ComputeStatsGeotrellisAdapter")
-    if "compute_generic_timeseries_dataframe_from_datacube" not in [m.getName() for m in adapter_class.getMethods()]:
-        pytest.skip("geotrellis-extensions jar without in-memory aggregate_spatial (#671)")
 
     cube = imagecollection_with_two_bands_and_one_date
     polygon = Polygon([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
@@ -274,13 +261,7 @@ def _distributed_output_config(root: Path, **kwargs) -> dict:
 def test_zonal_statistics_distributed_output_with_jvm(
     imagecollection_with_two_bands_and_one_date, tmp_path, output_format, expected_type
 ):
-    from py4j.java_gateway import JavaClass
-
     from openeogeotrellis.testing import gps_config_overrides
-    from openeogeotrellis.utils import get_jvm
-
-    if not isinstance(get_jvm().org.openeo.geotrellis.aggregate_polygon.AggregateOutputOptions, JavaClass):
-        pytest.skip("geotrellis-extensions jar without AggregateOutputOptions (#671)")
 
     cube = imagecollection_with_two_bands_and_one_date
     polygon = Polygon([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])

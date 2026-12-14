@@ -474,6 +474,11 @@ class GpsBackendConfig(OpenEoBackendConfig):
 
     load_stac_deduplicate_items_default: Union[bool, dict] = False
 
+    # Default sar_backscatter `implementation_version` option: "1", "2" or "3"
+    sar_backscatter_default_implementation_version: str = attrs.field(
+        default="2", validator=attrs.validators.in_(["1", "2", "3"])
+    )
+
     credit_check: CreditCheck = AlwaysAllowCreditCheck()
 
     credit_check_name: str = "AlwaysAllowCreditCheck"
