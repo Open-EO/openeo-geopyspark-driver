@@ -406,8 +406,10 @@ def test_apply_neighborhood_udf_temporal_overlap_reduce_time(
 @pytest.mark.parametrize(
     ["temporal_size", "expected_counts"],
     [
-        # "P1D" without overlap: a single time step per day, without temporal dimension in the UDF
+        # "P1D" without overlap: legacy 3D per-observation behavior (deprecated, see #2066)
         ("P1D", (0, 0, 0)),
+        # "PT24H": per-UTC-day 4D window (always passes a "t" dimension)
+        ("PT24H", (1, 1, 1)),
         ("P1M", (2, 2, 1)),
     ],
 )
@@ -562,37 +564,36 @@ def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
 
 
 @pytest.mark.parametrize("runtime", ["Python", "Python-Jep"])
-def test_apply_neighborhood_udf_p1d_sub_daily(runtime):
+def test_apply_neighborhood_udf_p1d_legacy_3d_with_deprecation_warning(runtime, caplog):
     cube = _cube_with_instants(
         [
             datetime.datetime(2017, 9, 25, 6, 0),
             datetime.datetime(2017, 9, 25, 18, 0),
             datetime.datetime(2017, 9, 26, 11, 0),
-            datetime.datetime(2017, 9, 28, 0, 0),
-            datetime.datetime(2017, 9, 28, 23, 59),
         ]
     )
-    result = cube.apply_neighborhood(
-        process=_udf_callback(UDF_TIME_STEPS_OR_HOUR, runtime=runtime),
-        size=_temporal_size("P1D"),
-        overlap=[],
-        context={},
-        env=EvalEnv(),
-    )
-    # Days with multiple time steps get a temporal dimension, days with a single time step don't (#2066).
+    with caplog.at_level("WARNING"):
+        result = cube.apply_neighborhood(
+            process=_udf_callback(UDF_COUNT_TIME_STEPS, runtime=runtime),
+            size=_temporal_size("P1D"),
+            overlap=[],
+            context={},
+            env=EvalEnv(),
+        )
+    # Legacy "P1D" without overlap processes every observation individually as 3D (no "t" dimension)
     assert _values_by_instant(result) == {
-        datetime.datetime(2017, 9, 25, 6, 0): {200},
-        datetime.datetime(2017, 9, 25, 18, 0): {200},
-        datetime.datetime(2017, 9, 26, 11, 0): {11},
-        datetime.datetime(2017, 9, 28, 0, 0): {200},
-        datetime.datetime(2017, 9, 28, 23, 59): {200},
+        datetime.datetime(2017, 9, 25, 6, 0): {0},
+        datetime.datetime(2017, 9, 25, 18, 0): {0},
+        datetime.datetime(2017, 9, 26, 11, 0): {0},
     }
+    warning_records = [r for r in caplog.records if "temporal size 'P1D'" in r.message and "PT24H" in r.message]
+    assert len(warning_records) == 1
+    assert warning_records[0].audience == "user"
 
 
-@pytest.mark.parametrize("runtime", ["Python", "Python-Jep"])
-def test_apply_neighborhood_udf_p1d_daily(imagecollection_with_two_bands_and_three_dates, runtime):
+def test_apply_neighborhood_udf_p1d_daily_attrs_t(imagecollection_with_two_bands_and_three_dates):
     result = imagecollection_with_two_bands_and_three_dates.apply_neighborhood(
-        process=_udf_callback(UDF_TIME_STEPS_OR_HOUR, runtime=runtime),
+        process=_udf_callback(UDF_TIME_STEPS_OR_HOUR, runtime="Python"),
         size=_temporal_size("P1D"),
         overlap=[],
         context={},
@@ -606,11 +607,40 @@ def test_apply_neighborhood_udf_p1d_daily(imagecollection_with_two_bands_and_thr
 
 
 @pytest.mark.parametrize("runtime", ["Python", "Python-Jep"])
-def test_apply_neighborhood_udf_p1d_sub_daily_reduce_time(runtime):
+def test_apply_neighborhood_udf_pt24h_sub_daily(runtime):
     cube = _cube_with_instants(
         [
             datetime.datetime(2017, 9, 25, 6, 0),
             datetime.datetime(2017, 9, 25, 18, 0),
+            datetime.datetime(2017, 9, 26, 11, 0),
+            datetime.datetime(2017, 9, 28, 0, 0),
+            datetime.datetime(2017, 9, 28, 23, 59),
+        ]
+    )
+    result = cube.apply_neighborhood(
+        process=_udf_callback(UDF_TIME_STEPS_OR_HOUR, runtime=runtime),
+        size=_temporal_size("PT24H"),
+        overlap=[],
+        context={},
+        env=EvalEnv(),
+    )
+    # "PT24H" groups per UTC day and always passes a 4D cube with a "t" dimension, even for single-observation days
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 9, 25, 6, 0): {200},
+        datetime.datetime(2017, 9, 25, 18, 0): {200},
+        datetime.datetime(2017, 9, 26, 11, 0): {100},
+        datetime.datetime(2017, 9, 28, 0, 0): {200},
+        datetime.datetime(2017, 9, 28, 23, 59): {200},
+    }
+
+
+@pytest.mark.parametrize("runtime", ["Python", "Python-Jep"])
+def test_apply_neighborhood_udf_pt24h_sub_daily_reduce_time(runtime):
+    cube = _cube_with_instants(
+        [
+            datetime.datetime(2017, 9, 25, 6, 0),
+            datetime.datetime(2017, 9, 25, 18, 0),
+            datetime.datetime(2017, 9, 26, 11, 0),
             datetime.datetime(2017, 9, 28, 0, 0),
             datetime.datetime(2017, 9, 28, 12, 0),
             datetime.datetime(2017, 9, 28, 23, 59),
@@ -618,13 +648,14 @@ def test_apply_neighborhood_udf_p1d_sub_daily_reduce_time(runtime):
     )
     result = cube.apply_neighborhood(
         process=_udf_callback(UDF_COUNT_TIME_STEPS_REDUCE, runtime=runtime),
-        size=_temporal_size("P1D"),
+        size=_temporal_size("PT24H"),
         overlap=[],
         context={},
         env=EvalEnv(),
     )
     assert _values_by_instant(result) == {
         datetime.datetime(2017, 9, 25): {2},
+        datetime.datetime(2017, 9, 26): {1},
         datetime.datetime(2017, 9, 28): {3},
     }
 
@@ -641,7 +672,7 @@ def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
 """
 
 
-@pytest.mark.parametrize("temporal_size", ["P1D", "P1M", None])
+@pytest.mark.parametrize("temporal_size", ["PT24H", "P1M", None])
 @pytest.mark.parametrize("runtime", ["Python", "Python-Jep"])
 def test_apply_neighborhood_udf_transposed_result(imagecollection_with_two_bands_and_three_dates, temporal_size, runtime):
     cube = imagecollection_with_two_bands_and_three_dates.apply_to_levels(lambda layer: layer.convert_data_type("float32"))
