@@ -25,7 +25,7 @@ without compromising stable operations.
 - `apply_neighborhood` with a UDF and temporal `size` `P1D`: with sub-daily data, the UDF now gets all observations of a day together. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 - `aggregate_spatial`: Parquet and in-memory results are no longer converted to CSV and read back again: JSON, GeoParquet, NetCDF, CovJSON and vector cube conversion use the data directly, and a CSV file is only written when the result is requested as CSV (or for `run_udf`). [openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)
 - `save_result`: by default, include process graph node ID in output file names of type `GTiff`, `netCDF` and `Zarr`. This breaking change only applies to STAC 1.1 job results and `filename_prefix` can still be used to override it. ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
-- Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs), as required by openeo-python-driver 0.142.0a8, instead of relying on asset keys being file names. For STAC 1.0 results asset keys remain equal to their `file:local_path`, except for clashing keys (`{asset_id}_{n}`), which do keep their actual `file:local_path`. `export_workspace` also uses `file:local_path` instead of the asset key to lay out the exported STAC 1.0 items. ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
+- Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs). ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 
 ## 0.74.0
 
