@@ -24,6 +24,7 @@ without compromising stable operations.
   optionally with a temporal `overlap` that gives the UDF extra context. Supported for the `Python` and `Python-Jep` runtimes. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 - `apply_neighborhood` with a UDF and temporal `size` `P1D`: with sub-daily data, the UDF now gets all observations of a day together. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
 - `aggregate_spatial`: Parquet and in-memory results are no longer converted to CSV and read back again: JSON, GeoParquet, NetCDF, CovJSON and vector cube conversion use the data directly, and a CSV file is only written when the result is requested as CSV (or for `run_udf`). [openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)
+- `save_result`: by default, include process graph node ID in output file names of type `GTiff`, `netCDF` and `Zarr`. This breaking change only applies to STAC 1.1 job results and `filename_prefix` can still be used to override it. ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
 
 ## 0.74.0
 
