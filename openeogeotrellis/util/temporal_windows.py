@@ -13,10 +13,11 @@ from dateutil.relativedelta import relativedelta
 
 # Duration pattern from the openEO process specification (e.g. `apply_neighborhood` size/overlap "value").
 _ISO8601_DURATION_REGEX = re.compile(
-    r"^(-?)P(?=\d|T\d)(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)([DW]))?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$"
+    r"^(-?)P(?=\d|T\d)(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)([DW]))?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$"
 )
 
 DEFAULT_MAX_WINDOWS = 100_000
+DEFAULT_MAX_OVERLAP_WINDOWS = 1_000
 
 
 def parse_iso8601_duration(duration: str, allow_zero: bool = False) -> relativedelta:
@@ -96,16 +97,23 @@ class TemporalWindows:
         size: relativedelta,
         overlap: Optional[relativedelta] = None,
         max_windows: int = DEFAULT_MAX_WINDOWS,
+        max_overlap_windows: int = DEFAULT_MAX_OVERLAP_WINDOWS,
     ) -> "TemporalWindows":
         """
         Windows anchored at the calendar-aligned start of the window containing `start` (see `window_anchor`).
 
-        :raises ValueError: when more than `max_windows` windows are needed to cover `start` up to and including `end`.
+        :raises ValueError: when more than `max_windows` windows are needed to cover `start` up to and including `end`,
+            or when `overlap` relative to `size` would replicate each instant into more than `max_overlap_windows` windows.
         """
         windows = cls(window_anchor(start, size), size, overlap=overlap)
         if windows.index(end) - windows.index(start) + 1 > max_windows:
             raise ValueError(
                 f"temporal window size {size} results in more than {max_windows} windows between {start} and {end}"
+            )
+        if windows.overlap and 2 * windows._max_overlap // windows._average_size + 1 > max_overlap_windows:
+            raise ValueError(
+                f"temporal overlap {overlap} relative to window size {size} results in more than"
+                f" {max_overlap_windows} overlapping windows per instant"
             )
         return windows
 

@@ -683,8 +683,9 @@ class GeopysparkDataCube(DriverDataCube):
                     start, bounds.maxKey.instant, temporal_window_size, overlap=temporal_window_overlap
                 )
             except ValueError as e:
+                parameter = "overlap" if "overlap" in str(e) else "size"
                 raise ProcessParameterInvalidException(
-                    parameter="size", process="apply_neighborhood", reason=str(e)
+                    parameter=parameter, process="apply_neighborhood", reason=str(e)
                 ) from e
             _log.info(f"[apply_tiles_spatiotemporal] {windows!r} of size {temporal_window_size}")
             return windows
@@ -1572,17 +1573,7 @@ class GeopysparkDataCube(DriverDataCube):
 
             temporal_size_value = temporal_size.get("value", None) if temporal_size else None
 
-            if has_time_dim and temporal_size_value is None:
-                # full time dimension has to be provided
-                result_collection = retiled_collection.apply_tiles_spatiotemporal(
-                    udf_code=udf,
-                    udf_context=udf_context,
-                    runtime=runtime,
-                    overlap_x=overlap_x,
-                    overlap_y=overlap_y,
-                    node_id=process.node_id,
-                )
-            elif not has_time_dim:
+            if not has_time_dim:
                 result_collection = retiled_collection.apply_tiles(
                     udf_code=udf,
                     context=udf_context,
@@ -1608,29 +1599,40 @@ class GeopysparkDataCube(DriverDataCube):
                             f" or null (no overlap), but got {temporal_overlap=}: {e}.",
                         ) from e
 
-                # "P1D" without overlap: grouped per (UTC) day, but days with a single time step are passed
-                # without temporal dimension, for backwards compatibility (see #2066).
-                squeeze_single_time_step = temporal_size_value == "P1D" and temporal_window_overlap is None
-                try:
-                    temporal_window_size = parse_iso8601_duration(temporal_size_value)
-                except ValueError as e:
-                    raise ProcessParameterInvalidException(
-                        parameter="size",
-                        process="apply_neighborhood",
-                        reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1M', 'P10D')"
-                        f" or null (full time dimension), but got {temporal_size=}: {e}.",
-                    ) from e
-                result_collection = retiled_collection.apply_tiles_spatiotemporal(
-                    udf_code=udf,
-                    udf_context=udf_context,
-                    runtime=runtime,
-                    overlap_x=overlap_x,
-                    overlap_y=overlap_y,
-                    node_id=process.node_id,
-                    temporal_window_size=temporal_window_size,
-                    temporal_window_overlap=temporal_window_overlap,
-                    squeeze_single_time_step=squeeze_single_time_step,
-                )
+                if temporal_size_value is None:
+                    # full time dimension has to be provided
+                    result_collection = retiled_collection.apply_tiles_spatiotemporal(
+                        udf_code=udf,
+                        udf_context=udf_context,
+                        runtime=runtime,
+                        overlap_x=overlap_x,
+                        overlap_y=overlap_y,
+                        node_id=process.node_id,
+                    )
+                else:
+                    # "P1D" without overlap: grouped per (UTC) day, but days with a single time step are passed
+                    # without temporal dimension, for backwards compatibility (see #2066).
+                    squeeze_single_time_step = temporal_size_value == "P1D" and temporal_window_overlap is None
+                    try:
+                        temporal_window_size = parse_iso8601_duration(temporal_size_value)
+                    except ValueError as e:
+                        raise ProcessParameterInvalidException(
+                            parameter="size",
+                            process="apply_neighborhood",
+                            reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1M', 'P10D')"
+                            f" or null (full time dimension), but got {temporal_size=}: {e}.",
+                        ) from e
+                    result_collection = retiled_collection.apply_tiles_spatiotemporal(
+                        udf_code=udf,
+                        udf_context=udf_context,
+                        runtime=runtime,
+                        overlap_x=overlap_x,
+                        overlap_y=overlap_y,
+                        node_id=process.node_id,
+                        temporal_window_size=temporal_window_size,
+                        temporal_window_overlap=temporal_window_overlap,
+                        squeeze_single_time_step=squeeze_single_time_step,
+                    )
             if overlap_x > 0 or overlap_y > 0:
                 # Check if the resolution of result_collection changed (UDF feature).
                 result_metadata: Metadata = result_collection.pyramid.levels[

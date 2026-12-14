@@ -131,7 +131,12 @@ class GeopysparkCubeMetadata(CollectionMetadata):
         if start >= to_datetime_naive(extent[0]):
             return self
         if isinstance(extent[0], datetime.datetime):
-            new_start = start.replace(tzinfo=extent[0].tzinfo)
+            if extent[0].tzinfo is not None:
+                new_start = start.replace(tzinfo=datetime.timezone.utc).astimezone(extent[0].tzinfo)
+            else:
+                new_start = start
+        elif isinstance(extent[0], datetime.date):
+            new_start = start.date()
         elif "T" in extent[0]:
             new_start = start.strftime("%Y-%m-%dT%H:%M:%SZ")
         else:
