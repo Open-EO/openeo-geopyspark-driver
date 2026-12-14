@@ -25,21 +25,25 @@ Seconds for the aggregation plus the conversion to the final Python result:
 | spatial  |    10000 |      7.9 |          7.7 |             7.8 |                 7.8 |       7.6 |
 | spatial  |    50000 |     37.1 |         37.6 |            37.1 |                36.7 |      36.8 |
 
-Peak Python allocations while handling the result (temporal, 50000 polygons): 27 MB for CSV, 23 MB for Parquet, 107 MB in memory.
+Peak Python allocations while handling the result (temporal, 50000 polygons): 27 MB for CSV, 23 MB for Parquet, 107 MB in memory (with `spark.sql.execution.arrow.pyspark.enabled=false`, the default on Spark 4.0).
+
+With Arrow enabled (`spark.sql.execution.arrow.pyspark.enabled=true`, the default from Spark 4.2 onwards, requires `pyarrow`), the `toPandas` overhead disappears: on the same 50000-polygon temporal benchmark (PySpark 4.2.0), `in-memory` takes 24.1 s and 26.3 MB Python peak (matching CSV at 24.3 s / 26.9 MB and Parquet at 24.4 s / 23.4 MB; at 10000 polygons: 6.9 s / 5.3 MB).
 
 Take-aways:
 
 - Runtime is dominated by the aggregation itself. CSV and Parquet are equally fast, Parquet files are about 4.5x smaller
   (10000 polygons x 3 dates: 0.4 MB instead of 1.9 MB), which helps for `distributed` output on object storage.
-- In-memory is as fast as the file variants up to about 1000 polygons. Beyond that, collecting through `toPandas` is slower
-  (+35% at 10000, +50% at 50000 polygons for a temporal cube) and needs 4x more driver (Python) memory.
+- Without Arrow (`spark.sql.execution.arrow.pyspark.enabled=false`), in-memory is as fast as the file variants up to about 1000 polygons;
+  beyond that, collecting through `toPandas` is slower (+35% at 10000, +50% at 50000 polygons for a temporal cube) and needs 4x more driver (Python) memory.
+  Enabling `spark.sql.execution.arrow.pyspark.enabled=true` removes both the runtime and Python-memory penalty.
 - These numbers do not include the cost of the shared volume (PVC mount) or S3 round trips,
   which is what the file-less variants avoid. That has to be measured on the actual deployment.
 
 ## Recommendations
 
 - Deployments with a shared volume or where it is a problem to have one (Kubernetes):
-  `aggregate_spatial_in_memory_max_polygons` around 1000, so small requests do not touch the volume.
+  `aggregate_spatial_in_memory_max_polygons` around 1000 (or higher once validated on the cluster), so small requests do not touch the volume.
+  On Spark < 4.2, set `spark.sql.execution.arrow.pyspark.enabled=true` so `toPandas` uses Arrow instead of pickle.
 - Larger requests (up to the 10000+ polygons the file output was made for):
   `aggregate_spatial_output_format="parquet"`, and `aggregate_spatial_output_filesystem="distributed"` where no shared volume is available.
 - Keep the defaults (`csv`, `file`, in-memory disabled) where nothing is known yet: they are the behaviour from before these options.
