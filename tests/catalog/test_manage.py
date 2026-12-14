@@ -335,6 +335,26 @@ class TestBuildMetadata:
             }
         )
 
+    def test_other_data_source_type(self):
+        metadata = build_stac_collection_metadata(
+            id="FOOBAR",
+            stac_url="https://stac.test/c/foobar1",
+            data_source={"type": "foo-type", "important-setting": "bar"},
+            bands=[BandMetadata(name="blue", description="Not red")],
+        )
+        assert metadata == dirty_equals.IsPartialDict(
+            {
+                "_vito": {
+                    "data_source": {
+                        "type": "foo-type",
+                        "important-setting": "bar",
+                        "enrich": True,
+                    },
+                    "management_info": {"enrichment_mode": "legacy_at_runtime"},
+                }
+            }
+        )
+
 
 class TestExtractBandMetadata:
     def test_empty(self):
