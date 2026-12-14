@@ -146,8 +146,8 @@ config = GpsBackendConfig(
     job_option_tuners=[
         FirstApplicableTuner(
             tuners=[
-                ExecutorTuning(small_job=very_small_job, min_executors=0, max_executors=1),
-                ExecutorTuning(small_job=small_job, max_executors=5),
+                ExecutorTuning(small_job=very_small_job, min_executors=1, max_executors=1),
+                ExecutorTuning(small_job=small_job, min_executors=1, max_executors=5),
             ]
         ),
         MemoryTuner(
