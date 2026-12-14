@@ -36,6 +36,27 @@ def jar_filename(url: str) -> str:
     return url.split("/")[-1]
 
 
+def _download(url: str, target: Path):
+    """
+    Download URL to target, through a temporary file,
+    so that the target is only replaced after a complete and validated download.
+    """
+    tmp = target.with_name(f".{target.name}.part")
+    try:
+        # Timeout (on connect and each read, not the total download) to fail fast
+        # when a VPN-only host silently drops connections.
+        with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT) as response, tmp.open("wb") as f:
+            expected_size = response.headers.get("Content-Length")
+            shutil.copyfileobj(response, f)
+        actual_size = tmp.stat().st_size
+        if expected_size is not None and actual_size != int(expected_size):
+            raise OSError(f"Incomplete download of {url!r}: got {actual_size} bytes, expected {expected_size}")
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 def download_jar(jar_dir: Path, url: str, force: bool = False, fallback_urls: Sequence[str] = ()) -> Path:
     """
     Download JAR at given URL to JAR dir.
@@ -49,15 +70,10 @@ def download_jar(jar_dir: Path, url: str, force: bool = False, fallback_urls: Se
         for i, u in enumerate(urls):
             logger.info(f"Downloading {u!r} to {target}")
             try:
-                # Timeout (on connect and each read, not the total download) to fail fast
-                # when a VPN-only host silently drops connections.
-                with urllib.request.urlopen(u, timeout=DOWNLOAD_TIMEOUT) as response, target.open("wb") as f:
-                    shutil.copyfileobj(response, f)
+                _download(u, target)
                 break
             except (urllib.error.URLError, OSError) as e:
-                if target.exists():
-                    target.unlink()
-                if not isinstance(e, urllib.error.HTTPError):
+                if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError):
                     _unreachable_hosts.add(urllib.parse.urlparse(u).hostname)
                 if i + 1 < len(urls):
                     logger.warning(f"Failed to download {u!r}: {e!r}. Trying fallback {urls[i + 1]!r}")
