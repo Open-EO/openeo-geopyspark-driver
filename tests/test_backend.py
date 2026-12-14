@@ -482,7 +482,7 @@ class TestSmallJobOptions:
             }
 
     def test_min_executors(self, backend_implementation):
-        tuner = ExecutorTuning(small_job=self._criteria(), max_executors=1, min_executors=0)
+        tuner = ExecutorTuning(small_job=self._criteria(), min_executors=0, max_executors=1)
         with gps_config_overrides(job_option_tuners=[tuner]):
             assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {
                 "max-executors": 1,
@@ -521,8 +521,8 @@ class TestSmallJobOptions:
         very_small_job = attrs.evolve(small_job, max_estimated_input_pixel=small_extent_pixels)
         tuner = FirstApplicableTuner(
             tuners=[
-                ExecutorTuning(small_job=very_small_job, min_executors=0, max_executors=1),
-                ExecutorTuning(small_job=small_job, max_executors=5),
+                ExecutorTuning(small_job=very_small_job, min_executors=1, max_executors=1),
+                ExecutorTuning(small_job=small_job, min_executors=1, max_executors=5),
             ]
         )
         assert tuner.owned_options == {"max-executors", "min-executors"}
