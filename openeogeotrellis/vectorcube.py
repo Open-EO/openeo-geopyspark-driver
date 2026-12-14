@@ -289,9 +289,20 @@ class _AggregateSpatialResultFromDataFrame(AggregateSpatialResultCSV):
         return super().run_udf(udf, runtime=runtime, context=context, env=env)
 
 
-def _with_utc_dates(df: pd.DataFrame) -> pd.DataFrame:
+_CSV_DATE_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
+def _with_utc_dates(df: pd.DataFrame, source_tz: Optional[str] = None) -> pd.DataFrame:
     if "date" in df.columns:
-        df["date"] = pd.to_datetime(df["date"], utc=True)
+        dates = pd.to_datetime(df["date"])
+        if dates.dt.tz is None:
+            if source_tz and source_tz.upper() != "UTC":
+                dates = dates.dt.tz_localize(source_tz).dt.tz_convert("UTC")
+            else:
+                dates = dates.dt.tz_localize("UTC")
+        else:
+            dates = dates.dt.tz_convert("UTC")
+        df["date"] = dates
     return df
 
 
@@ -320,7 +331,9 @@ class AggregateSpatialResultParquet(_AggregateSpatialResultFromDataFrame):
 
     def _write_csv(self):
         if self._parquet_paths():
-            self._stats_dataframe().to_csv(os.path.join(self._csv_dir, "converted.csv"), index=False)
+            self._stats_dataframe().to_csv(
+                os.path.join(self._csv_dir, "converted.csv"), index=False, date_format=_CSV_DATE_FORMAT
+            )
 
 
 class AggregateSpatialResultInMemory(_AggregateSpatialResultFromDataFrame):
@@ -332,17 +345,23 @@ class AggregateSpatialResultInMemory(_AggregateSpatialResultFromDataFrame):
     """
 
     def __init__(self, jdf, regions, metadata=None):
-        # `toPandas` collects the (small) result in the driver.
-        self._df = _with_utc_dates(pyspark.sql.DataFrame(jdf, SparkSession.builder.getOrCreate()).toPandas())
-        csv_dir = tempfile.mkdtemp(prefix="aggregate_spatial_in_memory_")
-        try:
-            super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True)
-        except BaseException:
-            shutil.rmtree(csv_dir, ignore_errors=True)
-            raise
+        # `toPandas` collects the (small) result in the driver, converting Spark `TimestampType`
+        # to naive datetimes in `spark.sql.session.timeZone`.
+        session = SparkSession.builder.getOrCreate()
+        raw_tz = session.conf.get("spark.sql.session.timeZone", None) if hasattr(session, "conf") else None
+        session_tz = raw_tz if isinstance(raw_tz, str) else None
+        self._df = _with_utc_dates(pyspark.sql.DataFrame(jdf, session).toPandas(), source_tz=session_tz)
+        super().__init__(None, regions=regions, metadata=metadata, cleanup=False)
 
     def _stats_dataframe(self) -> pd.DataFrame:
         return self._df
 
     def _write_csv(self):
-        self._df.to_csv(os.path.join(self._csv_dir, "in_memory.csv"), index=False)
+        csv_dir = tempfile.mkdtemp(prefix="aggregate_spatial_in_memory_")
+        try:
+            self._df.to_csv(os.path.join(csv_dir, "in_memory.csv"), index=False, date_format=_CSV_DATE_FORMAT)
+        except BaseException:
+            shutil.rmtree(csv_dir, ignore_errors=True)
+            raise
+        self._csv_dir = csv_dir
+        self._cleanup = DirectoryCleanup(csv_dir)
