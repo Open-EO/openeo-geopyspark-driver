@@ -188,8 +188,6 @@ def finalize_job(
             stac10_assets = {}
             for item in written_items.values():
                 for asset_id, asset in item.get("assets", {}).items():
-                    # STAC 1.0 asset keys are (backwards compatible) relative asset paths, unless they clash;
-                    # "file:local_path" always is the actual relative asset path
                     stac10_assets[unique_key(asset_id, asset)] = to_stac10_asset(item, asset)
             return stac10_assets, written_items
 
