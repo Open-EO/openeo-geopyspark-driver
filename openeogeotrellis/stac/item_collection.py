@@ -43,7 +43,7 @@ from urllib3 import Retry
 
 import openeo_driver.backend
 from openeogeotrellis.constants import EVAL_ENV_KEY, STAC_API_FILTER_BY_GEOMETRY_DEFAULT
-from openeogeotrellis.integrations.stac import CompactJsonStacIO, LoggingStacApiIO
+from openeogeotrellis.integrations.stac import CompactJsonStacIO, LoggingStacApiIO, UserAccessTokenHeaders
 from openeogeotrellis.stac.assets import is_band_asset
 from openeogeotrellis.stac.exceptions import LoadStacException
 from openeogeotrellis.stac.extents import (
@@ -230,6 +230,7 @@ class ItemCollection:
         filter_by_geometry: bool = False,
         spatial_filtering_geometries: Union[SpatialFilteringGeometries, None] = None,
         post_query_property_filtering: bool = POST_QUERY_PROPERTY_FILTERING_DEFAULT,
+        auth_headers: Optional[UserAccessTokenHeaders] = None,
     ) -> "ItemCollection":
         root_catalog = collection.get_root()
 
@@ -264,7 +265,7 @@ class ItemCollection:
         )
         query_info = ""
         try:
-            stac_io = LoggingStacApiIO(timeout=REQUESTS_TIMEOUT_SECONDS, max_retries=retry)
+            stac_io = LoggingStacApiIO(timeout=REQUESTS_TIMEOUT_SECONDS, max_retries=retry, auth_headers=auth_headers)
             client = pystac_client.Client.open(root_catalog.get_self_href(), modifier=modifier, stac_io=stac_io)
 
             cql2_filter = property_filter.to_cql2_filter(
@@ -454,9 +455,16 @@ class StacSourceResolver(Protocol):
 class LiveStacSourceResolver:
     """Resolves `url` by fetching/polling it as a live STAC object (Item/Collection/Catalog)."""
 
-    def __init__(self, *, stac_io: Optional[pystac.stac_io.StacIO] = None, polling: Optional[PollingConfig] = None):
+    def __init__(
+        self,
+        *,
+        stac_io: Optional[pystac.stac_io.StacIO] = None,
+        polling: Optional[PollingConfig] = None,
+        auth_headers: Optional[UserAccessTokenHeaders] = None,
+    ):
         self._stac_io = stac_io
         self._polling = polling or PollingConfig.from_backend_config()
+        self._auth_headers = auth_headers
 
     def resolve(self, url: str, *, spatiotemporal_extent: SpatioTemporalExtent) -> StacResolution:
         _dev_log.info(f"LiveStacSourceResolver: fetching STAC object from {url=} {spatiotemporal_extent=}")
@@ -466,6 +474,7 @@ class LiveStacSourceResolver:
             max_poll_delay_seconds=self._polling.max_poll_delay_seconds,
             max_poll_time=self._polling.deadline(),
             stac_io=self._stac_io,
+            auth_headers=self._auth_headers,
         )
         return StacResolution(stac_object=stac_object)
 
@@ -519,6 +528,7 @@ def _default_source_resolvers(
     user: Optional[User],
     batch_jobs: Optional[openeo_driver.backend.BatchJobs],
     stac_io: Optional[pystac.stac_io.StacIO],
+    auth_headers: Optional[UserAccessTokenHeaders] = None,
 ) -> List[StacSourceResolver]:
     """
     Own-job resolution is tried first: a URL pointing at one of the user's own
@@ -527,7 +537,7 @@ def _default_source_resolvers(
     resolvers: List[StacSourceResolver] = []
     if user and batch_jobs:
         resolvers.append(OwnJobStacSourceResolver(user=user, batch_jobs=batch_jobs))
-    resolvers.append(LiveStacSourceResolver(stac_io=stac_io))
+    resolvers.append(LiveStacSourceResolver(stac_io=stac_io, auth_headers=auth_headers))
     return resolvers
 
 
@@ -574,8 +584,13 @@ def construct_item_collection(
 
     netcdf_with_time_dimension = False
 
+    # User access token for allow-listed STAC APIs (e.g. for per-user throttling)
+    auth_headers = UserAccessTokenHeaders.from_user(user)
+
     if source_resolvers is None:
-        source_resolvers = _default_source_resolvers(user=user, batch_jobs=batch_jobs, stac_io=stac_io)
+        source_resolvers = _default_source_resolvers(
+            user=user, batch_jobs=batch_jobs, stac_io=stac_io, auth_headers=auth_headers
+        )
 
     # Own-job URLs (when tried) are served from the sibling job's results directly,
     # bypassing STAC fetching and property filtering; anything else falls through
@@ -664,6 +679,7 @@ def construct_item_collection(
                     post_query_property_filtering=feature_flags.get(
                         "post_query_property_filtering", POST_QUERY_PROPERTY_FILTERING_DEFAULT
                     ),
+                    auth_headers=auth_headers,
                 )
         else:
             assert isinstance(stac_object, pystac.Catalog)  # static Catalog + Collection

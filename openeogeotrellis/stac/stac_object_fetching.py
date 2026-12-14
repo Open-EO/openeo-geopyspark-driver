@@ -27,7 +27,7 @@ from urllib3 import Retry
 from openeo_driver.jobregistry import PARTIAL_JOB_STATUS
 
 from openeogeotrellis.config import get_backend_config
-from openeogeotrellis.integrations.stac import ResilientStacIO
+from openeogeotrellis.integrations.stac import ResilientStacIO, UserAccessTokenHeaders
 
 logger = logging.getLogger(__name__)
 
@@ -122,9 +122,13 @@ def await_stac_object(
     max_poll_delay_seconds: float,
     max_poll_time: float,
     stac_io: Optional[pystac.stac_io.StacIO] = None,
+    auth_headers: Optional[UserAccessTokenHeaders] = None,
 ) -> STACObject:
+    """
+    :param auth_headers: optional user access token headers (only applies when no explicit `stac_io` is given)
+    """
     if stac_io is None:
-        stac_io = ResilientStacIO(stac_requests_session())
+        stac_io = ResilientStacIO(stac_requests_session(), auth_headers=auth_headers)
 
     while True:
         stac_object = pystac.read_file(href=url, stac_io=stac_io)

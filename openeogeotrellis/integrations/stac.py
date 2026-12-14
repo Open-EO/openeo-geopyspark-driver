@@ -5,13 +5,18 @@ import logging
 import re
 import threading
 from collections import OrderedDict
-from typing import List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import pystac
 import pystac.stac_io
 import requests
+import requests.auth
+from openeo_driver.users import User
+
+from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.integrations.s3_client import S3ClientBuilder
+from openeogeotrellis.util.url import UrlPrefixMatcher
 from pystac.stac_io import DefaultStacIO
 from pystac_client.stac_api_io import StacApiIO
 
@@ -175,6 +180,57 @@ def _log_stac_response(response: requests.Response, *args, **kwargs) -> None:
     )
 
 
+class UserAccessTokenHeaders:
+    """
+    HTTP library agnostic provider of request headers
+    to pass the user's access token as bearer token,
+    but only for request URLs that are allow-listed.
+
+    Headers must be resolved per request URL (not once per client/session),
+    because STAC clients also follow links (children, items, pagination, ...)
+    which might point to other hosts.
+    Use a thin adapter to hook this into a particular HTTP library
+    (e.g. `_RequestsAuthAdapter` for `requests`).
+    """
+
+    def __init__(self, access_token: str, url_matcher: UrlPrefixMatcher):
+        self._access_token = access_token
+        self._url_matcher = url_matcher
+
+    def get_headers(self, url: str) -> Dict[str, str]:
+        if self._url_matcher.match(url):
+            return {"Authorization": f"Bearer {self._access_token}"}
+        return {}
+
+    @classmethod
+    def from_user(
+        cls, user: Optional[User], *, url_prefixes: Optional[Iterable[str]] = None
+    ) -> Optional["UserAccessTokenHeaders"]:
+        """
+        Build from the user's access token (if any)
+        and the URL prefixes (by default from backend config `stac_api_user_access_token_url_prefixes`).
+        Returns `None` if there is nothing to do (no user, no access token or no URL prefixes).
+        """
+        if url_prefixes is None:
+            url_prefixes = get_backend_config().stac_api_user_access_token_url_prefixes
+        access_token = ((user and user.internal_auth_data) or {}).get("access_token")
+        if access_token and url_prefixes:
+            return cls(access_token=access_token, url_matcher=UrlPrefixMatcher(url_prefixes))
+        return None
+
+
+class _RequestsAuthAdapter(requests.auth.AuthBase):
+    """Adapter to use `UserAccessTokenHeaders` as `requests` auth (e.g. `session.auth`)."""
+
+    def __init__(self, headers: UserAccessTokenHeaders):
+        self._headers = headers
+
+    def __call__(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
+        if request.url:
+            request.headers.update(self._headers.get_headers(url=request.url))
+        return request
+
+
 class ResilientStacIO(DefaultStacIO):
     """
     A STAC IO implementation that supports reading with timeout and retry.
@@ -183,10 +239,14 @@ class ResilientStacIO(DefaultStacIO):
     def __init__(
         self,
         session: Optional[requests.Session] = None,
-     ):
+        *,
+        auth_headers: Optional[UserAccessTokenHeaders] = None,
+    ):
         super().__init__()
         self._session = session or requests.Session()
         self._session.hooks["response"].append(_log_stac_response)
+        if auth_headers:
+            self._session.auth = _RequestsAuthAdapter(auth_headers)
 
     def read_text_from_href(self, href: str) -> str:
         """Reads file as a UTF-8 string, with retry and timeout support.
@@ -224,9 +284,11 @@ class LoggingStacApiIO(StacApiIO):
     # TODO: this class is called "Logging..." but is mostly about caching
     # TODO: both ResilientStacIO and LoggingStacApiIO do logging and caching now. Is that functional duplication (still) necessary?
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, auth_headers: Optional[UserAccessTokenHeaders] = None, **kwargs):
         super().__init__(*args, **kwargs)
         self.session.hooks["response"].append(_log_stac_response)
+        if auth_headers:
+            self.session.auth = _RequestsAuthAdapter(auth_headers)
 
     def read_text_from_href(self, href: str) -> str:
         cached = _stac_response_cache.get(href)

@@ -78,33 +78,42 @@ Consequences of these clarifications:
    Each prefix must at least include protocol, host and a path of at least `/`
    (e.g. `https://stac.example.com/` or `https://stac.example.com/v1/`):
    a bare `https://stac.example.com` would also match e.g. `https://stac.example.com.evil.test/`.
-   Normalize this when loading the config
+   The config option itself is a plain list of strings:
+   normalization and matching are encapsulated in a `UrlPrefixMatcher` (`openeogeotrellis/util/url.py`),
+   which normalizes the prefixes in its constructor
    (e.g. add missing `/` path, lowercase protocol and host;
-   prefixes without protocol or host can not be normalized and should be rejected).
+   prefixes without protocol or host are rejected with `ValueError`)
+   and provides a `match(url)` method.
    Document it (`docs/configuration.md` or the `GpsBackendConfig` docstring).
 
-3. **Auth helper**: a `requests.auth.AuthBase` subclass (e.g. in `openeogeotrellis/integrations/stac.py`)
-   that adds `Authorization: Bearer <token>` only when the request URL matches the allow list.
+3. **Auth helper**: an HTTP library agnostic `UserAccessTokenHeaders` (in `openeogeotrellis/integrations/stac.py`)
+   with a `get_headers(url)` method that returns `Authorization: Bearer <token>` only when the URL matches the allow list.
    The allow list check must happen per request, not once per client:
    a StacIO/client also follows links (children, items, pagination "next" links)
    that may point to other hosts, so static client-level headers could leak the token.
-   As both StacIO implementations wrap a `requests.Session`,
-   setting `session.auth` covers both, without overriding their request methods.
+   This object is what gets passed around (as `auth_headers`).
+   Only the StacIO implementations hook it into their HTTP library through a thin adapter,
+   e.g. a `requests.auth.AuthBase` adapter set as `session.auth`
+   (covers both current StacIO implementations without overriding their request methods).
+   This keeps the door open to replacing `requests` (e.g. with an async client like `httpx` or `aiohttp`):
+   only a new adapter would be needed.
    (Caveat: requests drops the header on cross-host redirects, also between allow-listed hosts.)
-   Plus a small factory to build it from an optional `User`:
+   Plus a small factory (`from_user`) to build it from an optional `User`:
    returns `None` when there is no user, no access token, or an empty allow list.
+   Note: the token is only sent on requests made through StacIO instances we construct with these headers.
+   Anything going through pystac's own `DefaultStacIO` (urllib/urllib3), e.g. as fallback when following links,
+   will not get the token: guarded by tests rather than by construction.
 
 4. **Wire into the StacIO implementations**:
-   - `ResilientStacIO`: set `session.auth` (via constructor argument or on the provided session).
-   - `LoggingStacApiIO`: set `self.session.auth` (or use `StacApiIO`'s `request_modifier`).
-   - `ItemCollection.from_stac_api`: accept the auth (or user) as parameter
+   - `ResilientStacIO` and `LoggingStacApiIO`: accept `auth_headers` and set `session.auth` with the `requests` adapter.
+   - `ItemCollection.from_stac_api`: accept `auth_headers`
      and pass it to the `LoggingStacApiIO` it constructs.
-   - `await_stac_object` / `LiveStacSourceResolver`: pass the auth to the default `ResilientStacIO`.
+   - `await_stac_object` / `LiveStacSourceResolver`: pass `auth_headers` to the default `ResilientStacIO`.
 
 5. **Plumb user through call sites**:
    - `construct_item_collection` (`openeogeotrellis/stac/item_collection.py`): already receives `user`
      (from `openeogeotrellis/load_stac.py`); build auth from it
-     and pass it on to the source resolvers and `from_stac_api`.
+     and pass it on (as `auth_headers`) to the source resolvers and `from_stac_api`.
    - Call sites that currently don't pass `user` (take it from `env[EVAL_ENV_KEY.USER]`):
      - `openeogeotrellis/collections/sentinel3.py`
      - `openeogeotrellis/collections/s1backscatter_orfeo.py`
@@ -115,10 +124,11 @@ Consequences of these clarifications:
      probably not allow-listed, but trivial to include for consistency.
 
 6. **Tests** (pytest, `tests/`):
-   - Auth helper: header added for allow-listed URL prefix, not for other URLs
+   - `UserAccessTokenHeaders`: headers for allow-listed URL prefix, not for other URLs
      (including look-alike hosts like `https://stac.example.com.evil.test/`), not without user/token.
-   - Config normalization: e.g. `https://stac.example.com` becomes `https://stac.example.com/`;
+   - `UrlPrefixMatcher`: e.g. `https://stac.example.com` is normalized to `https://stac.example.com/`;
      prefixes without protocol or host are rejected.
+   - StacIO implementations: `Authorization` header only on allow-listed requests.
    - `load_stac` against a dummy STAC API (see `openeogeotrellis/testing.py`)
      with allow list configured: check `Authorization` header on root/collection/search requests.
 

@@ -6,16 +6,64 @@ import pystac
 import pytest
 import responses
 from openeo.testing.stac import StacDummyBuilder
+from openeo_driver.users import User
 
 from openeogeotrellis.integrations.stac import (
     CompactJsonStacIO,
     ComposableStacIO,
     CompositeStacIO,
+    LoggingStacApiIO,
     ResilientStacIO,
     S3StacIO,
+    UserAccessTokenHeaders,
     _TieredStacResponseCache,
     ref_as_str,
 )
+from openeogeotrellis.testing import gps_config_overrides
+from openeogeotrellis.util.url import UrlPrefixMatcher
+
+
+class TestUserAccessTokenHeaders:
+    @pytest.mark.parametrize(
+        ["url", "expected"],
+        [
+            ("https://stac.test/collections/c1/items/i1", {"Authorization": "Bearer t0k3n"}),
+            ("https://other.test/v1/collections/c1/items/i1", {"Authorization": "Bearer t0k3n"}),
+            ("https://other.test/v2/collections/c1/items/i1", {}),
+            ("https://stac.test.evil.test/collections/c1/items/i1", {}),
+        ],
+    )
+    def test_get_headers(self, url, expected):
+        auth_headers = UserAccessTokenHeaders(
+            access_token="t0k3n", url_matcher=UrlPrefixMatcher(["https://stac.test/", "https://other.test/v1/"])
+        )
+        assert auth_headers.get_headers(url) == expected
+
+    @pytest.mark.parametrize(
+        ["user", "url_prefixes", "expected"],
+        [
+            (User("john", internal_auth_data={"access_token": "t0k3n"}), ["https://stac.test/"], True),
+            (User("john", internal_auth_data={"access_token": "t0k3n"}), [], False),
+            (User("john", internal_auth_data={"authentication_method": "basic"}), ["https://stac.test/"], False),
+            (User("john"), ["https://stac.test/"], False),
+            (None, ["https://stac.test/"], False),
+        ],
+    )
+    def test_from_user(self, user, url_prefixes, expected):
+        with gps_config_overrides(stac_api_user_access_token_url_prefixes=url_prefixes):
+            auth_headers = UserAccessTokenHeaders.from_user(user)
+        assert isinstance(auth_headers, UserAccessTokenHeaders) == expected
+
+    def test_from_user_normalization(self):
+        with gps_config_overrides(stac_api_user_access_token_url_prefixes=["HTTPS://Stac.Test"]):
+            auth_headers = UserAccessTokenHeaders.from_user(User("john", internal_auth_data={"access_token": "t0k3n"}))
+        assert auth_headers.get_headers("https://stac.test/search") == {"Authorization": "Bearer t0k3n"}
+        assert auth_headers.get_headers("https://stac.test.evil.test/search") == {}
+
+    def test_from_user_invalid_prefix(self):
+        with gps_config_overrides(stac_api_user_access_token_url_prefixes=["stac.test"]):
+            with pytest.raises(ValueError, match="must include protocol and host"):
+                UserAccessTokenHeaders.from_user(User("john", internal_auth_data={"access_token": "t0k3n"}))
 
 
 class TestResilientStacIO:
@@ -28,12 +76,42 @@ class TestResilientStacIO:
         assert stac_api_io.read_text_from_href("https://example.test") == '{"hello": "world"}'
 
     @responses.activate
+    def test_user_access_token_headers(self):
+        responses.get("https://stac.test/items/i1.json", json={"id": "i1"})
+        responses.get("https://other.test/items/i2.json", json={"id": "i2"})
+
+        auth_headers = UserAccessTokenHeaders(
+            access_token="t0k3n", url_matcher=UrlPrefixMatcher(["https://stac.test/"])
+        )
+        stac_io = ResilientStacIO(auth_headers=auth_headers)
+        stac_io.read_text_from_href("https://stac.test/items/i1.json")
+        stac_io.read_text_from_href("https://other.test/items/i2.json")
+
+        assert [c.request.headers.get("Authorization") for c in responses.calls] == ["Bearer t0k3n", None]
+
+    @responses.activate
     def test_http_error(self):
         responses.get("https://example.test", status=500)
 
         stac_api_io = ResilientStacIO()
         with pytest.raises(Exception, match="Could not read uri https://example.test"):
             stac_api_io.read_text_from_href("https://example.test")
+
+
+class TestLoggingStacApiIO:
+    @responses.activate
+    def test_user_access_token_headers(self):
+        responses.get("https://stac.test/collections/c1/items", json={"features": []})
+        responses.get("https://other.test/collections/c2/items", json={"features": []})
+
+        auth_headers = UserAccessTokenHeaders(
+            access_token="t0k3n", url_matcher=UrlPrefixMatcher(["https://stac.test/"])
+        )
+        stac_io = LoggingStacApiIO(auth_headers=auth_headers)
+        stac_io.request("https://stac.test/collections/c1/items")
+        stac_io.request("https://other.test/collections/c2/items")
+
+        assert [c.request.headers.get("Authorization") for c in responses.calls] == ["Bearer t0k3n", None]
 
 
 def test_ref_as_str_simple_str():
