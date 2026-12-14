@@ -4,6 +4,7 @@ from openeogeotrellis.stac.size_estimation import (
     DimensionSizeEstimate,
     _request_cache,
     _StacRequestCache,
+    cql2_filter_from_properties,
     estimate_load_collection_dimension_sizes,
     get_stac_collection_url,
 )
@@ -128,6 +129,71 @@ class TestEstimateLoadCollectionDimensionSizes:
                 temporal_extent=("2024-01-01", "2024-02-01"),
             )
         assert [r.url for r in stac.request_history if r.method == "GET"].count(COLLECTION_URL) == 1
+
+
+    def test_temporal_probe_at_center(self, stac):
+        estimate_load_collection_dimension_sizes(
+            metadata=_layer_metadata({"type": "file-s2"}, links=[DERIVED_FROM]),
+            spatial_extent={"west": 4, "south": 50, "east": 6, "north": 52},
+            temporal_extent=("2024-01-01", "2024-02-01"),
+        )
+        bboxes = [r.json()["bbox"] for r in stac.request_history if r.method == "POST"]
+        assert [4, 50, 6, 52] in bboxes
+        assert [4.995, 50.995, 5.005, 51.005] in [[round(c, 6) for c in b] for b in bboxes]
+
+    def test_cql2_filter(self, requests_mock):
+        requests_mock.get(COLLECTION_URL, json=STAC_COLLECTION)
+        requests_mock.get(ROOT_URL, json=STAC_ROOT)
+
+        def search(request, context):
+            n = 2 if "filter" in request.json() else 5
+            return {"features": [_item(f"2024-01-{d:02d}T10:30:00Z") for d in range(25, 25 - 5 * n, -5)]}
+
+        requests_mock.post(SEARCH_URL, json=search)
+        cql2_filter = {"op": "<=", "args": [{"property": "eo:cloud_cover"}, 20]}
+        estimate = estimate_load_collection_dimension_sizes(
+            metadata=_layer_metadata({"type": "file-s2"}, links=[DERIVED_FROM]),
+            spatial_extent={"west": 5, "south": 51, "east": 5.1, "north": 51.1},
+            temporal_extent=("2024-01-01", "2024-02-01"),
+            cql2_filter=cql2_filter,
+        )
+        assert estimate.t == 2
+        filtered = [r.json() for r in requests_mock.request_history if r.method == "POST" and "filter" in r.json()]
+        assert filtered and all(b["filter"] == cql2_filter and b["filter-lang"] == "cql2-json" for b in filtered)
+
+    def test_full_probe_page_single_day(self, requests_mock):
+        requests_mock.get(COLLECTION_URL, json=STAC_COLLECTION)
+        requests_mock.get(ROOT_URL, json=STAC_ROOT)
+        requests_mock.post(SEARCH_URL, json={"features": [_item("2024-01-25T10:30:00Z")] * 25})
+        estimate = estimate_load_collection_dimension_sizes(
+            metadata=_layer_metadata({"type": "file-s2"}, links=[DERIVED_FROM]),
+            spatial_extent={"west": 5, "south": 51, "east": 5.1, "north": 51.1},
+            temporal_extent=("2024-01-01", "2024-02-01"),
+        )
+        assert estimate.t is None
+
+
+def test_cql2_filter_from_properties():
+    properties = {
+        "eo:cloud_cover": {
+            "process_graph": {
+                "lte": {
+                    "process_id": "lte",
+                    "arguments": {"x": {"from_parameter": "value"}, "y": 20},
+                    "result": True,
+                }
+            }
+        }
+    }
+    assert cql2_filter_from_properties({}, properties) == {
+        "op": "<=",
+        "args": [{"property": "eo:cloud_cover"}, 20],
+    }
+    metadata = _layer_metadata(
+        {"type": "stac", "load_stac_feature_flags": {"property_filter_adaptations": {"eo:cloud_cover": "drop"}}}
+    )
+    assert cql2_filter_from_properties(metadata, properties) is None
+    assert cql2_filter_from_properties({}, None) is None
 
 
 class TestStacRequestCache:

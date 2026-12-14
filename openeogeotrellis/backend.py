@@ -1612,13 +1612,18 @@ class GpsProcessing(ConcreteProcessing):
 
     @typechecked
     def calculate_estimated_input_pixel(
-        self, env: EvalEnv, source_constraints: List[SourceConstraint], strict: bool = False
+        self,
+        env: EvalEnv,
+        source_constraints: List[SourceConstraint],
+        strict: bool = False,
+        use_stac: bool = False,
     ) -> Optional[float]:
         """
         Estimate the total input pixels (pixels x temporal observations x bands)
         loaded by all `load_collection` source constraints.
 
         :param strict: fail (return None) when no GSD was found for a collection, instead of assuming a default.
+        :param use_stac: use STAC based dimension size estimates where available (see `estimate_load_collection_pixels`).
 
         :return: estimated input pixels, or None if any `load_collection` could not be estimated.
         """
@@ -1631,7 +1636,12 @@ class GpsProcessing(ConcreteProcessing):
             cid = source_id.arguments[0]
             load_params = _extract_load_parameters(env, source_id=source_id)
             pixels, error = estimate_load_collection_pixels(
-                collection_id=cid, load_params=load_params, env=env, strict=strict
+                collection_id=cid,
+                load_params=load_params,
+                env=env,
+                strict=strict,
+                use_stac=use_stac,
+                stac_time_budget=get_backend_config().stac_size_estimation_time_budget,
             )
             if error:
                 logger.warning(f"calculate_estimated_input_pixel: failed to estimate {cid!r}: {error}")
@@ -2399,7 +2409,7 @@ class GpsBatchJobs(backend.BatchJobs):
         log the STAC based estimate of each `load_collection` next to the legacy one, without affecting the job.
         """
         config = get_backend_config()
-        if config.stac_size_estimation != "shadow":
+        if config.stac_size_estimation not in ("shadow", "on"):
             return
         try:
             env, source_constraints = dry_run()
@@ -2442,7 +2452,7 @@ class GpsBatchJobs(backend.BatchJobs):
             dry_run=dry_run,
             process_registry=GpsProcessing().get_process_registry(api_version=api_version),
             estimate_input_pixel=lambda env, source_constraints: GpsProcessing().calculate_estimated_input_pixel(
-                env, source_constraints, strict=True
+                env, source_constraints, strict=True, use_stac=get_backend_config().stac_size_estimation == "on"
             ),
             get_collection_metadata=self._catalog.get_collection_metadata,
         )

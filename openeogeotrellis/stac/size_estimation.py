@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Hashable, Optional, Tuple
 
 import attrs
-from openeo.metadata._estimates import StacSizeEstimator, _RequestFailure, _SpatialGrid
+from openeo.metadata._estimates import StacSizeEstimator, _bbox_to_wgs84, _RequestFailure, _SpatialGrid
 from openeo.util import BBoxDict, normalize_crs_or_passthrough
 from openeo.utils.caching import CACHE_MISS, BasicCache
 from openeo_driver.util.caching import BoundedTtlCache
@@ -42,6 +42,46 @@ class _StacRequestCache(BasicCache):
 
 
 _request_cache = _StacRequestCache()
+
+
+# Size (in degrees) of the bounding box around the center of the spatial extent to estimate the temporal
+# dimension size from: the number of observations at a single location, rather than the number of distinct
+# acquisition days anywhere in a large extent (which would e.g. approach daily for Sentinel-2 over a continent).
+TEMPORAL_PROBE_SIZE = 0.01
+
+
+class _FilteringStacSizeEstimator(StacSizeEstimator):
+    """`StacSizeEstimator` that applies a CQL2-JSON filter (e.g. `eo:cloud_cover`) to its item search probes."""
+
+    def __init__(self, *args, cql2_filter: Optional[dict] = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._cql2_filter = cql2_filter
+
+    def _request_json(self, method: str, url: str, **kwargs) -> Optional[dict]:
+        if method == "POST" and self._cql2_filter and isinstance(kwargs.get("json"), dict):
+            kwargs["json"] = {**kwargs["json"], "filter": self._cql2_filter, "filter-lang": "cql2-json"}
+        return super()._request_json(method, url, **kwargs)
+
+    def estimate_temporal_dimension_size(self, *, bbox: BBoxDict, datetime=None, exclusive_end=None) -> Optional[int]:
+        t = super().estimate_temporal_dimension_size(bbox=bbox, datetime=datetime, exclusive_end=exclusive_end)
+        bounds = _bbox_to_wgs84(bbox)
+        probe = self._probe(bounds, datetime) if bounds else None
+        if t is not None and t < 2 and probe and len(probe.features) >= self.limit:
+            # Full probe page within a single day: can not be extrapolated, so the actual size is unknown.
+            return None
+        return t
+
+
+def _temporal_probe_bbox(bbox: BBoxDict) -> BBoxDict:
+    """Small bounding box (in EPSG:4326) around the center of the given one, or the bounding box itself."""
+    bounds = _bbox_to_wgs84(bbox)
+    if not bounds:
+        return bbox
+    west, south, east, north = bounds
+    if west > east or (east - west <= TEMPORAL_PROBE_SIZE and north - south <= TEMPORAL_PROBE_SIZE):
+        return bbox
+    x, y, d = (west + east) / 2, (south + north) / 2, TEMPORAL_PROBE_SIZE / 2
+    return BBoxDict(west=x - d, south=y - d, east=x + d, north=y + d, crs=4326)
 
 
 @attrs.frozen
@@ -89,20 +129,43 @@ def _grid_from_steps(metadata: dict) -> Optional[_SpatialGrid]:
     return None
 
 
+def cql2_filter_from_properties(metadata: dict, properties: Optional[dict]) -> Optional[dict]:
+    """
+    CQL2-JSON filter from the `properties` (property filter process graphs) of a `load_collection`,
+    with the `property_filter_adaptations` of the collection (if any), or None when not possible.
+    """
+    from openeogeotrellis.stac.property_filter import AdaptingPropertyFilter, PropertyFilter
+
+    if not properties:
+        return None
+    data_source = (metadata.get("_vito") or {}).get("data_source") or {}
+    adaptations = (data_source.get("load_stac_feature_flags") or {}).get("property_filter_adaptations")
+    try:
+        if adaptations:
+            return AdaptingPropertyFilter(properties, adaptations=adaptations).to_cql2_json()
+        return PropertyFilter(properties).to_cql2_json()
+    except Exception:
+        return None
+
+
 def estimate_load_collection_dimension_sizes(
     *,
     metadata: dict,
     spatial_extent: dict,
     temporal_extent: Tuple[Optional[str], Optional[str]],
     time_budget: float = 5.0,
+    cql2_filter: Optional[dict] = None,
 ) -> Optional[DimensionSizeEstimate]:
     """
     Estimate the native dimension sizes of a `load_collection` from the STAC collection behind it.
+    The temporal dimension size is estimated as the number of observations around the center of the spatial extent.
 
     :param metadata: layer catalog metadata of the collection
     :param spatial_extent: bounding box (`west`, `south`, `east`, `north` and optional `crs`) to load
     :param temporal_extent: (normalized) temporal extent to load (end exclusive)
     :param time_budget: overall time budget (in seconds) of the STAC requests
+    :param cql2_filter: CQL2-JSON filter (e.g. from the `load_collection` property filters) for the temporal estimate.
+        When the filtered search fails, the temporal estimate is retried without filter (an upper limit).
 
     :return: estimated dimension sizes, or None when there is no STAC collection to estimate from.
     """
@@ -117,7 +180,7 @@ def estimate_load_collection_dimension_sizes(
         crs=spatial_extent.get("crs") or 4326,
     )
     start, end = temporal_extent
-    estimator = StacSizeEstimator(url, time_budget=time_budget, cache=_request_cache)
+    estimator = _FilteringStacSizeEstimator(url, time_budget=time_budget, cache=_request_cache)
     x, y = estimator.estimate_spatial_dimension_sizes(
         bbox=bbox, datetime=(start, end), fallback_grid=_grid_from_steps(metadata)
     ) or (None, None)
@@ -125,5 +188,17 @@ def estimate_load_collection_dimension_sizes(
     if smart_bool(data_source.get("consider_as_singular_time_step", False)):
         t = 1
     else:
-        t = estimator.estimate_temporal_dimension_size(bbox=bbox, datetime=(start, end), exclusive_end=end)
+        # Separate estimators (with a shared time budget deadline): their probe caches are filter specific.
+        t = None
+        probe_bbox = _temporal_probe_bbox(bbox)
+        for f in ([cql2_filter] if cql2_filter else []) + [None]:
+            temporal_estimator = _FilteringStacSizeEstimator(
+                url, time_budget=time_budget, cache=_request_cache, cql2_filter=f
+            )
+            temporal_estimator._deadline = estimator._deadline
+            t = temporal_estimator.estimate_temporal_dimension_size(
+                bbox=probe_bbox, datetime=(start, end), exclusive_end=end
+            )
+            if t is not None:
+                break
     return DimensionSizeEstimate(x=x, y=y, t=t)

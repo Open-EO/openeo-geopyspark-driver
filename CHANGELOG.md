@@ -26,6 +26,7 @@ without compromising stable operations.
 - `aggregate_spatial`: Parquet and in-memory results are no longer converted to CSV and read back again: JSON, GeoParquet, NetCDF, CovJSON and vector cube conversion use the data directly, and a CSV file is only written when the result is requested as CSV (or for `run_udf`). [openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)
 - `save_result`: by default, include process graph node ID in output file names of type `GTiff`, `netCDF` and `Zarr`. This breaking change only applies to STAC 1.1 job results and `filename_prefix` can still be used to override it. ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
 - New backend config `stac_size_estimation` (default `"off"`): in `"shadow"` mode, batch job start logs a STAC based size estimate of each `load_collection` (based on the `derived_from` STAC collection) next to the legacy estimate, without affecting the job ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
+- `stac_size_estimation`: new mode `"on"` that uses the STAC based dimension sizes for the estimated input pixels of job option tuning (not for the extent check). The temporal size is now estimated around the center of the spatial extent, applies the `load_collection` property filters (e.g. `eo:cloud_cover`) and is unknown for a full single-day probe page ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 
 ## 0.74.0
 

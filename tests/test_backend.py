@@ -473,6 +473,15 @@ class TestSmallJobOptions:
         with gps_config_overrides(job_option_tuners=[]):
             assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {}
 
+    @pytest.mark.parametrize(["stac_size_estimation", "expected_use_stac"], [("off", False), ("on", True)])
+    def test_stac_size_estimation(self, backend_implementation, stac_size_estimation, expected_use_stac):
+        process_graph = self._load_collection_graph(self.SMALL_EXTENT)
+        with gps_config_overrides(stac_size_estimation=stac_size_estimation), mock.patch(
+            "openeogeotrellis.backend.estimate_load_collection_pixels", return_value=(10, None)
+        ) as estimate, mock.patch.object(backend_implementation.batch_jobs, "_shadow_stac_size_estimation"):
+            self._determine(backend_implementation, process_graph)
+        assert estimate.call_args.kwargs["use_stac"] is expected_use_stac
+
     def test_custom_config(self, backend_implementation):
         tuner = MaxExecutorsTuner(
             small_job=SmallJobCriteria(max_estimated_input_pixel=1e12, included_collections=["COPERNICUS_30"]),

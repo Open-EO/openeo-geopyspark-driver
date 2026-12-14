@@ -315,8 +315,10 @@ class GpsBackendConfig(OpenEoBackendConfig):
     - "off": disabled
     - "shadow": estimate at batch job start and only log the result (next to the legacy estimate),
       without affecting the job
+    - "on": like "shadow", and also use the STAC based estimate (where available) for the estimated input pixels
+      of automatic job option tuning (`job_option_tuners`). The extent check is not affected.
     """
-    stac_size_estimation: str = attrs.field(default="off", validator=attrs.validators.in_(["off", "shadow"]))
+    stac_size_estimation: str = attrs.field(default="off", validator=attrs.validators.in_(["off", "shadow", "on"]))
     """Overall time budget (in seconds) for the STAC requests of a single STAC based size estimation."""
     stac_size_estimation_time_budget: float = 2.0
 

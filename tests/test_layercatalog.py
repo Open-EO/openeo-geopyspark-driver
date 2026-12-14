@@ -28,7 +28,9 @@ from openeogeotrellis.layercatalog import (
     _merge_layers_with_common_name,
     get_layer_catalog,
     _read_catalog_file,
+    estimate_datacube_pixels,
 )
+from openeogeotrellis.stac.size_estimation import DimensionSizeEstimate
 from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.vault import Vault
 from tests.data import get_test_data_file
@@ -588,3 +590,32 @@ def test_get_sar_backscatter_arguments(load_params: LoadParameters, sar_backscat
     assert isinstance(sar_backscatter_arguments, SarBackscatterArgs)
     assert sar_backscatter_arguments._asdict() == dirty_equals.IsPartialDict(expected)
     assert caplog.text == ""
+
+
+@pytest.mark.parametrize(
+    ["native_dimension_sizes", "target_resolution", "expected"],
+    [
+        (None, None, 100 * 100 * 3 * 2),
+        (DimensionSizeEstimate(x=50, y=40, t=7), None, 50 * 40 * 7 * 2),
+        (DimensionSizeEstimate(x=50, y=40, t=None), None, 50 * 40 * 3 * 2),
+        (DimensionSizeEstimate(x=None, y=None, t=7), None, 100 * 100 * 7 * 2),
+        # Resampling overrides the native x/y size, but not the temporal one
+        (DimensionSizeEstimate(x=50, y=40, t=7), (20, 20), 50 * 50 * 7 * 2),
+    ],
+)
+def test_estimate_datacube_pixels_native_dimension_sizes(native_dimension_sizes, target_resolution, expected):
+    load_params = LoadParameters(
+        spatial_extent={"west": 500000, "south": 5600000, "east": 501000, "north": 5601000, "crs": "EPSG:32631"},
+        target_resolution=target_resolution,
+    )
+    estimated, message = estimate_datacube_pixels(
+        load_params,
+        number_of_temporal_observations=3,
+        nr_bands=2,
+        cell_width=10,
+        cell_height=10,
+        native_crs="EPSG:32631",
+        native_dimension_sizes=native_dimension_sizes,
+    )
+    assert message is None
+    assert estimated == pytest.approx(expected)
