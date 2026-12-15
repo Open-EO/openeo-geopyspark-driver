@@ -66,6 +66,24 @@ class JobProfile:
             collection_ids.append(source_id.arguments[0])
         return collection_ids
 
+    @cached_property
+    def has_udf_or_user_defined_process(self) -> bool:
+        """Whether the process graph (including child process graphs) runs UDFs or user-defined processes."""
+        for node in self.nodes:
+            process_id = node.get("process_id")
+            if process_id == "run_udf":
+                return True
+            # Same resolution as `apply_process`: anything not found in the backend registry
+            # (e.g. "user" namespace or remote URL namespace) is a user-defined process.
+            if not self._process_registry.contains(process_id, namespace=node.get("namespace") or "backend"):
+                return True
+        return False
+
+    @cached_property
+    def has_only_load_collection_sources(self) -> bool:
+        _, source_constraints = self._dry_run()
+        return all(source_id.process_id == "load_collection" for source_id, _ in source_constraints)
+
     def is_small_job(self, criteria: SmallJobCriteria) -> bool:
         if criteria not in self._is_small_job:
             self._is_small_job[criteria] = self._check_small_job(criteria)
@@ -79,14 +97,8 @@ class JobProfile:
         if len(self.nodes) >= criteria.max_nodes:
             return False
 
-        for node in self.nodes:
-            process_id = node.get("process_id")
-            if process_id == "run_udf":
-                return False
-            # Same resolution as `apply_process`: anything not found in the backend registry
-            # (e.g. "user" namespace or remote URL namespace) is a user-defined process.
-            if not self._process_registry.contains(process_id, namespace=node.get("namespace") or "backend"):
-                return False
+        if self.has_udf_or_user_defined_process:
+            return False
 
         # Input pixels can only be estimated for load_collection, and only reliably for some collections.
         _, source_constraints = self._dry_run()

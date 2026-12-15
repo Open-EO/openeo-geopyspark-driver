@@ -41,7 +41,12 @@ from openeogeotrellis.backend import (
 )
 from openeogeotrellis.job_results.result_metadata import CollectNodesVisitor
 from openeogeotrellis.config.job_option_tuning import MaxExecutorsTuner, MemoryTuner, SmallJobCriteria
-from openeogeotrellis.config.job_option_tuning import ExecutorTuning, FirstApplicableTuner, ScalingExecutorTuner
+from openeogeotrellis.config.job_option_tuning import (
+    ExecutorTuning,
+    FirstApplicableTuner,
+    PythonMemoryTuner,
+    ScalingExecutorTuner,
+)
 from openeogeotrellis.job_option_tuning import JobProfile, determine_auto_job_options
 from openeogeotrellis.job_options import JobOptions
 import openeogeotrellis.stac.size_estimation
@@ -892,6 +897,93 @@ class TestMemoryTuning:
             assert profile.is_small_job(SmallJobCriteria(included_collections=list(criteria.included_collections)))
             assert profile.is_small_job(attrs.evolve(criteria, max_nodes=1)) is False
         assert check.call_count == 2
+
+
+class TestPythonMemoryTuner:
+    EXPECTED = {"python-memory": "disable", "executor-memoryOverhead": "1536m"}
+
+    @staticmethod
+    def _graph(extra: dict = None, extent: dict = TestSmallJobOptions.LARGE_EXTENT) -> dict:
+        process_graph = TestSmallJobOptions._load_collection_graph(extent)
+        if extra:
+            del process_graph["lc"]["result"]
+            process_graph.update(extra)
+        return process_graph
+
+    def _determine(self, backend_implementation, process_graph, tuners=None, **config) -> dict:
+        config = {"default_executor_memoryOverhead": "512m", **config}
+        with gps_config_overrides(job_option_tuners=tuners or [PythonMemoryTuner()], **config):
+            return TestSmallJobOptions()._determine(backend_implementation, process_graph)
+
+    def test_large_job_without_python(self, backend_implementation):
+        assert self._determine(backend_implementation, self._graph()) == self.EXPECTED
+
+    def test_overhead_at_least_backend_default(self, backend_implementation):
+        assert self._determine(backend_implementation, self._graph(), default_executor_memoryOverhead="2G") == {
+            **self.EXPECTED,
+            "executor-memoryOverhead": "2048m",
+        }
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"sar": {"process_id": "sar_backscatter", "arguments": {"data": {"from_node": "lc"}}, "result": True}},
+            {
+                "apply": {
+                    "process_id": "apply",
+                    "arguments": {
+                        "data": {"from_node": "lc"},
+                        "process": {
+                            "process_graph": {
+                                "udf": {
+                                    "process_id": "run_udf",
+                                    "arguments": {"data": {"from_parameter": "x"}, "udf": "x", "runtime": "Python"},
+                                    "result": True,
+                                }
+                            }
+                        },
+                    },
+                    "result": True,
+                }
+            },
+            {"udp": {"process_id": "my_udp", "namespace": "user", "arguments": {}, "result": True}},
+            {
+                "save": {
+                    "process_id": "save_result",
+                    "arguments": {"data": {"from_node": "lc"}, "format": "json"},
+                    "result": True,
+                }
+            },
+        ],
+    )
+    def test_python_used(self, backend_implementation, extra):
+        assert self._determine(backend_implementation, self._graph(extra)) == {}
+
+    def test_gtiff_output(self, backend_implementation):
+        save = {
+            "save": {
+                "process_id": "save_result",
+                "arguments": {"data": {"from_node": "lc"}, "format": "GTiff"},
+                "result": True,
+            }
+        }
+        assert self._determine(backend_implementation, self._graph(save)) == self.EXPECTED
+
+    @pytest.mark.parametrize("data_source_type", ["creodias-s1-backscatter", "file-s3"])
+    def test_python_collection(self, backend_implementation, data_source_type):
+        catalog = backend_implementation.batch_jobs._catalog
+        metadata = deepcopy(catalog.get_collection_metadata("COPERNICUS_30"))
+        metadata.setdefault("_vito", {}).setdefault("data_source", {})["type"] = data_source_type
+        with mock.patch.object(catalog, "get_collection_metadata", return_value=metadata):
+            assert self._determine(backend_implementation, self._graph()) == {}
+
+    def test_memory_tuner_first_for_small_jobs(self, backend_implementation):
+        tuners = [
+            FirstApplicableTuner(tuners=[MemoryTuner(small_job=TestSmallJobOptions._criteria()), PythonMemoryTuner()])
+        ]
+        small = self._graph(extent=TestMemoryTuning.EXTENT)
+        assert self._determine(backend_implementation, small, tuners=tuners) == TestMemoryTuning.EXPECTED
+        assert self._determine(backend_implementation, self._graph(), tuners=tuners) == self.EXPECTED
 
 
 def test_extra_validation_layer_too_large_copernicus_30(backend_implementation):
