@@ -1618,6 +1618,7 @@ class GpsProcessing(ConcreteProcessing):
         strict: bool = False,
         use_stac: bool = False,
         ignore_resampling: bool = False,
+        tile_based_geometries: bool = False,
     ) -> Optional[float]:
         """
         Estimate the total input pixels (pixels x temporal observations x bands)
@@ -1629,6 +1630,7 @@ class GpsProcessing(ConcreteProcessing):
         :param strict: fail (return None) when no GSD was found for a collection, instead of assuming a default.
         :param use_stac: use STAC based dimension size estimates where available (see `estimate_load_collection_pixels`).
         :param ignore_resampling: estimate at native resolution, ignoring `resample_spatial`.
+        :param tile_based_geometries: only count the tiles covering aggregation geometries (e.g. `aggregate_spatial`).
 
         :return: estimated input pixels, or None if any `load_collection` could not be estimated.
         """
@@ -1648,6 +1650,7 @@ class GpsProcessing(ConcreteProcessing):
                 use_stac=use_stac,
                 stac_time_budget=get_backend_config().stac_size_estimation_time_budget,
                 ignore_resampling=ignore_resampling,
+                tile_based_geometries=tile_based_geometries,
             )
             if error:
                 logger.warning(f"calculate_estimated_input_pixel: failed to estimate {cid!r}: {error}")
@@ -2464,6 +2467,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 use_stac=get_backend_config().stac_size_estimation == "on",
                 # Tuning is about the data to read, which does not shrink with e.g. resampling to a coarser resolution.
                 ignore_resampling=True,
+                tile_based_geometries=True,
             ),
             get_collection_metadata=self._catalog.get_collection_metadata,
         )

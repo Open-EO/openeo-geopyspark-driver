@@ -1433,6 +1433,7 @@ def estimate_load_collection_pixels(
     use_stac: bool = False,
     stac_time_budget: float = 2.0,
     ignore_resampling: bool = False,
+    tile_based_geometries: bool = False,
 ) -> Tuple[Optional[float], Optional[dict]]:
     """
     Estimate the number of pixels a load_collection will load.
@@ -1442,6 +1443,7 @@ def estimate_load_collection_pixels(
         where available, falling back on the legacy (heuristic) estimate per dimension.
     :param stac_time_budget: time budget (in seconds) of the STAC requests.
     :param ignore_resampling: estimate at the native resolution, ignoring `resample_spatial` (see `estimate_datacube_pixels`).
+    :param tile_based_geometries: estimate the tiles covering the aggregation geometries (see `estimate_datacube_pixels`).
     :return: tuple (estimated_pixels, error). Exactly one of them is None.
     """
     if collection_id == "TestCollection-LonLat4x4":
@@ -1478,6 +1480,7 @@ def estimate_load_collection_pixels(
         sync_job=params.sync_job,
         native_dimension_sizes=native_dimension_sizes,
         ignore_resampling=ignore_resampling,
+        tile_based_geometries=tile_based_geometries,
     )
     if message:
         return None, {"code": "ExtentTooLarge", "message": f"collection_id {collection_id!r}: {message}"}
@@ -1641,6 +1644,7 @@ def estimate_datacube_pixels(
     sync_job: bool = False,
     native_dimension_sizes: Optional["DimensionSizeEstimate"] = None,
     ignore_resampling: bool = False,
+    tile_based_geometries: bool = False,
 ) -> Tuple[Optional[float], Optional[str]]:
     """
     Estimates the number of pixels that will be required to load this layer.
@@ -1658,6 +1662,9 @@ def estimate_datacube_pixels(
         the number of temporal observations and (unless resampled) the number of pixels along x and y.
     :param ignore_resampling: estimate at the native resolution and CRS, ignoring the target resolution and CRS
         of `resample_spatial`: e.g. to estimate the amount of data to read rather than the size of the resampled cube.
+    :param tile_based_geometries: regardless of `threshold_pixels`, estimate the pixels of the distinct
+        `GEOMETRY_TILE_SIZE` tiles covering the aggregation geometries (as only those are read; unlike the
+        area based estimate, this is not zero for points), capped by the bounding box based estimate.
 
     :return: tuple (estimated_pixels, message). If the request is invalid, estimated_pixels is None
              and message describes the problem. Otherwise message is None.
@@ -1739,15 +1746,16 @@ def estimate_datacube_pixels(
     logger.debug(
         f"estimate_datacube_pixels {estimated_pixels=} ({bbox_width=} {bbox_height=} {cell_width=} {cell_height=} {number_of_temporal_observations=} {nr_bands=})"
     )
-    if estimated_pixels > threshold_pixels and geometries and not isinstance(geometries, dict):
+    use_geometries = estimated_pixels > threshold_pixels or tile_based_geometries
+    if use_geometries and geometries and not isinstance(geometries, dict):
         # Threshold is exceeded, but only the pixels in the geometries will be loaded if they are provided.
         # For performance, we estimate the area using a simple bounding box around each polygon.
         if isinstance(geometries, DriverVectorCube):
-            geometries_area = calculate_rough_area([geometries.to_multipolygon()])
+            geometry_list = [geometries.to_multipolygon()]
         elif isinstance(geometries, DelayedVector):
-            geometries_area = calculate_rough_area(geometries.geometries)
+            geometry_list = list(geometries.geometries)
         elif isinstance(geometries, BaseGeometry):
-            geometries_area = calculate_rough_area([geometries])
+            geometry_list = [geometries]
         else:
             raise TypeError(f"Unsupported geometry type: {type(geometries)}")
         geometry_cell_width, geometry_cell_height = cell_width, cell_height
@@ -1757,13 +1765,52 @@ def estimate_datacube_pixels(
             cell_bbox = reproject_bounding_box(cell_bbox, from_crs=target_crs, to_crs="EPSG:4326")
             geometry_cell_width = abs(cell_bbox["east"] - cell_bbox["west"])
             geometry_cell_height = abs(cell_bbox["north"] - cell_bbox["south"])
-        surface_area_pixels = geometries_area / (geometry_cell_width * geometry_cell_height)
+        if tile_based_geometries:
+            surface_area_pixels = _geometry_tile_pixels(geometry_list, geometry_cell_width, geometry_cell_height)
+        else:
+            geometries_area = calculate_rough_area(geometry_list)
+            surface_area_pixels = geometries_area / (geometry_cell_width * geometry_cell_height)
         geometries_pixels = surface_area_pixels * number_of_temporal_observations * nr_bands
         logger.debug(
-            f"estimate_datacube_pixels {geometries_pixels=} ({geometries_area=} {geometry_cell_width=} {geometry_cell_height=} {number_of_temporal_observations=} {nr_bands=})"
+            f"estimate_datacube_pixels {geometries_pixels=} ({surface_area_pixels=} {tile_based_geometries=} {geometry_cell_width=} {geometry_cell_height=} {number_of_temporal_observations=} {nr_bands=})"
         )
-        estimated_pixels = geometries_pixels
+        estimated_pixels = min(estimated_pixels, geometries_pixels) if tile_based_geometries else geometries_pixels
     return estimated_pixels, None
+
+
+# Size (in pixels) of the tiles that are read for a load_collection with aggregation geometries.
+GEOMETRY_TILE_SIZE = 128
+
+
+def _geometry_tile_pixels(geometries: Iterable[BaseGeometry], cell_width: float, cell_height: float) -> float:
+    """
+    Number of pixels in the distinct `GEOMETRY_TILE_SIZE` tiles of a tile grid (aligned to the CRS origin)
+    that intersect the bounding box of each (part of a) geometry. Tiles shared by nearby geometries are counted once.
+    """
+    tile_width = cell_width * GEOMETRY_TILE_SIZE
+    tile_height = cell_height * GEOMETRY_TILE_SIZE
+    tiles = set()
+    extra_tiles = 0
+
+    def add(geometry: BaseGeometry):
+        nonlocal extra_tiles
+        if hasattr(geometry, "geoms"):
+            for part in geometry.geoms:
+                add(part)
+        elif not geometry.is_empty:
+            minx, miny, maxx, maxy = geometry.bounds
+            col_min, col_max = math.floor(minx / tile_width), math.floor(maxx / tile_width)
+            row_min, row_max = math.floor(miny / tile_height), math.floor(maxy / tile_height)
+            count = (col_max - col_min + 1) * (row_max - row_min + 1)
+            if count > 10_000:
+                # Large geometries rarely overlap with others: avoid enumerating their tiles.
+                extra_tiles += count
+            else:
+                tiles.update((col, row) for col in range(col_min, col_max + 1) for row in range(row_min, row_max + 1))
+
+    for geometry in geometries:
+        add(geometry)
+    return (len(tiles) + extra_tiles) * GEOMETRY_TILE_SIZE**2
 
 
 def _get_sar_backscatter_arguments(load_params: LoadParameters, env: EvalEnv) -> SarBackscatterArgs:
