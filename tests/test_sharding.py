@@ -826,3 +826,30 @@ def test_sharded_zarr_s3_job_bucket_path_and_zip_fallback():
         "Zarr", {**sharded.options, "to_zip": True}, has_temporal_dimension=True
     )
     assert sharded._supports_job_bucket(zip_opts) is False
+
+
+def test_evaluate_sharded_shares_feature_cache_across_whole_output_and_shards():
+    from openeogeotrellis.utils import get_jvm
+
+    seen_shards = []
+
+    def evaluate(shard, tracer):
+        seen_shards.append(shard)
+        cube = GeopysparkDataCube.__new__(GeopysparkDataCube)
+        return RasterCubeResult(cube, format="Zarr", options={"to_zip": False})
+
+    evaluation = evaluate_sharded(_graph(), evaluate=evaluate, parallelism=2)
+    sharded = evaluation.result
+    assert isinstance(sharded, ShardedZarrSaveResult)
+    assert sharded._feature_cache is not None
+    assert len(seen_shards) == 1
+    assert seen_shards[0].feature_cache is sharded._feature_cache
+
+    # Feature cache does not affect Shard equality/hashing (used by _load_collection_cached)
+    other_cache = get_jvm().org.openeo.opensearch.OpenSearchFeatureCache()
+    assert Shard(0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=sharded._feature_cache) == Shard(
+        0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=other_cache
+    )
+    assert hash(Shard(0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=sharded._feature_cache)) == hash(
+        Shard(0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=other_cache)
+    )
