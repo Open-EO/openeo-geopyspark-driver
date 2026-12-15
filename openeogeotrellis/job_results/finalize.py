@@ -184,10 +184,11 @@ def finalize_job(
                         asset.setdefault(field, item[field])
                 return asset
 
-            stac10_assets = {}
-            for item in written_items.values():
-                for asset_id, asset in item.get("assets", {}).items():
-                    stac10_assets[unique_key(asset_id, asset)] = to_stac10_asset(item, asset)
+            stac10_assets = {
+                unique_key(asset_id, asset): to_stac10_asset(item, asset)
+                for item in written_items.values()
+                for asset_id, asset in item.get("assets", {}).items()
+            }
             return stac10_assets, written_items
 
         #this is where we write results and trigger spark execution
