@@ -29,6 +29,7 @@ without compromising stable operations.
 - `stac_size_estimation`: new mode `"on"` that uses the STAC based dimension sizes for the estimated input pixels of job option tuning (not for the extent check). The temporal size is now estimated around the center of the spatial extent, applies the `load_collection` property filters (e.g. `eo:cloud_cover`) and is unknown for a full single-day probe page ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 - New job option tuner `ScalingExecutorTuner`: `max-executors` scales with the estimated input pixels (default 1 executor per 250 Mpx, between 1 and 20). Estimated input pixels for job option tuning now ignore `resample_spatial` and count a `load_collection` used by multiple branches only once ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 - New job option tuner `PythonMemoryTuner`: `python-memory: disable` for jobs of any size without Python on the executors (no UDFs, user-defined processes, `sar_backscatter`, Sentinel 1/3/5P loading or JSON output), raising `executor-memoryOverhead` to at least 1536m as native memory headroom ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
+- Estimated input pixels for job option tuning (strict mode): collections without band GSD (e.g. `SENTINEL1_GRD`) use the `cube:dimensions` x/y step when the native CRS is metric, instead of failing ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 
 ## 0.74.0
 

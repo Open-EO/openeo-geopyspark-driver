@@ -339,6 +339,20 @@ def test_calculate_estimated_input_pixel_load_collection_in_multiple_branches(ba
     assert _estimate_input_pixel_of_graph(backend_implementation, process_graph) == pytest.approx(single)
 
 
+@pytest.mark.parametrize("reference_system", ["EPSG:32631", 32631])
+def test_calculate_estimated_input_pixel_strict_metric_dimension_step(backend_implementation, reference_system):
+    """Collections without band GSDs (e.g. SENTINEL1_GRD): in strict mode, use the x/y step of a metric native CRS."""
+    catalog = backend_implementation.batch_jobs._catalog
+    metadata = deepcopy(catalog.get_collection_metadata("COPERNICUS_30"))
+    for axis in ["x", "y"]:
+        metadata["cube:dimensions"][axis].update({"step": 10, "reference_system": reference_system})
+    process_graph = {**_COPERNICUS_30_LOAD, "lc": {**_COPERNICUS_30_LOAD["lc"], "result": True}}
+    with mock.patch.object(type(catalog), "get_collection_metadata", return_value=metadata):
+        strict = _estimate_input_pixel_of_graph(backend_implementation, process_graph, strict=True)
+    # 0.1° x 0.1° at 51°N at 10m: about 700 x 1100 pixels, 1 band, 1 observation
+    assert strict == pytest.approx(700 * 1100, rel=0.1)
+
+
 def test_calculate_estimated_input_pixel_ignore_resampling(backend_implementation):
     native = _estimate_input_pixel_of_graph(
         backend_implementation, {**_COPERNICUS_30_LOAD, "lc": {**_COPERNICUS_30_LOAD["lc"], "result": True}}

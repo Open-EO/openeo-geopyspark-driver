@@ -43,6 +43,7 @@ from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.configparams import ConfigParams
 from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, GeopysparkCubeMetadata
+from openeogeotrellis.geopysparkcubemetadata import clean_number_pair
 from openeogeotrellis.load_stac import load_stac
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor
 from openeo_driver.util.logging import DeveloperLogger
@@ -1362,6 +1363,9 @@ def _get_load_collection_pixel_params(
             max_gsd = 50000
         default_gsd = (max_gsd, max_gsd)
         gsd_object = metadata.get_GSD_in_meters()
+        if strict and not gsd_object:
+            # Only in strict mode: the lenient mode (e.g. the extent check) keeps its permissive default.
+            gsd_object = _metric_dimension_step(metadata)
         if isinstance(gsd_object, dict):
             gsd_in_meter_list = list(map(lambda x: gsd_object.get(x), band_names))
             gsd_in_meter_list = list(filter(lambda x: x is not None, gsd_in_meter_list))
@@ -1396,6 +1400,29 @@ def _get_load_collection_pixel_params(
         threshold_pixels=large_layer_threshold_in_pixels,
         sync_job=sync_job,
     )
+
+
+def _metric_dimension_step(metadata: GeopysparkCubeMetadata) -> Optional[Tuple[float, float]]:
+    """
+    Pixel size from the `cube:dimensions` x/y step, when the collection's native CRS uses meters
+    (e.g. "Auto42001" for UTM tiled collections like SENTINEL1_GRD), else None.
+    """
+    step = clean_number_pair(
+        (
+            metadata.get("cube:dimensions", "x", "step", default=None),
+            metadata.get("cube:dimensions", "y", "step", default=None),
+        )
+    )
+    if not step:
+        return None
+    crs = metadata.get_layer_crs()
+    if crs == "Auto42001":
+        return step
+    try:
+        axis_units = {axis.unit_name for axis in pyproj.CRS.from_user_input(crs).axis_info}
+    except Exception:
+        return None
+    return step if axis_units == {"metre"} else None
 
 
 def estimate_load_collection_pixels(
