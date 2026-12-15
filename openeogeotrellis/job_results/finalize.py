@@ -155,10 +155,9 @@ def finalize_job(
             # openeo-python-driver requires every asset to specify its path relative to the job directory
             for item in written_items.values():
                 for asset in item.get("assets", {}).values():
-                    if asset.get("href") is not None:
-                        asset.setdefault(
-                            ASSET_LOCAL_PATH, relative_asset_path(str(asset["href"]), base_dir=output_file.parent)
-                        )
+                    asset.setdefault(
+                        ASSET_LOCAL_PATH, relative_asset_path(str(asset["href"]), base_dir=output_file.parent)
+                    )
 
             # TODO: enforces uniqueness across items within a single SaveResult; is this ever applicable?
             keys = set()
