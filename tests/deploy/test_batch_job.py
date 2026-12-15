@@ -570,13 +570,13 @@ def test_run_job_get_projection_extension_metadata(evaluate, time_sleep_mock, tm
     first_asset_source = get_test_data_file(
         "binary/s1backscatter_orfeo/copernicus-dem-30m/Copernicus_DSM_COG_10_N50_00_E005_00_DEM/Copernicus_DSM_COG_10_N50_00_E005_00_DEM.tif"
     )
-    first_asset_name = first_asset_source.name
-    first_asset_dest = job_dir / first_asset_name
+    first_asset_filename = first_asset_source.name
+    first_asset_dest = job_dir / first_asset_filename
     shutil.copy(first_asset_source, first_asset_dest)
 
     asset_meta = {
-        first_asset_name: {
-            "href": first_asset_name,  # A path relative to the job dir must work.
+        first_asset_filename: {
+            "href": first_asset_filename,  # A path relative to the job dir must work.
             "roles": "data",
         },
         # The second file does not exist on the filesystem.
@@ -618,10 +618,10 @@ def test_run_job_get_projection_extension_metadata(evaluate, time_sleep_mock, tm
     metadata_result = read_json(metadata_file)
     assert metadata_result == {
         "assets": {
-            first_asset_name: {
-                "href": first_asset_name,
+            first_asset_filename: {
+                "href": first_asset_filename,
                 "roles": "data",
-                "file:local_path": first_asset_name,
+                "file:local_path": first_asset_filename,
                 "proj:bbox": [5.3997917, 50.0001389, 5.6997917, 50.3301389],
                 "proj:epsg": 4326,
                 "proj:shape": [1188, 720],
@@ -705,24 +705,24 @@ def test_run_job_get_projection_extension_metadata_all_assets_same_epsg_and_bbox
     first_asset_source = get_test_data_file(
         "binary/s1backscatter_orfeo/copernicus-dem-30m/Copernicus_DSM_COG_10_N50_00_E005_00_DEM/Copernicus_DSM_COG_10_N50_00_E005_00_DEM.tif"
     )
-    first_asset_name = first_asset_source.name
-    first_asset_dest = job_dir / first_asset_name
+    first_asset_filename = first_asset_source.name
+    first_asset_dest = job_dir / first_asset_filename
     shutil.copy(first_asset_source, first_asset_dest)
 
     # For the second file: use a copy of the first file so we know that GDAL
     # will find exactly the same metadata under a different asset path.
-    second_asset_path = job_dir / f"second_{first_asset_name}"
-    second_asset_name = second_asset_path.name
+    second_asset_path = job_dir / f"second_{first_asset_filename}"
+    second_asset_filename = second_asset_path.name
     shutil.copy(first_asset_source, second_asset_path)
 
     asset_meta = {
-        first_asset_name: {
-            "href": first_asset_name,
+        first_asset_filename: {
+            "href": first_asset_filename,
             "roles": "data",
         },
         # Use same file twice to simulate the same CRS and bbox.
-        second_asset_name: {
-            "href": second_asset_name,
+        second_asset_filename: {
+            "href": second_asset_filename,
             "roles": "data",
         },
     }
@@ -762,10 +762,10 @@ def test_run_job_get_projection_extension_metadata_all_assets_same_epsg_and_bbox
     metadata_result = read_json(metadata_file)
     assert metadata_result == {
         "assets": {
-            first_asset_name: {
-                "href": first_asset_name,
+            first_asset_filename: {
+                "href": first_asset_filename,
                 "roles": "data",
-                "file:local_path": first_asset_name,
+                "file:local_path": first_asset_filename,
                 # Projection extension metadata should not be here, but higher up.
                 # Raster statistics however are always stored at the asset level.
                 "raster:bands": [
@@ -781,10 +781,10 @@ def test_run_job_get_projection_extension_metadata_all_assets_same_epsg_and_bbox
                     }
                 ],
             },
-            second_asset_name: {
-                "href": second_asset_name,
+            second_asset_filename: {
+                "href": second_asset_filename,
                 "roles": "data",
-                "file:local_path": second_asset_name,
+                "file:local_path": second_asset_filename,
                 # Idem: projection extension metadata should not be here, but higher up.
                 "raster:bands": [
                     {
@@ -883,8 +883,8 @@ def test_run_job_get_projection_extension_metadata_all_assets_same_epsg_and_bbox
     first_asset_source = get_test_data_file(
         "binary/s1backscatter_orfeo/copernicus-dem-30m/Copernicus_DSM_COG_10_N50_00_E005_00_DEM/Copernicus_DSM_COG_10_N50_00_E005_00_DEM.tif"
     )
-    first_asset_name = first_asset_source.name
-    first_asset_dest = job_dir / first_asset_name
+    first_asset_filename = first_asset_source.name
+    first_asset_dest = job_dir / first_asset_filename
     reproject_raster_file(
         source_path=str(first_asset_source),
         destination_path=str(first_asset_dest),
@@ -895,18 +895,18 @@ def test_run_job_get_projection_extension_metadata_all_assets_same_epsg_and_bbox
 
     # For the second file: use a copy of the first file so we know that GDAL
     # will find exactly the same metadata under a different asset path.
-    second_asset_path = job_dir / f"second_{first_asset_name}"
-    second_asset_name = second_asset_path.name
+    second_asset_path = job_dir / f"second_{first_asset_filename}"
+    second_asset_filename = second_asset_path.name
     shutil.copy(first_asset_dest, second_asset_path)
 
     asset_meta = {
-        first_asset_name: {
-            "href": first_asset_name,
+        first_asset_filename: {
+            "href": first_asset_filename,
             "roles": "data",
         },
         # Use same file twice to simulate the same CRS and bbox.
-        second_asset_name: {
-            "href": second_asset_name,
+        second_asset_filename: {
+            "href": second_asset_filename,
             "roles": "data",
         },
     }
@@ -938,10 +938,10 @@ def test_run_job_get_projection_extension_metadata_all_assets_same_epsg_and_bbox
     assert metadata_result["proj:shape"] == [1188, 720]
 
     assert metadata_result["assets"] == {
-        first_asset_name: {
-            "href": first_asset_name,
+        first_asset_filename: {
+            "href": first_asset_filename,
             "roles": "data",
-            "file:local_path": first_asset_name,
+            "file:local_path": first_asset_filename,
             # Projection extension metadata should not be here, but higher up.
             # Raster statistics however are always stored at the asset level.
             "raster:bands": [
@@ -957,10 +957,10 @@ def test_run_job_get_projection_extension_metadata_all_assets_same_epsg_and_bbox
                 }
             ],
         },
-        second_asset_name: {
-            "href": second_asset_name,
+        second_asset_filename: {
+            "href": second_asset_filename,
             "roles": "data",
-            "file:local_path": second_asset_name,
+            "file:local_path": second_asset_filename,
             # Idem: projection extension metadata should not be here, but higher up.
             "raster:bands": [
                 {
@@ -994,14 +994,14 @@ def test_run_job_get_projection_extension_metadata_assets_with_different_epsg(ev
     first_asset_source = get_test_data_file(
         "binary/s1backscatter_orfeo/copernicus-dem-30m/Copernicus_DSM_COG_10_N50_00_E005_00_DEM/Copernicus_DSM_COG_10_N50_00_E005_00_DEM.tif"
     )
-    first_asset_name = first_asset_source.name
-    first_asset_dest = job_dir / first_asset_name
+    first_asset_filename = first_asset_source.name
+    first_asset_dest = job_dir / first_asset_filename
     shutil.copy(first_asset_source, first_asset_dest)
 
     # For the second file: use a copy of the first file so we know that GDAL
     # will find exactly the same metadata under a different asset path.
-    second_asset_path = job_dir / f"second_{first_asset_name}"
-    second_asset_name = second_asset_path.name
+    second_asset_path = job_dir / f"second_{first_asset_filename}"
+    second_asset_filename = second_asset_path.name
     reproject_raster_file(
         source_path=str(first_asset_source),
         destination_path=str(second_asset_path),
@@ -1011,13 +1011,13 @@ def test_run_job_get_projection_extension_metadata_assets_with_different_epsg(ev
     )
 
     asset_meta = {
-        first_asset_name: {
-            "href": first_asset_name,
+        first_asset_filename: {
+            "href": first_asset_filename,
             "roles": "data",
         },
         # use same file twice to simulate the same CRS and bbox
-        second_asset_name: {
-            "href": second_asset_name,
+        second_asset_filename: {
+            "href": second_asset_filename,
             "roles": "data",
         },
     }
@@ -1065,10 +1065,10 @@ def test_run_job_get_projection_extension_metadata_assets_with_different_epsg(ev
     metadata_result = read_json(metadata_file)
     assert metadata_result == {
         "assets": {
-            first_asset_name: {
-                "href": first_asset_name,
+            first_asset_filename: {
+                "href": first_asset_filename,
                 "roles": "data",
-                "file:local_path": first_asset_name,
+                "file:local_path": first_asset_filename,
                 "proj:bbox": [5.3997917, 50.0001389, 5.6997917, 50.3301389],
                 "proj:epsg": 4326,
                 "proj:shape": [1188, 720],
@@ -1085,10 +1085,10 @@ def test_run_job_get_projection_extension_metadata_assets_with_different_epsg(ev
                     }
                 ],
             },
-            second_asset_name: {
-                "href": second_asset_name,
+            second_asset_filename: {
+                "href": second_asset_filename,
                 "roles": "data",
-                "file:local_path": second_asset_name,
+                "file:local_path": second_asset_filename,
                 "proj:bbox": [723413.644, 577049.010, 745443.909, 614102.693],
                 "proj:epsg": 3812,
                 "proj:shape": [1188, 720],
@@ -1177,13 +1177,13 @@ def test_run_job_get_projection_extension_metadata_job_dir_is_relative_path(eval
         first_asset_source = get_test_data_file(
             "binary/s1backscatter_orfeo/copernicus-dem-30m/Copernicus_DSM_COG_10_N50_00_E005_00_DEM/Copernicus_DSM_COG_10_N50_00_E005_00_DEM.tif"
         )
-        first_asset_name = first_asset_source.name
-        first_asset_dest = job_dir / first_asset_name
+        first_asset_filename = first_asset_source.name
+        first_asset_dest = job_dir / first_asset_filename
         shutil.copy(first_asset_source, first_asset_dest)
 
         asset_meta = {
-            first_asset_name: {
-                "href": first_asset_name,  # A path relative to the job dir must work.
+            first_asset_filename: {
+                "href": first_asset_filename,  # A path relative to the job dir must work.
                 "roles": "data",
             },
             # The second file does not exist on the filesystem.
@@ -1232,10 +1232,10 @@ def test_run_job_get_projection_extension_metadata_job_dir_is_relative_path(eval
         metadata_result = read_json(metadata_file)
         assert metadata_result == {
             "assets": {
-                first_asset_name: {
-                    "href": first_asset_name,
+                first_asset_filename: {
+                    "href": first_asset_filename,
                     "roles": "data",
-                    "file:local_path": first_asset_name,
+                    "file:local_path": first_asset_filename,
                     "proj:bbox": [5.3997917, 50.0001389, 5.6997917, 50.3301389],
                     "proj:epsg": 4326,
                     "proj:shape": [1188, 720],
@@ -1322,13 +1322,13 @@ def test_run_job_get_projection_extension_metadata_assets_in_s3(
     single_asset_source = get_test_data_file(
         "binary/s1backscatter_orfeo/copernicus-dem-30m/Copernicus_DSM_COG_10_N50_00_E005_00_DEM/Copernicus_DSM_COG_10_N50_00_E005_00_DEM.tif"
     )
-    single_asset_name = single_asset_source.name
-    asset_s3_key = f"{job_id}/{single_asset_name}"
+    single_asset_filename = single_asset_source.name
+    asset_s3_key = f"{job_id}/{single_asset_filename}"
     single_asset_href = to_s3_url(asset_s3_key)
     mock_s3_bucket.put_object(Key=asset_s3_key, Body=single_asset_source.read_bytes())
 
     asset_meta = {
-        single_asset_name: {
+        single_asset_filename: {
             "href": single_asset_href,
             "roles": "data",
         }
@@ -1348,7 +1348,7 @@ def test_run_job_get_projection_extension_metadata_assets_in_s3(
 
     # The asset file should not be available in the local job_dir before
     # starting the job. It will be downloaded when gdalinfo needs it.
-    first_asset_dest = job_dir / single_asset_name
+    first_asset_dest = job_dir / single_asset_filename
     assert not first_asset_dest.exists()
 
     s3_instance = S3ClientBuilder.from_bucket(get_backend_config().s3_bucket_name)
@@ -1378,10 +1378,10 @@ def test_run_job_get_projection_extension_metadata_assets_in_s3(
     assert metadata_result == DictSubSet(
         {
             "assets": {
-                single_asset_name: {
+                single_asset_filename: {
                     "href": single_asset_href,
                     "roles": "data",
-                    "file:local_path": single_asset_name,
+                    "file:local_path": single_asset_filename,
                     # Projection extension metadata should not be here, but higher up.
                     # Raster statistics however, are always stored at the asset level.
                     "raster:bands": [
