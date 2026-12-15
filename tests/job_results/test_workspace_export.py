@@ -66,6 +66,7 @@ def test_export_pre11_file_by_file(tmp_path):
     from openeo_driver.backend import BatchJobs
 
     assert (workspace_dir / "target" / "openEO.tif").exists()
+    assert (workspace_dir / "target" / "openEO.tif.json").exists()
     asset_output = result_metadata["assets"]["openEO.tif"]
     assert list(asset_output["alternate"].keys()) == ["ws/target"]
     assert BatchJobs.ASSET_PUBLIC_HREF not in asset_output  # remove_exported_assets was False

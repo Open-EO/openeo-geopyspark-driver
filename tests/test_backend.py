@@ -2114,7 +2114,9 @@ class TestGpsBatchJobs:
 
         job_metadata_json_path = tmp_path / "job_metadata.json"
         with open(job_metadata_json_path, "w") as f:
-            f.write('{"assets": {"openEO": {"href": "file:///path/to/openEO.tif", "bands": [{"name": "Flat:2" , "statistics": {"maximum": 2.0, "mean": 0.84375, "minimum": 0.0, "stddev": 0.98771753932994, "valid_percent": 100.0} } ]}}}')
+            f.write(
+                '{"assets": {"openEO.tif": {"href": "file:///path/to/openEO.tif", "bands": [{"name": "Flat:2" , "statistics": {"maximum": 2.0, "mean": 0.84375, "minimum": 0.0, "stddev": 0.98771753932994, "valid_percent": 100.0} } ]}}}'
+            )
         job["status"] = JOB_STATUS.FINISHED
         job["results_metadata_uri"] = f"{results_metadata_uri_prefix}{job_metadata_json_path}"
 
@@ -2126,10 +2128,10 @@ class TestGpsBatchJobs:
             )
         )
 
-        assert asset_key == "openEO"
+        assert asset_key == "openEO.tif"
         assert asset["href"] == "file:///path/to/openEO.tif"
         # older STAC 1.0 job results: asset key is the relative asset path
-        assert asset["file:local_path"] == "openEO"
+        assert asset["file:local_path"] == "openEO.tif"
         assert asset["bands"] == [Band(name="Flat:2",statistics={"maximum": 2.0, "mean": 0.84375, "minimum": 0.0, "stddev": 0.98771753932994, "valid_percent": 100.0})]
 
     def test_get_result_metadata(self, kube_no_zk, backend_implementation, job_registry, tmp_path):
@@ -2186,7 +2188,8 @@ class TestGpsBatchJobs:
                     # STAC 1.0 job results of older jobs: asset keys are relative asset paths
                     "assets": {
                         "2023/B04.tif": {"href": f"{job_dir}/2023/B04.tif"},
-                        "B08.tif": {"href": f"{job_dir}/B08.tif", "file:local_path": "B08.tif"},
+                        "2023/B08.tif": {"href": f"s3://bucket/batch_jobs/{job_id}/2023/B08.tif"},
+                        "custom/B11.tif": {"href": f"{job_dir}/B11.tif", "file:local_path": "custom/B11.tif"},
                     },
                     # STAC 1.1 job results: asset keys are just identifiers
                     "items": [
@@ -2210,7 +2213,8 @@ class TestGpsBatchJobs:
         )
         assert {key: asset["file:local_path"] for key, asset in result_metadata.assets.items()} == {
             "2023/B04.tif": "2023/B04.tif",
-            "B08.tif": "B08.tif",
+            "2023/B08.tif": "2023/B08.tif",
+            "custom/B11.tif": "custom/B11.tif",
         }
         assert {key: asset["file:local_path"] for key, asset in result_metadata.items["item1"]["assets"].items()} == {
             "B04": "2023/B04.tif",
