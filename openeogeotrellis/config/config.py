@@ -345,7 +345,12 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     stac_size_estimation: str = attrs.field(default="off", validator=attrs.validators.in_(["off", "shadow"]))
     """Overall time budget (in seconds) for the STAC requests of a single STAC based size estimation."""
-    stac_size_estimation_time_budget: float = 2.0
+    stac_size_estimation_time_budget: float = 5.0
+    """
+    Timeout (in seconds) for determining automatic job options (dry run and input pixel estimation)
+    during the (synchronous) start job request. On timeout, no job options are tuned.
+    """
+    job_option_tuning_timeout: float = 5.0
 
     default_driver_memory: str = "8G"
 

@@ -36,7 +36,7 @@ class JobProfile:
         process_graph: dict,
         dry_run: DryRun,
         process_registry: ProcessRegistry,
-        estimate_input_pixel: Callable[[EvalEnv, List[SourceConstraint]], Optional[float]],
+        estimate_input_pixel: Callable[..., Optional[float]],
         get_collection_metadata: Callable[[str], dict],
     ):
         self._process_graph = process_graph
@@ -54,6 +54,15 @@ class JobProfile:
     @cached_property
     def estimated_input_pixel(self) -> Optional[float]:
         return self._estimate_input_pixel(*self._dry_run())
+
+    def estimated_input_pixel_bounded(self, stop_above: float) -> Optional[float]:
+        """
+        Like `estimated_input_pixel`, but the estimation stops as soon as the total is above `stop_above`.
+        In that case, the returned value is just a lower bound (still above `stop_above`), not the full estimate.
+        """
+        if "estimated_input_pixel" in self.__dict__:
+            return self.estimated_input_pixel
+        return self._estimate_input_pixel(*self._dry_run(), stop_above=stop_above)
 
     @cached_property
     def collection_ids(self) -> List[str]:
@@ -95,7 +104,7 @@ class JobProfile:
             for source_id, _ in source_constraints
         ):
             return False
-        estimated_input_pixel = self.estimated_input_pixel
+        estimated_input_pixel = self.estimated_input_pixel_bounded(stop_above=criteria.max_estimated_input_pixel)
         # Unknown size (some estimate failed) could be large, so don't consider it small.
         # An estimate of 0 (e.g. no sources found, or a point extent) is suspicious, so don't consider that small either.
         return estimated_input_pixel is not None and 0 < estimated_input_pixel < criteria.max_estimated_input_pixel
