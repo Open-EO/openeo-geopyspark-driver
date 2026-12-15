@@ -788,3 +788,41 @@ def test_sharded_derived_from_links_are_deduplicated(tmp_path, monkeypatch):
         "https://catalogue/SHARD_2_PROD",
         "https://catalogue/SHARD_3_PROD",
     }
+
+
+def test_zarr_path_preserves_s3_scheme_with_filename_prefix():
+    assert (
+        GeopysparkDataCube.zarr_path("s3://my-bucket/jobs/j1/out.zarr", filename_prefix="openEO_save")
+        == "s3://my-bucket/jobs/j1/openEO_save.zarr"
+    )
+    assert (
+        GeopysparkDataCube.zarr_path("s3://my-bucket/jobs/j1/out", filename_prefix="openEO_save")
+        == "s3://my-bucket/jobs/j1/openEO_save.zarr"
+    )
+
+
+def test_sharded_zarr_s3_job_bucket_path_and_zip_fallback():
+    from openeogeotrellis.job_results.items import SaveResultFormatOptions
+
+    cube = GeopysparkDataCube.__new__(GeopysparkDataCube)
+    plain = RasterCubeResult(
+        cube,
+        format="Zarr",
+        options={
+            "batch_mode": True,
+            "use_s3proxy": True,
+            "s3_bucket": "job-bucket",
+            "prefix_filename_with_node_id": True,
+            "to_zip": False,
+        },
+        pg_node_id="save1",
+    )
+    sharded = ShardedZarrSaveResult.from_result(plain, evaluate_shard=lambda s: plain, parallelism=2)
+    format_opts = SaveResultFormatOptions.parse("Zarr", sharded.options, has_temporal_dimension=True)
+    assert sharded._supports_job_bucket(format_opts) is True
+    assert sharded._zarr_file("/jobs/j1/out.zarr", format_opts) == "s3://job-bucket/jobs/j1/openEO_save1.zarr"
+
+    zip_opts = SaveResultFormatOptions.parse(
+        "Zarr", {**sharded.options, "to_zip": True}, has_temporal_dimension=True
+    )
+    assert sharded._supports_job_bucket(zip_opts) is False
