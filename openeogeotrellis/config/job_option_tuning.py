@@ -10,6 +10,7 @@ More info on small jobs: https://github.com/Open-EO/openeo-geopyspark-driver/iss
 from __future__ import annotations
 
 import abc
+import math
 from typing import (
     TYPE_CHECKING,
     Dict,
@@ -140,6 +141,45 @@ class ExecutorTuning(JobOptionTuner):
 
 # Deprecated alias, kept for backend configs that still use the old name.
 MaxExecutorsTuner = ExecutorTuning
+
+
+def _validate_max_executors_bounds(instance, attribute, value):
+    lower, upper = value
+    if not (1 <= lower <= upper):
+        raise ValueError(f"max_executors_bounds should satisfy 1 <= lower <= upper, got {value}")
+
+
+def _validate_scaling_min_executors(instance, attribute, value):
+    if not (0 <= value <= instance.max_executors_bounds[0]):
+        raise ValueError(
+            f"min_executors should be between 0 and the lower max_executors bound"
+            f" ({instance.max_executors_bounds[0]}), got {value}"
+        )
+
+
+@attrs.frozen
+class ScalingExecutorTuner(JobOptionTuner):
+    """
+    `max-executors` proportional to the estimated input pixels:
+    one executor per `pixels_per_executor`, clamped to `max_executors_bounds`.
+    Only applies to jobs that meet `criteria` (by default no upper limit on the estimated input pixels).
+    """
+
+    owned_options = frozenset({"max-executors", "min-executors"})
+
+    criteria: SmallJobCriteria = attrs.Factory(lambda: SmallJobCriteria(max_estimated_input_pixel=math.inf))
+    pixels_per_executor: float = attrs.field(default=250_000_000, validator=attrs.validators.gt(0))
+    max_executors_bounds: Tuple[int, int] = attrs.field(
+        default=(1, 20), converter=tuple, validator=_validate_max_executors_bounds
+    )
+    min_executors: int = attrs.field(default=1, validator=_validate_scaling_min_executors)
+
+    def tune(self, profile: JobProfile) -> Dict[str, object]:
+        if not profile.is_small_job(self.criteria):
+            return {}
+        lower, upper = self.max_executors_bounds
+        needed = math.ceil(profile.estimated_input_pixel / self.pixels_per_executor)
+        return {"max-executors": min(max(needed, lower), upper), "min-executors": self.min_executors}
 
 
 @attrs.frozen

@@ -51,7 +51,7 @@ from openeo_driver.constants import DEFAULT_LOG_LEVEL_RETRIEVAL, DEFAULT_LOG_LEV
 from openeo_driver.datacube import DriverDataCube, DriverVectorCube
 from openeo_driver.datastructs import SarBackscatterArgs
 from openeo_driver.delayed_vector import DelayedVector
-from openeo_driver.dry_run import SourceConstraint, DryRunDataCube, DryRunDataTracer, DataSource
+from openeo_driver.dry_run import SourceConstraint, SourceId, DryRunDataCube, DryRunDataTracer, DataSource
 from openeo_driver.errors import (
     InternalException,
     JobNotFinishedException,
@@ -1617,17 +1617,22 @@ class GpsProcessing(ConcreteProcessing):
         source_constraints: List[SourceConstraint],
         strict: bool = False,
         use_stac: bool = False,
+        ignore_resampling: bool = False,
     ) -> Optional[float]:
         """
         Estimate the total input pixels (pixels x temporal observations x bands)
         loaded by all `load_collection` source constraints.
 
+        A `load_collection` node used by multiple branches has a source constraint per branch, but is only loaded once:
+        it is counted once, with the largest estimate of its source constraints.
+
         :param strict: fail (return None) when no GSD was found for a collection, instead of assuming a default.
         :param use_stac: use STAC based dimension size estimates where available (see `estimate_load_collection_pixels`).
+        :param ignore_resampling: estimate at native resolution, ignoring `resample_spatial`.
 
         :return: estimated input pixels, or None if any `load_collection` could not be estimated.
         """
-        total_pixels = 0.0
+        pixels_per_source: Dict[SourceId, float] = {}
         # copy because _extract_load_parameters is stateful
         env = env.push({ENV_MAX_BUFFER: {}, ENV_SOURCE_CONSTRAINTS: deepcopy(source_constraints)})
         for source_id, _constraints in deepcopy(source_constraints):
@@ -1642,12 +1647,13 @@ class GpsProcessing(ConcreteProcessing):
                 strict=strict,
                 use_stac=use_stac,
                 stac_time_budget=get_backend_config().stac_size_estimation_time_budget,
+                ignore_resampling=ignore_resampling,
             )
             if error:
                 logger.warning(f"calculate_estimated_input_pixel: failed to estimate {cid!r}: {error}")
                 return None
-            total_pixels += pixels
-        return total_pixels
+            pixels_per_source[source_id] = max(pixels, pixels_per_source.get(source_id, 0.0))
+        return float(sum(pixels_per_source.values()))
 
     def run_udf(self, udf: str, data: openeo.udf.UdfData) -> openeo.udf.UdfData:
         if get_backend_config().allow_run_udf_in_driver:
@@ -2452,7 +2458,12 @@ class GpsBatchJobs(backend.BatchJobs):
             dry_run=dry_run,
             process_registry=GpsProcessing().get_process_registry(api_version=api_version),
             estimate_input_pixel=lambda env, source_constraints: GpsProcessing().calculate_estimated_input_pixel(
-                env, source_constraints, strict=True, use_stac=get_backend_config().stac_size_estimation == "on"
+                env,
+                source_constraints,
+                strict=True,
+                use_stac=get_backend_config().stac_size_estimation == "on",
+                # Tuning is about the data to read, which does not shrink with e.g. resampling to a coarser resolution.
+                ignore_resampling=True,
             ),
             get_collection_metadata=self._catalog.get_collection_metadata,
         )

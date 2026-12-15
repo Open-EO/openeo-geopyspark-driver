@@ -1405,6 +1405,7 @@ def estimate_load_collection_pixels(
     strict: bool = False,
     use_stac: bool = False,
     stac_time_budget: float = 2.0,
+    ignore_resampling: bool = False,
 ) -> Tuple[Optional[float], Optional[dict]]:
     """
     Estimate the number of pixels a load_collection will load.
@@ -1413,6 +1414,7 @@ def estimate_load_collection_pixels(
     :param use_stac: use the STAC based estimate of the native dimension sizes (see `openeogeotrellis.stac.size_estimation`)
         where available, falling back on the legacy (heuristic) estimate per dimension.
     :param stac_time_budget: time budget (in seconds) of the STAC requests.
+    :param ignore_resampling: estimate at the native resolution, ignoring `resample_spatial` (see `estimate_datacube_pixels`).
     :return: tuple (estimated_pixels, error). Exactly one of them is None.
     """
     if collection_id == "TestCollection-LonLat4x4":
@@ -1448,6 +1450,7 @@ def estimate_load_collection_pixels(
         threshold_pixels=params.threshold_pixels,
         sync_job=params.sync_job,
         native_dimension_sizes=native_dimension_sizes,
+        ignore_resampling=ignore_resampling,
     )
     if message:
         return None, {"code": "ExtentTooLarge", "message": f"collection_id {collection_id!r}: {message}"}
@@ -1610,6 +1613,7 @@ def estimate_datacube_pixels(
     threshold_pixels: int = LARGE_LAYER_THRESHOLD_IN_PIXELS,
     sync_job: bool = False,
     native_dimension_sizes: Optional["DimensionSizeEstimate"] = None,
+    ignore_resampling: bool = False,
 ) -> Tuple[Optional[float], Optional[str]]:
     """
     Estimates the number of pixels that will be required to load this layer.
@@ -1625,6 +1629,8 @@ def estimate_datacube_pixels(
         the (more expensive) estimate based on the aggregation geometries is calculated and used instead.
     :param native_dimension_sizes: (e.g. STAC based) estimate of the native dimension sizes, overriding
         the number of temporal observations and (unless resampled) the number of pixels along x and y.
+    :param ignore_resampling: estimate at the native resolution and CRS, ignoring the target resolution and CRS
+        of `resample_spatial`: e.g. to estimate the amount of data to read rather than the size of the resampled cube.
 
     :return: tuple (estimated_pixels, message). If the request is invalid, estimated_pixels is None
              and message describes the problem. Otherwise message is None.
@@ -1652,7 +1658,7 @@ def estimate_datacube_pixels(
 
     target_crs = native_crs
     # Resampling process overwrites native_crs and resolution from metadata.
-    if load_params.target_resolution is not None:
+    if load_params.target_resolution is not None and not ignore_resampling:
         # This can happen with e.g. resample_spatial(resolution=0, projection=4326)
         if load_params.target_resolution[0] != 0.0 and load_params.target_resolution[1] != 0.0:
             cell_width = float(load_params.target_resolution[0])

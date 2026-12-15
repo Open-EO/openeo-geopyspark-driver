@@ -41,7 +41,7 @@ from openeogeotrellis.backend import (
 )
 from openeogeotrellis.job_results.result_metadata import CollectNodesVisitor
 from openeogeotrellis.config.job_option_tuning import MaxExecutorsTuner, MemoryTuner, SmallJobCriteria
-from openeogeotrellis.config.job_option_tuning import ExecutorTuning, FirstApplicableTuner
+from openeogeotrellis.config.job_option_tuning import ExecutorTuning, FirstApplicableTuner, ScalingExecutorTuner
 from openeogeotrellis.job_option_tuning import JobProfile, determine_auto_job_options
 from openeogeotrellis.job_options import JobOptions
 import openeogeotrellis.stac.size_estimation
@@ -265,6 +265,92 @@ def test_calculate_estimated_input_pixel_two_load_collections(backend_implementa
         side_effect=[(single, None), (None, {"code": "Failed"})],
     ):
         assert volume([(source_id1, constraints), (source_id2, constraints)]) is None
+
+
+def _estimate_input_pixel_of_graph(backend_implementation, process_graph: dict, **kwargs) -> float:
+    env, source_constraints = backend_implementation.batch_jobs._lazy_dry_run(
+        process_graph=process_graph,
+        api_version="1.2.0",
+        user_id="john",
+        logger_adapter=logging.LoggerAdapter(logging.getLogger(__name__), extra={}),
+    )()
+    return GpsProcessing().calculate_estimated_input_pixel(env, source_constraints, **kwargs)
+
+
+_COPERNICUS_30_LOAD = {
+    "lc": {
+        "process_id": "load_collection",
+        "arguments": {
+            "id": "COPERNICUS_30",
+            "spatial_extent": {"west": 5.0, "south": 51.0, "east": 5.1, "north": 51.1},
+            "temporal_extent": ["2020-01-01", "2020-01-02"],
+        },
+    }
+}
+
+
+def _apply(from_node: str, process_id: str) -> dict:
+    return {
+        "process_id": "apply",
+        "arguments": {
+            "data": {"from_node": from_node},
+            "process": {
+                "process_graph": {
+                    "p": {"process_id": process_id, "arguments": {"x": {"from_parameter": "x"}}, "result": True}
+                }
+            },
+        },
+    }
+
+
+def test_calculate_estimated_input_pixel_load_collection_in_multiple_branches(backend_implementation):
+    single = _estimate_input_pixel_of_graph(
+        backend_implementation, {**_COPERNICUS_30_LOAD, "a1": {**_apply("lc", "absolute"), "result": True}}
+    )
+    process_graph = {
+        **_COPERNICUS_30_LOAD,
+        "a1": _apply("lc", "absolute"),
+        "a2": _apply("lc", "sqrt"),
+        "merge": {
+            "process_id": "merge_cubes",
+            "arguments": {
+                "cube1": {"from_node": "a1"},
+                "cube2": {"from_node": "a2"},
+                "overlap_resolver": {
+                    "process_graph": {
+                        "add": {
+                            "process_id": "add",
+                            "arguments": {"x": {"from_parameter": "x"}, "y": {"from_parameter": "y"}},
+                            "result": True,
+                        }
+                    }
+                },
+            },
+            "result": True,
+        },
+    }
+    assert 0 < single < math.inf
+    # One `load_collection` node is loaded once, even though it has a source constraint per branch.
+    assert _estimate_input_pixel_of_graph(backend_implementation, process_graph) == pytest.approx(single)
+
+
+def test_calculate_estimated_input_pixel_ignore_resampling(backend_implementation):
+    native = _estimate_input_pixel_of_graph(
+        backend_implementation, {**_COPERNICUS_30_LOAD, "lc": {**_COPERNICUS_30_LOAD["lc"], "result": True}}
+    )
+    process_graph = {
+        **_COPERNICUS_30_LOAD,
+        "resample": {
+            "process_id": "resample_spatial",
+            "arguments": {"data": {"from_node": "lc"}, "resolution": 300, "projection": 32631},
+            "result": True,
+        },
+    }
+    resampled = _estimate_input_pixel_of_graph(backend_implementation, process_graph)
+    assert resampled < native / 10
+    assert _estimate_input_pixel_of_graph(
+        backend_implementation, process_graph, ignore_resampling=True
+    ) == pytest.approx(native)
 
 
 def test_calculate_estimated_input_pixel_sentinel2_real_job(backend_implementation):
@@ -539,6 +625,41 @@ class TestSmallJobOptions:
         assert tuner.owned_options == {"max-executors", "min-executors"}
         with gps_config_overrides(job_option_tuners=[tuner]):
             assert self._determine(backend_implementation, self._load_collection_graph(extent)) == expected
+
+    @pytest.mark.parametrize(
+        ["executors_needed", "expected_max_executors"],
+        [
+            (0.1, 1),  # below the lower bound
+            (2.5, 3),
+            (100, 20),  # above the upper bound
+        ],
+    )
+    def test_scaling_executor_tuner(self, backend_implementation, executors_needed, expected_max_executors):
+        process_graph = self._load_collection_graph(self.LARGE_EXTENT)
+        estimated = self._profile(backend_implementation, process_graph).estimated_input_pixel
+        tuner = ScalingExecutorTuner(
+            criteria=attrs.evolve(self._criteria(), max_estimated_input_pixel=math.inf),
+            pixels_per_executor=estimated / executors_needed,
+            max_executors_bounds=(1, 20),
+        )
+        with gps_config_overrides(job_option_tuners=[tuner]):
+            assert self._determine(backend_implementation, process_graph) == {
+                "max-executors": expected_max_executors,
+                "min-executors": 1,
+            }
+
+    def test_scaling_executor_tuner_criteria(self, backend_implementation):
+        tuner = ScalingExecutorTuner(criteria=self._criteria())
+        with gps_config_overrides(job_option_tuners=[tuner]):
+            assert self._determine(backend_implementation, self._load_collection_graph(self.LARGE_EXTENT)) == {}
+
+    @pytest.mark.parametrize(
+        ["bounds", "min_executors"],
+        [((0, 20), 0), ((5, 2), 1), ((2, 20), 3), ((1, 20), -1)],
+    )
+    def test_scaling_executor_tuner_invalid(self, bounds, min_executors):
+        with pytest.raises(ValueError):
+            ScalingExecutorTuner(max_executors_bounds=bounds, min_executors=min_executors)
 
 
 class TestShadowStacSizeEstimation:
