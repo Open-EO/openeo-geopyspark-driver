@@ -25,8 +25,9 @@ def relative_asset_path(href: str, base_dir: Union[Path, str]) -> str:
     """
 
     def to_path(path_or_url: str) -> PurePosixPath:
-        is_url = re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", path_or_url) or path_or_url.startswith("file:")
-        return PurePosixPath(urlparse(path_or_url).path if is_url else path_or_url)
+        url_parts = urlparse(path_or_url)
+        is_url = bool(url_parts.scheme)
+        return PurePosixPath(url_parts.path if is_url else path_or_url)
 
     href_path = to_path(href)
     if not href_path.is_absolute():
