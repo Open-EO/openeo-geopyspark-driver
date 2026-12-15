@@ -3144,6 +3144,41 @@ class GeopysparkDataCube(DriverDataCube):
             return planner.planShards(layer.srdd.rdd().metadata(), crop_extent, shard_size)
         return planner.planShards(layer.srdd.rdd().metadata(), crop_extent, shard_size, shard_size_x)
 
+    def init_zarr_sharded(
+        self,
+        zarr_file: str,
+        plan,
+        *,
+        format_opts: Optional[job_items.SaveResultFormatOptions] = None,
+    ):
+        """
+        Initialise a sharded Zarr v3 store on the driver before computing shards.
+
+        Uses direct mode when the cube is spatial or when the global time axis can be derived from the
+        whole-output cube without running a Spark job (see ``ShardPlanner.knownTimeAxis``); otherwise
+        uses staged mode so shards with disjoint dates can be assembled at ``finalizeZarr``.
+        """
+        jvm = get_jvm()
+        layer = self.get_max_level()
+        zarr_options = self._zarr_options(format_opts)
+        zarr_options.setShardPlan(plan)
+        writer = jvm.org.openeo.geotrellis.zarr.ZarrWriter
+        if layer.layer_type == gps.LayerType.SPATIAL:
+            return writer.initZarrSpatial(layer.srdd.rdd().metadata(), zarr_file, zarr_options)
+        known_time_axis = jvm.org.openeo.geotrellis.sharding.ShardPlanner.knownTimeAxis(layer.srdd.rdd(), plan)
+        if known_time_axis.isDefined():
+            zarr_options.setTimeAxis(known_time_axis.get())
+        else:
+            shard_t = (format_opts.shard_size or {}).get("t", 1) if format_opts else 1
+            chunk_t = (format_opts.chunk_size or {}).get("t", 1) if format_opts else 1
+            if shard_t != 1 or chunk_t != 1:
+                from openeogeotrellis.sharding import ShardingNotPossible
+
+                raise ShardingNotPossible(
+                    f"temporal shard_size ({shard_t}) or chunk_size ({chunk_t}) > 1 requires a known global time axis"
+                )
+        return writer.initZarr(layer.srdd.rdd().metadata(), zarr_file, zarr_options)
+
     def save_zarr_shard(
         self,
         zarr_file: str,

@@ -296,15 +296,18 @@ class ShardedSaveResult(RasterCubeResult):
         _log.info(
             f"save_result {self.format}: computing {plan} in {plan.shardCount()} shards, {self._parallelism} at a time"
         )
-        return self._write_shards(directory, format_opts, plan)
+        try:
+            return self._write_shards(directory, format_opts, plan)
+        except ShardingNotPossible as e:
+            return self._write_unsharded(directory, e.message)
 
     def _write_shards(self, directory: Union[str, Path], format_opts: SaveResultFormatOptions, plan) -> Dict[str, dict]:
         """
         Compute (see ``_compute_shards``) and write all shards of the plan (a JVM ``ShardPlan``) to ``directory``.
 
-        The shards are written one by one, until one has data: that shard (the leader) initialises the output.
-        The other shards (the followers) are written against the result of the leader, in parallel.
-        See the JVM ``ShardResult``.
+        If ``_init_output`` initialises the output up front, all shards run in parallel immediately. Otherwise,
+        shards are written one by one until one has data (the leader) and the remaining shards (followers) run
+        in parallel against it. See the JVM ``ShardResult``.
 
         :return: the items, like ``write_assets``
         """
@@ -315,6 +318,27 @@ class ShardedSaveResult(RasterCubeResult):
             return lambda shard_cube, shard_info: self._write_shard(
                 shard_cube, directory, format_opts, plan, shard_info, reference=reference
             )
+
+        init_result = self._init_output(directory, format_opts, plan)
+        if init_result is not None:
+            try:
+                results = self._compute_shards(plan, shards, write(init_result), parallelism=self._parallelism)
+            except BaseException:
+                self._abort_output(directory, format_opts, init_result)
+                raise
+            tiles = sum(r.tilesWritten() for r in results)
+            if tiles == 0:
+                self._abort_output(directory, format_opts, init_result)
+                raise OpenEOApiException(
+                    status_code=400,
+                    code="NoDataAvailable",
+                    message=f"save_result {self.format}: the output has no data",
+                )
+            items = self._finalize(directory, format_opts, init_result, results)
+            _log.info(
+                f"save_result {self.format}: {len(shards)} shards, {tiles} tiles written in {time.time() - start:.1f}s"
+            )
+            return items
 
         leader = None
         position = 0
@@ -330,11 +354,31 @@ class ShardedSaveResult(RasterCubeResult):
 
         followers = self._compute_shards(plan, shards[position:], write(leader), parallelism=self._parallelism)
         tiles = leader.tilesWritten() + sum(f.tilesWritten() for f in followers)
-        items = self._finalize(directory, format_opts, leader)
+        items = self._finalize(directory, format_opts, leader, [leader, *followers])
         _log.info(
             f"save_result {self.format}: {len(shards)} shards, {tiles} tiles written in {time.time() - start:.1f}s"
         )
         return items
+
+    def _init_output(
+        self,
+        directory: Union[str, Path],
+        format_opts: SaveResultFormatOptions,
+        plan,
+    ):
+        """
+        Optionally initialise the output on the driver before any shard runs, returning a JVM ``ShardResult``
+        reference so all shards can run in parallel immediately. Return ``None`` to use leader-first init.
+        """
+        return None
+
+    def _abort_output(
+        self,
+        directory: Union[str, Path],
+        format_opts: SaveResultFormatOptions,
+        init_result,
+    ) -> None:
+        """Clean up an output created by ``_init_output`` when all shards are empty or a shard fails."""
 
     def _write_shard(
         self,
@@ -349,16 +393,23 @@ class ShardedSaveResult(RasterCubeResult):
         """
         Write the cube of one shard (a JVM ``ShardInfo``) of the plan to the output.
 
-        :param reference: the JVM ``ShardResult`` of the leader; None if no shard initialised the output yet
+        :param reference: the JVM ``ShardResult`` of the leader or ``_init_output``; None if not initialised yet
         :return: the JVM ``ShardResult`` of the shard
         """
         raise NotImplementedError
 
-    def _finalize(self, directory: Union[str, Path], format_opts: SaveResultFormatOptions, leader) -> Dict[str, dict]:
+    def _finalize(
+        self,
+        directory: Union[str, Path],
+        format_opts: SaveResultFormatOptions,
+        leader,
+        shard_results: Sequence = (),
+    ) -> Dict[str, dict]:
         """
         Complete the output, once all shards are written.
 
-        :param leader: the JVM ``ShardResult`` of the shard that initialised the output
+        :param leader: the JVM ``ShardResult`` that initialised the output
+        :param shard_results: the JVM ``ShardResult``s of all computed shards
         :return: the items, like ``write_assets``
         """
         raise NotImplementedError
