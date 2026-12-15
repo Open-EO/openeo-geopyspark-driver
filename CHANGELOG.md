@@ -26,6 +26,7 @@ without compromising stable operations.
 - `aggregate_spatial`: Parquet and in-memory results are no longer converted to CSV and read back again: JSON, GeoParquet, NetCDF, CovJSON and vector cube conversion use the data directly, and a CSV file is only written when the result is requested as CSV (or for `run_udf`). Recommended settings: [docs/aggregate_spatial_output.md](docs/aggregate_spatial_output.md) ([openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671))
 - `scripts/batch_job_log4j2.xml`: log `org.apache.parquet` at `warn`, as its per-row `debug` logging made writing Parquet 4–5x slower. ([openeo-geotrellis-extensions#1012](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1012))
 - `save_result`: by default, include process graph node ID in output file names of type `GTiff`, `netCDF` and `Zarr`. This breaking change only applies to STAC 1.1 job results and `filename_prefix` can still be used to override it. ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
+- `job_tracker_v2`: log the final Spark application error message at INFO instead of ERROR level.
 
 ## 0.74.0
 
