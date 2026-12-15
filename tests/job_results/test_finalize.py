@@ -294,9 +294,6 @@ class _AssetsResult(SaveResult):
 @pytest.mark.parametrize("stac11_mode", [False, True])
 def test_file_local_path(tmp_path, stac11_mode):
     job_dir, output_file, metadata_file = _job_paths(tmp_path)
-    (job_dir / "2023").mkdir()
-    nested_asset = job_dir / "2023" / "B04.json"
-    nested_asset.write_text("{}")
 
     def asset(href: str, **kwargs) -> dict:
         return dict(href=href, roles=["data"], type="application/json", **kwargs)
@@ -305,19 +302,19 @@ def test_file_local_path(tmp_path, stac11_mode):
         "item-1": {
             "id": "item-1",
             "assets": {
-                "B04": asset(str(nested_asset)),
-                "relative": asset("relative.json"),
-                "s3": asset(f"s3://bucket{job_dir}/2024/B08.json"),
-                "s3_other_prefix": asset(f"s3://bucket/other/prefix/{job_dir.name}/2024/B11.json"),
-                "elsewhere": asset(str(tmp_path / "elsewhere" / "outside.json")),
-                "explicit": asset(str(job_dir / "explicit.json"), **{"file:local_path": "custom/explicit.json"}),
+                "B04": asset(href=f"{job_dir}/2023/B04.json"),
+                "relative": asset(href="relative.json"),
+                "s3": asset(href=f"s3://bucket{job_dir}/2024/B08.json"),
+                "s3_other_prefix": asset(href=f"s3://bucket/other/prefix/{job_dir.name}/2024/B11.json"),
+                "elsewhere": asset(href=str(tmp_path / "elsewhere" / "outside.json")),
+                "explicit": asset(href=str(job_dir / "explicit.json"), **{"file:local_path": "custom/explicit.json"}),
             },
         },
         "item-2": {
             "id": "item-2",
             "assets": {
                 # same relative path as an asset of item-1
-                "relative": asset("relative.json"),
+                "relative": asset(href="relative.json"),
             },
         },
     }
