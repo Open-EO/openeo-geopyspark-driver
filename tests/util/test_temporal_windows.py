@@ -49,6 +49,9 @@ class TestParseIso8601Duration:
             "P",
             "PT",
             "P1",
+            "P1DT",
+            "P1MT",
+            "P1YT",
             "1D",
             "2M",
             "p1m",
@@ -165,6 +168,32 @@ class TestTemporalWindowsCovering:
     def test_overlap(self):
         windows = TemporalWindows.covering(dt(2017, 1, 1), dt(2017, 1, 10), relativedelta(days=1), relativedelta(days=1))
         assert windows.overlap == relativedelta(days=1)
+
+    def test_max_overlap_windows(self):
+        with pytest.raises(ValueError, match="more than 10 overlapping windows per instant"):
+            TemporalWindows.covering(
+                dt(2017, 1, 1),
+                dt(2017, 1, 2),
+                relativedelta(days=1),
+                overlap=relativedelta(days=10),
+                max_overlap_windows=10,
+            )
+        # Huge overlap should raise ValueError rather than OverflowError
+        with pytest.raises(ValueError, match="overlapping windows per instant"):
+            TemporalWindows.covering(
+                dt(2017, 1, 1),
+                dt(2017, 1, 2),
+                relativedelta(days=1),
+                overlap=relativedelta(years=10_000),
+            )
+        windows = TemporalWindows.covering(
+            dt(2017, 1, 1),
+            dt(2017, 1, 2),
+            relativedelta(days=1),
+            overlap=relativedelta(days=4),
+            max_overlap_windows=10,
+        )
+        assert windows.overlap == relativedelta(days=4)
 
 
 class TestTemporalWindows:

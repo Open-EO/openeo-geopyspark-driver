@@ -77,6 +77,10 @@ class AggregateSpatialOutput:
     def from_config(cls, message: str = "n/a") -> "AggregateSpatialOutput":
         config = get_backend_config()
         output_format = config.aggregate_spatial_output_format
+        if output_format not in (CSV, PARQUET):
+            raise ValueError(
+                f"Unsupported aggregate_spatial_output_format {output_format!r}, expected {CSV!r} or {PARQUET!r}"
+            )
         filesystem = config.aggregate_spatial_output_filesystem
         if filesystem == FILE:
             path = temp_csv_dir(message=message)

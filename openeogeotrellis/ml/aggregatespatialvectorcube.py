@@ -3,6 +3,7 @@ import logging
 import os
 import shutil
 import tempfile
+from pathlib import Path
 from typing import List, Optional, Union
 
 import geopyspark as gps
@@ -202,20 +203,24 @@ class AggregateSpatialVectorCubeInMemory(AggregateSpatialVectorCube):
         # `toPandas` collects the (small) result in the driver.
         self._df = pyspark.sql.DataFrame(jdf, SparkSession.builder.getOrCreate()).toPandas()
         self._csv_written = False
-        csv_dir = tempfile.mkdtemp(prefix="aggregate_spatial_in_memory_")
-        try:
-            super().__init__(csv_dir, regions=regions, metadata=metadata, cleanup=True, **kwargs)
-        except BaseException:
-            shutil.rmtree(csv_dir, ignore_errors=True)
-            raise
+        super().__init__(".", regions=regions, metadata=metadata, cleanup=False, **kwargs)
+        self._csv_dir = None
 
     def _stats_dataframe(self) -> pd.DataFrame:
         # A copy, because callers (e.g. `_band_values_by_geometry`) modify the dataframe.
         return self._df.copy()
 
     def _csv_path(self) -> str:
-        csv_path = os.path.join(self._csv_dir, "in_memory.csv")
         if not self._csv_written:
-            self._df.to_csv(csv_path, index=False)
+            csv_dir = tempfile.mkdtemp(prefix="aggregate_spatial_in_memory_")
+            csv_path = os.path.join(csv_dir, "in_memory.csv")
+            try:
+                self._df.to_csv(csv_path, index=False)
+            except BaseException:
+                shutil.rmtree(csv_dir, ignore_errors=True)
+                raise
+            self._csv_dir = Path(csv_dir)
+            self._cleanup = DirectoryCleanup(csv_dir)
             self._csv_written = True
-        return csv_path
+            return csv_path
+        return os.path.join(self._csv_dir, "in_memory.csv")

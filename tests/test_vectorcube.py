@@ -515,10 +515,12 @@ def test_aggregate_spatial_in_memory_result_removes_its_temp_dir(monkeypatch, re
     _in_memory_dataframe(monkeypatch, pd.DataFrame({"feature_index": [0, 1], "band_0": [1.0, 2.0]}))
 
     result = result_class(MagicMock(), regions=_regions())
+    assert result._csv_dir is None
+    # the lazily written CSV creates a temp dir that is removed when the result is garbage collected
+    csv_path = Path(write_csv(result))
     directory = Path(result._csv_dir)
     assert directory.exists()
-    # the lazily written CSV also ends up in (and is removed with) the temp dir
-    assert Path(write_csv(result)).parent == directory
+    assert csv_path.parent == directory
 
     del result
     gc.collect()
@@ -640,7 +642,7 @@ def test_aggregate_spatial_vector_cube_in_memory_does_not_write_csv_unless_reque
     assert result.prepare_for_json() == result.prepare_for_json()
     result.to_geoparquet(str(tmp_path / "out.parquet"))
     result._get_geodataframe()
-    assert _csv_files(result._csv_dir) == []
+    assert result._csv_dir is None
 
     csv_path = Path(result._csv_path())
     assert _csv_files(result._csv_dir) == [csv_path]
@@ -729,14 +731,47 @@ def test_aggregate_spatial_result_parquet_and_in_memory_do_not_write_csv_unless_
     result.to_geoparquet(str(tmp_path / "out.parquet"))
     result.to_netcdf(str(tmp_path / "out.nc"))
     result.to_driver_vector_cube()
-    assert _csv_files(result._csv_dir) == []
+    if variant == "in_memory":
+        assert result._csv_dir is None
+    else:
+        assert _csv_files(result._csv_dir) == []
 
     csv_path = Path(result.to_csv())
     assert _csv_files(result._csv_dir) == [csv_path]
-    assert csv_path.read_text().splitlines()[0] == "date,feature_index,red,nir"
+    lines = csv_path.read_text().splitlines()
+    assert lines[0] == "date,feature_index,red,nir"
+    assert lines[1].startswith("2017-01-01T00:00:00.") and lines[1].split(",")[0].endswith("Z")
     # generated once
     assert Path(result.to_csv()) == csv_path
     assert _csv_files(result._csv_dir) == [csv_path]
+
+
+def test_aggregate_spatial_result_in_memory_non_utc_spark_session_timezone(monkeypatch):
+    import pandas as pd
+
+    # Spark `toPandas()` returns naive timestamps in `spark.sql.session.timeZone`:
+    # 2017-07-01 12:00:00 in Europe/Brussels (CEST, UTC+2) is 2017-07-01T10:00:00Z.
+    df = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2017-07-01 12:00:00", "2017-01-15 11:00:00"]),
+            "feature_index": [0, 0],
+            "band_0": [1.0, 2.0],
+        }
+    )
+    session = MagicMock()
+    session.conf.get.side_effect = lambda key, default=None: (
+        "Europe/Brussels" if key == "spark.sql.session.timeZone" else default
+    )
+    builder = MagicMock()
+    builder.getOrCreate.return_value = session
+    monkeypatch.setattr("pyspark.sql.SparkSession.builder", builder)
+    monkeypatch.setattr("pyspark.sql.DataFrame", lambda jdf_, sess: MagicMock(toPandas=lambda: df.copy()))
+
+    result = AggregateSpatialResultInMemory(MagicMock(), regions=_regions())
+    assert result.get_data() == {
+        "2017-07-01T10:00:00Z": [[1.0], [pytest.approx(float("nan"), nan_ok=True)]],
+        "2017-01-15T10:00:00Z": [[2.0], [pytest.approx(float("nan"), nan_ok=True)]],
+    }
 
 
 def test_aggregate_spatial_result_parquet_without_output(tmp_path):

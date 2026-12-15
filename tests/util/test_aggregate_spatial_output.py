@@ -53,6 +53,18 @@ def test_from_config_unsupported_filesystem():
         AggregateSpatialOutput.from_config()
 
 
+def test_from_config_unsupported_format(tmp_path):
+    with (
+        gps_config_overrides(
+            aggregate_spatial_output_format="json",
+            shared_temp_parent_candidates=[str(tmp_path)],
+        ),
+        pytest.raises(ValueError, match="json"),
+    ):
+        AggregateSpatialOutput.from_config()
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_write_and_fetch_file(tmp_path):
     output = AggregateSpatialOutput(format="csv", filesystem="file", path=str(tmp_path))
     written = []

@@ -1,3 +1,5 @@
+import datetime
+
 import pytest
 
 from openeogeotrellis.geopysparkcubemetadata import GeopysparkCubeMetadata
@@ -79,3 +81,70 @@ def test_get_GSD_in_meters_band_aliases():
     gsd = metadata.get_GSD_in_meters()
     assert gsd["B04"] == (10, 10)
     assert gsd["IMAGE_RED"] == (10, 10)
+
+
+@pytest.mark.parametrize(
+    ["initial_extent", "start", "expected_extent"],
+    [
+        (
+            ("2017-09-25", "2017-10-25"),
+            datetime.datetime(2017, 9, 1),
+            ("2017-09-01", "2017-10-25"),
+        ),
+        (
+            ("2017-09-25T11:37:00Z", "2017-10-25T11:37:00Z"),
+            datetime.datetime(2017, 9, 1),
+            ("2017-09-01T00:00:00Z", "2017-10-25T11:37:00Z"),
+        ),
+        (
+            (datetime.date(2017, 9, 25), datetime.date(2017, 10, 25)),
+            datetime.datetime(2017, 9, 1),
+            (datetime.date(2017, 9, 1), datetime.date(2017, 10, 25)),
+        ),
+        (
+            (datetime.datetime(2017, 9, 25, 11, 37), datetime.datetime(2017, 10, 25, 11, 37)),
+            datetime.datetime(2017, 9, 1),
+            (datetime.datetime(2017, 9, 1), datetime.datetime(2017, 10, 25, 11, 37)),
+        ),
+        (
+            (
+                datetime.datetime(2017, 9, 25, 11, 37, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2017, 10, 25, 11, 37, tzinfo=datetime.timezone.utc),
+            ),
+            datetime.datetime(2017, 9, 1),
+            (
+                datetime.datetime(2017, 9, 1, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2017, 10, 25, 11, 37, tzinfo=datetime.timezone.utc),
+            ),
+        ),
+        (
+            (
+                datetime.datetime(2017, 9, 25, 13, 37, tzinfo=datetime.timezone(datetime.timedelta(hours=2))),
+                datetime.datetime(2017, 10, 25, 13, 37, tzinfo=datetime.timezone(datetime.timedelta(hours=2))),
+            ),
+            datetime.datetime(2017, 9, 1, 0, 0),
+            (
+                datetime.datetime(2017, 9, 1, 2, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=2))),
+                datetime.datetime(2017, 10, 25, 13, 37, tzinfo=datetime.timezone(datetime.timedelta(hours=2))),
+            ),
+        ),
+        (
+            ("2017-09-01", "2017-10-25"),
+            datetime.datetime(2017, 9, 10),
+            ("2017-09-01", "2017-10-25"),
+        ),
+        (
+            (None, "2017-10-25"),
+            datetime.datetime(2017, 9, 1),
+            (None, "2017-10-25"),
+        ),
+    ],
+)
+def test_with_extended_temporal_extent_start(initial_extent, start, expected_extent):
+    metadata = GeopysparkCubeMetadata(
+        metadata={"cube:dimensions": {"t": {"type": "temporal", "extent": list(initial_extent)}}},
+        temporal_extent=initial_extent,
+    )
+    updated = metadata.with_extended_temporal_extent_start(start)
+    assert updated.temporal_extent == expected_extent
+    assert updated.temporal_dimension.extent == expected_extent
