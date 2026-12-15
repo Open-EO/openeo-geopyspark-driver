@@ -2563,11 +2563,9 @@ class GpsBatchJobs(backend.BatchJobs):
 
         #TODO: this is a more generic approach, we should be able to avoid and reduce the guesswork being done above
         #Batch jobs should construct the full metadata, which can be passed on, and only augmented if needed
-        for title, asset in out_assets.items():
-            if title not in results_dict:
+        for asset_key, asset in out_assets.items():
+            if asset_key not in results_dict:
                 asset['asset'] = True
-                # STAC 1.0 asset keys are relative asset paths (explicitly so in "file:local_path" for newer jobs)
-                asset.setdefault(ASSET_LOCAL_PATH, title)
 
                 # When we have retrieved the job metadata from S3 then output_dir will already be filled in,
                 # and the value will point to the S3 storage. In that case we don't want to overwrite it here.
@@ -2576,7 +2574,13 @@ class GpsBatchJobs(backend.BatchJobs):
 
                 if "bands" in asset:
                     asset["bands"] = [Band.from_dict(b) for b in asset["bands"]]
-                results_dict[title] = asset
+                results_dict[asset_key] = asset
+
+            asset.setdefault(
+                # older jobs don't specify "file:local_path" explicitly
+                ASSET_LOCAL_PATH,
+                relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir),
+            )
 
         return results_dict
 
@@ -2588,8 +2592,9 @@ class GpsBatchJobs(backend.BatchJobs):
             for asset in item["assets"].values():
                 if "output_dir" not in asset and not asset["href"].startswith("s3://"):
                     asset["output_dir"] = str(job_dir)
-                # older jobs don't specify "file:local_path" explicitly
+
                 asset.setdefault(
+                    # older jobs don't specify "file:local_path" explicitly
                     ASSET_LOCAL_PATH, relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir)
                 )
         return {item["id"]: item for item in items}
