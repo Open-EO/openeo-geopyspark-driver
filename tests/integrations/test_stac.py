@@ -1,8 +1,10 @@
 import datetime
+import logging
 from pathlib import Path
 
 import boto3
 import pystac
+import pystac_client.stac_api_io
 import pytest
 import responses
 from openeo.testing.stac import StacDummyBuilder
@@ -112,6 +114,47 @@ class TestLoggingStacApiIO:
         stac_io.request("https://other.test/collections/c2/items")
 
         assert [c.request.headers.get("Authorization") for c in responses.calls] == ["Bearer t0k3n", None]
+
+
+class TestRedactAuthorizationLogFilter:
+    def test_pystac_default_stac_io(self, caplog):
+        caplog.set_level(logging.DEBUG)
+        stac_io = pystac.stac_io.DefaultStacIO(headers={"Authorization": "Bearer t0k3n"})
+        # pystac logs the headers before doing the request (to an unresolvable host here, so it fails).
+        with pytest.raises(Exception):
+            stac_io.read_text("https://stac.invalid/collections/c1")
+
+        assert "'Authorization': '<redacted>'" in caplog.text
+        assert "t0k3n" not in caplog.text
+
+    @pytest.mark.parametrize(
+        ["stac_io_factory"],
+        [
+            (
+                # Vanilla pystac-client's StacApiIO: auth headers through constructor
+                lambda: pystac_client.stac_api_io.StacApiIO(headers={"Authorization": "Bearer t0k3n"}),
+            ),
+            (
+                # our custom LoggingStacApiIO: auth headers through UserAccessTokenHeaders
+                lambda: LoggingStacApiIO(
+                    auth_headers=UserAccessTokenHeaders(
+                        access_token="t0k3n", url_matcher=UrlPrefixMatcher(["https://stac.test/"])
+                    )
+                ),
+            ),
+        ],
+    )
+    @responses.activate
+    def test_pystac_client_stac_api_io(self, caplog, stac_io_factory):
+        caplog.set_level(logging.DEBUG)
+        responses.get("https://stac.test/collections/c1/items", json={"features": []})
+
+        stac_io = stac_io_factory()
+        stac_io.request("https://stac.test/collections/c1/items")
+
+        assert responses.calls[0].request.headers["Authorization"] == "Bearer t0k3n"
+        assert "'Authorization': '<redacted>'" in caplog.text
+        assert "t0k3n" not in caplog.text
 
 
 def test_ref_as_str_simple_str():

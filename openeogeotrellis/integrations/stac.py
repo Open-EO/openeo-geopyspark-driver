@@ -180,6 +180,40 @@ def _log_stac_response(response: requests.Response, *args, **kwargs) -> None:
     )
 
 
+class _RedactAuthorizationLogFilter(logging.Filter):
+    """
+    Redact "Authorization" header values from log messages that dump request headers, e.g.
+        "GET https://... Headers: {'User-Agent': ..., 'Authorization': 'Bearer xxx'}"
+
+    in pystac (https://github.com/stac-utils/pystac/issues/1878)
+    and pystac-client (https://github.com/stac-utils/pystac-client/issues/965)
+    """
+
+    # TODO remove this workaround/helper when properly fixed upstream
+
+    _PATTERN = re.compile(r"""(['"]Authorization['"]\s*:\s*['"])[^'"]*""", flags=re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        redacted, count = self._PATTERN.subn(r"\1<redacted>", record.getMessage())
+        if count:
+            record.msg = redacted
+            # `getMessage()` already interpolated `args` into the message:
+            # drop them to avoid a second (broken) interpolation when the record is formatted.
+            record.args = ()
+        return True
+
+    @classmethod
+    def install(cls, logger_names: Iterable[str] = ("pystac.stac_io", "pystac_client.stac_api_io")):
+        """Install this filter (idempotently) on the given (upstream) loggers that dump request headers."""
+        for name in logger_names:
+            upstream_logger = logging.getLogger(name)
+            if not any(isinstance(f, cls) for f in upstream_logger.filters):
+                upstream_logger.addFilter(cls())
+
+
+_RedactAuthorizationLogFilter.install()
+
+
 class UserAccessTokenHeaders:
     """
     HTTP library agnostic provider of request headers

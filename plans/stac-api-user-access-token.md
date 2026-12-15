@@ -144,3 +144,9 @@ Consequences of these clarifications:
 - **Possible future access control**: if the token is ever used for access control,
   the shared STAC response cache would need to be user-aware (e.g. per-user cache keys)
   or skipped for authenticated requests, and asset access might need the token too.
+- **Upstream logging of request headers**: pystac and pystac-client log request headers
+  (including `Authorization`) at DEBUG level
+  ([pystac#1878](https://github.com/stac-utils/pystac/issues/1878),
+  [pystac-client#965](https://github.com/stac-utils/pystac-client/issues/965)).
+  Worked around with a redacting log filter in `openeogeotrellis/integrations/stac.py`:
+  remove it when fixed upstream.
