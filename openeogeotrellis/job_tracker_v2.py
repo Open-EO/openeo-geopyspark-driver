@@ -331,7 +331,7 @@ class K8sStatusGetter(JobMetadataGetterInterface):
                         extra={"job_id": job_id, "user_id": user_id, "audience": AUDIENCE_USER}
                     )
                 else:
-                    _log.error(
+                    _log.info(
                         f"Final application error message: {msg}",
                         extra={"job_id": job_id, "user_id": user_id, "audience": AUDIENCE_USER},
                     )
