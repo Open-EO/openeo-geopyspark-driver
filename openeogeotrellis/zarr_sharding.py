@@ -2,11 +2,12 @@
 Writing a single Zarr output shard by shard, see ``openeogeotrellis.sharding``.
 """
 
-import uuid
+import shutil
 from pathlib import Path
 from typing import Dict, Sequence, Union
 
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
+from openeogeotrellis.job_results import items as job_items
 from openeogeotrellis.job_results.items import SaveResultFormatOptions
 from openeogeotrellis.sharding import ShardedSaveResult
 from openeogeotrellis.utils import get_jvm
@@ -21,7 +22,12 @@ class ShardedZarrSaveResult(ShardedSaveResult):
     """
 
     def _zarr_file(self, directory: Union[str, Path], format_opts: SaveResultFormatOptions) -> str:
-        return GeopysparkDataCube.zarr_path(str(directory), format_opts.filename_prefix)
+        filename_prefix = format_opts.filename_prefix
+        if filename_prefix is None and format_opts.prefix_filename_with_node_id:
+            hints = self.get_save_result_hints()
+            if hints and hints.node_id:
+                filename_prefix = f"openEO_{hints.node_id}"
+        return GeopysparkDataCube.zarr_path(str(directory), filename_prefix)
 
     def _init_output(
         self,
@@ -66,10 +72,12 @@ class ShardedZarrSaveResult(ShardedSaveResult):
         java_results = jvm.java.util.ArrayList()
         for r in shard_results:
             java_results.add(r)
-        jvm.org.openeo.geotrellis.zarr.ZarrWriter.finalizeZarr(zarr_file, leader, java_results)
-
-        # TODO: add the bbox and temporal extent that the item of an unsharded write has
-        #   (needs the JVM to describe the whole output)
-        assets = GeopysparkDataCube.zarr_assets(str(directory), zarr_file, to_zip=format_opts.to_zip)
-        item_id = str(uuid.uuid4())
-        return {item_id: {"id": item_id, "assets": assets}}
+        java_item = jvm.org.openeo.geotrellis.zarr.ZarrWriter.finalizeZarr(zarr_file, leader, java_results)
+        items = job_items.items_from_java([java_item])
+        if format_opts.to_zip:
+            shutil.make_archive(zarr_file, "zip", zarr_file)
+            href = zarr_file + ".zip"
+            for item in items.values():
+                for asset in item["assets"].values():
+                    asset.update(href=href, type="application/zip")
+        return items

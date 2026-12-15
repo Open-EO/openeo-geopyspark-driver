@@ -2363,23 +2363,8 @@ class GeopysparkDataCube(DriverDataCube):
         if req_id is not None:
             gps.get_spark_context().setJobGroup(req_id,f"save_result {req_id}",interruptOnCancel=True)
 
-        def temporal_extent_for_stac() -> Tuple[Optional[str], Optional[str]]:
-            """Requested temporal extent (from load_collection/filter_temporal) as ISO strings, used for the STAC item."""
-            if not self.metadata.temporal_extent:
-                return None, None
-
-            def to_utc_iso(value) -> Optional[str]:
-                if value is None:
-                    return None
-                ts = pd.Timestamp(value)
-                ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
-                return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-            date_from, date_to = self.metadata.temporal_extent
-            return to_utc_iso(date_from), to_utc_iso(date_to)
-
         def set_temporal_extent(options):
-            options.setTemporalExtent(*temporal_extent_for_stac())
+            options.setTemporalExtent(*self._temporal_extent_for_stac())
             return options
 
         crop_bounds, crop_extent = self._crop_bounds_and_extent(max_level, strict_cropping)
@@ -3083,6 +3068,21 @@ class GeopysparkDataCube(DriverDataCube):
             zarr_file = str(p.parent / (filename_prefix + ext))
         return zarr_file
 
+    def _temporal_extent_for_stac(self) -> Tuple[Optional[str], Optional[str]]:
+        """Requested temporal extent (from load_collection/filter_temporal) as ISO strings, used for the STAC item."""
+        if not self.metadata.temporal_extent:
+            return None, None
+
+        def to_utc_iso(value) -> Optional[str]:
+            if value is None:
+                return None
+            ts = pd.Timestamp(value)
+            ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+            return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        date_from, date_to = self.metadata.temporal_extent
+        return to_utc_iso(date_from), to_utc_iso(date_to)
+
     def _zarr_options(self, format_opts: Optional[job_items.SaveResultFormatOptions] = None):
         zarr_options = get_jvm().org.openeo.geotrellis.zarr.ZarrOptions()
         if self.metadata.has_band_dimension():
@@ -3097,25 +3097,6 @@ class GeopysparkDataCube(DriverDataCube):
             if format_opts.chunk_size:
                 zarr_options.setChunkSize(format_opts.chunk_size)
         return zarr_options
-
-    @staticmethod
-    def zarr_assets(save_filename: str, zarr_file: str, *, to_zip: bool) -> Dict[str, StacAsset]:
-        if to_zip:
-            shutil.make_archive(zarr_file, "zip", zarr_file)
-            return {
-                str(os.path.basename(zarr_file + ".zip")): {
-                    "href": zarr_file + ".zip",
-                    "roles": ["data"],
-                    "type": "application/zip",
-                }
-            }
-        return {
-            str(save_filename): {
-                "href": zarr_file,
-                "roles": ["data"],
-                "type": "application/vnd+zarr",
-            }
-        }
 
     def _save_zarr_executors(self, layer: TiledRasterLayer, path, zarr_options):
         jvm = get_jvm()
@@ -3162,6 +3143,7 @@ class GeopysparkDataCube(DriverDataCube):
         layer = self.get_max_level()
         zarr_options = self._zarr_options(format_opts)
         zarr_options.setShardPlan(plan)
+        zarr_options.setTemporalExtent(*self._temporal_extent_for_stac())
         writer = jvm.org.openeo.geotrellis.zarr.ZarrWriter
         if layer.layer_type == gps.LayerType.SPATIAL:
             return writer.initZarrSpatial(layer.srdd.rdd().metadata(), zarr_file, zarr_options)
