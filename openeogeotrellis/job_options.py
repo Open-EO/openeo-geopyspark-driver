@@ -236,6 +236,16 @@ class JobOptions:
         },
     )
 
+    shard_retries: int = field(
+        default=get_backend_config().default_shard_retries,
+        metadata={
+            "description": "[Experimental] Maximum number of in-driver retries for a failed shard Spark job "
+            "(see `sharding`) before failing the batch job.",
+            "public": False,
+            "experimental": True,
+        },
+    )
+
     @staticmethod
     def as_logging_threshold_arg(value) -> str:
         value = value.upper()
@@ -310,6 +320,14 @@ class JobOptions:
                 code="InvalidShardParallelism",
                 status_code=400,
                 message=f"Invalid shard-parallelism {self.shard_parallelism!r}, it should be between 1 and {max_parallelism}.",
+            )
+
+        max_retries = get_backend_config().max_shard_retries
+        if isinstance(self.shard_retries, bool) or not 0 <= self.shard_retries <= max_retries:
+            raise OpenEOApiException(
+                code="InvalidShardRetries",
+                status_code=400,
+                message=f"Invalid shard-retries {self.shard_retries!r}, it should be between 0 and {max_retries}.",
             )
 
     def soft_errors_arg(self) -> str:

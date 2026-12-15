@@ -271,12 +271,14 @@ class TestShardingJobOptions:
         job_options = JobOptions.from_dict({})
         assert job_options.sharding is False
         assert job_options.shard_parallelism == get_backend_config().default_shard_parallelism
+        assert job_options.shard_retries == get_backend_config().default_shard_retries
         job_options.validate()
 
     def test_from_dict(self):
-        job_options = JobOptions.from_dict({"sharding": True, "shard-parallelism": 4})
+        job_options = JobOptions.from_dict({"sharding": True, "shard-parallelism": 4, "shard-retries": 3})
         assert job_options.sharding is True
         assert job_options.shard_parallelism == 4
+        assert job_options.shard_retries == 3
         job_options.validate()
 
     def test_shard_size_is_not_a_job_option(self):
@@ -292,3 +294,14 @@ class TestShardingJobOptions:
             JobOptions.from_dict({"shard-parallelism": 16}).validate()
             with pytest.raises(OpenEOApiException, match="shard-parallelism"):
                 JobOptions.from_dict({"shard-parallelism": 17}).validate()
+
+    @pytest.mark.parametrize("retries", [-1, 6, True])
+    def test_invalid_shard_retries(self, retries):
+        with pytest.raises(OpenEOApiException, match="shard-retries"):
+            JobOptions.from_dict({"shard-retries": retries}).validate()
+
+    def test_max_shard_retries_from_backend_config(self):
+        with gps_config_overrides(max_shard_retries=10):
+            JobOptions.from_dict({"shard-retries": 10}).validate()
+            with pytest.raises(OpenEOApiException, match="shard-retries"):
+                JobOptions.from_dict({"shard-retries": 11}).validate()

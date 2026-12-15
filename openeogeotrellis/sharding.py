@@ -364,6 +364,40 @@ def _java_error_message(error: Union[Py4JJavaError, PySparkException]) -> str:
     return (error.getMessage() or str(error)).split("\n\nJVM stacktrace:", 1)[0]
 
 
+_NON_RETRYABLE_JAVA_EXCEPTIONS = frozenset(
+    {
+        "java.lang.IllegalArgumentException",
+        "java.lang.IllegalStateException",
+        "java.lang.UnsupportedOperationException",
+    }
+)
+
+
+def _is_retryable_shard_error(exc: BaseException) -> bool:
+    """
+    Whether a shard failure looks transient (executor loss, Spark stage/task failure, I/O error) and is worth
+    retrying in-driver, versus deterministic user/configuration/invariant errors that should fail immediately.
+    """
+    if not isinstance(exc, Exception):
+        return False
+    if isinstance(exc, (OpenEOApiException, SyntaxError, TypeError, ValueError, KeyError, AttributeError, NameError)):
+        return False
+    if isinstance(exc, Py4JJavaError):
+        try:
+            java_cls = exc.java_exception.getClass().getName()
+            if java_cls in _NON_RETRYABLE_JAVA_EXCEPTIONS:
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def _error_summary(exc: BaseException) -> str:
+    if isinstance(exc, (Py4JJavaError, PySparkException)):
+        return f"{type(exc).__name__}: {_java_error_message(exc)}"
+    return f"{type(exc).__name__}: {exc}"
+
+
 class ShardedSaveResult(RasterCubeResult):
     """
     The result of a process graph that saves a single data cube, computed shard by shard when it is written.
@@ -375,6 +409,8 @@ class ShardedSaveResult(RasterCubeResult):
 
     _evaluate_shard: Callable[[Shard], Any]
     _parallelism: int
+    _retries: int = 0
+    _retry_backoff_seconds: float = 1.0
     _feature_cache: Any = None
 
     @classmethod
@@ -384,12 +420,16 @@ class ShardedSaveResult(RasterCubeResult):
         *,
         evaluate_shard: Callable[[Shard], Any],
         parallelism: int,
+        retries: int = 0,
+        retry_backoff_seconds: float = 1.0,
         feature_cache: Any = None,
     ) -> "ShardedSaveResult":
         sharded = cls.__new__(cls)
         sharded.__dict__.update(result.__dict__)  # also the state that is set on the result later (options, exports)
         sharded._evaluate_shard = evaluate_shard
         sharded._parallelism = parallelism
+        sharded._retries = retries
+        sharded._retry_backoff_seconds = retry_backoff_seconds
         sharded._feature_cache = feature_cache
         return sharded
 
@@ -575,6 +615,8 @@ class ShardedSaveResult(RasterCubeResult):
         output_extent = plan.outputExtent()
         output_bbox = (output_extent.xmin(), output_extent.ymin(), output_extent.xmax(), output_extent.ymax())
         cell_size = (output_extent.width() / plan.cols(), output_extent.height() / plan.rows())
+        max_attempts = 1 + max(0, self._retries)
+        aborted = threading.Event()
 
         def job_group(shard_info) -> str:
             return f"{job_group_prefix}-{shard_info.index()}"
@@ -590,22 +632,58 @@ class ShardedSaveResult(RasterCubeResult):
                 cell_size=cell_size,
                 feature_cache=self._feature_cache,
             )
-            if request_id is not None:
-                mdc_include(sc, get_jvm(), request_id_key, request_id)
-            sc.setJobGroup(job_group(shard_info), f"shard {index + 1}/{count}", interruptOnCancel=True)
-            shard_start = time.time()
-            _log.info(f"save_result {self.format}: shard {index + 1}/{count} started: {shard_info}")
-            result = self._evaluate_shard(shard)
-            shard_cube = result.cube if isinstance(result, RasterCubeResult) else None
-            if not isinstance(shard_cube, GeopysparkDataCube):
-                raise RuntimeError(f"Shard {index + 1}/{count} did not evaluate to a cube but to {result!r}")
-            written = write(shard_cube, shard_info)
-            _log.info(
-                f"save_result {self.format}: shard {index + 1}/{count} done in {time.time() - shard_start:.1f}s: {written}"
-            )
-            return written
+            for attempt in range(1, max_attempts + 1):
+                if aborted.is_set():
+                    raise _Skipped()
+                if request_id is not None:
+                    mdc_include(sc, get_jvm(), request_id_key, request_id)
+                attempt_suffix = f" (attempt {attempt}/{max_attempts})" if attempt > 1 else ""
+                sc.setJobGroup(
+                    job_group(shard_info),
+                    f"shard {index + 1}/{count}{attempt_suffix}",
+                    interruptOnCancel=True,
+                )
+                shard_start = time.time()
+                _log.info(
+                    f"save_result {self.format}: shard {index + 1}/{count}{attempt_suffix} started: {shard_info}"
+                )
+                try:
+                    result = self._evaluate_shard(shard)
+                    shard_cube = result.cube if isinstance(result, RasterCubeResult) else None
+                    if not isinstance(shard_cube, GeopysparkDataCube):
+                        raise RuntimeError(f"Shard {index + 1}/{count} did not evaluate to a cube but to {result!r}")
+                    written = write(shard_cube, shard_info)
+                    _log.info(
+                        f"save_result {self.format}: shard {index + 1}/{count}{attempt_suffix} done in "
+                        f"{time.time() - shard_start:.1f}s: {written}"
+                    )
+                    return written
+                except BaseException as exc:
+                    can_retry = (
+                        attempt < max_attempts
+                        and not aborted.is_set()
+                        and _is_retryable_shard_error(exc)
+                    )
+                    if can_retry:
+                        delay = self._retry_backoff_seconds * (2 ** (attempt - 1))
+                        _log.warning(
+                            f"save_result {self.format}: shard {index + 1}/{count} "
+                            f"(bbox={shard.bbox}, epsg={shard.epsg}) failed on attempt {attempt}/{max_attempts}: "
+                            f"{_error_summary(exc)}; retrying in {delay:.1f}s"
+                        )
+                        if delay > 0 and aborted.wait(timeout=delay):
+                            raise _Skipped()
+                        continue
+                    _log.error(
+                        f"save_result {self.format}: shard {index + 1}/{count} "
+                        f"(bbox={shard.bbox}, epsg={shard.epsg}) failed permanently after "
+                        f"{attempt}/{max_attempts} attempt(s): {_error_summary(exc)}"
+                    )
+                    aborted.set()
+                    raise
 
         def cancel(shard_info) -> None:
+            aborted.set()
             _log.warning(f"save_result {self.format}: cancelling shard {shard_info.index() + 1}/{count}")
             sc.cancelJobGroup(job_group(shard_info))
 
@@ -633,6 +711,8 @@ def evaluate_sharded(
     *,
     evaluate: Callable[[Shard, DryRunDataTracer], Any],
     parallelism: int,
+    retries: int = 0,
+    retry_backoff_seconds: float = 1.0,
 ) -> Optional[ShardedEvaluation]:
     """
     Evaluate the process graph of a job that is to be computed shard by shard.
@@ -666,6 +746,11 @@ def evaluate_sharded(
         return evaluate(shard, DryRunDataTracer())
 
     sharded = sharded_type.from_result(
-        result, evaluate_shard=evaluate_shard, parallelism=parallelism, feature_cache=feature_cache
+        result,
+        evaluate_shard=evaluate_shard,
+        parallelism=parallelism,
+        retries=retries,
+        retry_backoff_seconds=retry_backoff_seconds,
+        feature_cache=feature_cache,
     )
     return ShardedEvaluation(sharded, tracer)

@@ -727,7 +727,7 @@ def test_shard_failure_fails_the_job(tmp_path, monkeypatch):
             tmp_path,
             "failing",
             _graph(shard_size={"x": 16, "y": 16}),
-            job_options={"sharding": True, "shard-parallelism": 1},
+            job_options={"sharding": True, "shard-parallelism": 1, "shard-retries": 0},
         )
     assert not (tmp_path / "failing" / "out.zarr").exists()
 
@@ -1108,4 +1108,160 @@ def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
     unsharded = _run_job(tmp_path, "unsharded_nb", graph)
     sharded = _run_job(tmp_path, "sharded_nb", graph, job_options={"sharding": True, "shard-parallelism": 2})
 
+    _assert_same_zarr_store(_zarr_asset_path(sharded), _zarr_asset_path(unsharded))
+
+
+def test_shard_transient_failure_recovers_on_retry_with_exact_parity(tmp_path, monkeypatch, caplog):
+    """A transient shard failure is retried in-driver and produces identical output."""
+    import openeogeotrellis.sharding as sharding_mod
+
+    caplog.set_level("WARNING")
+    orig_eval_sharded = sharding_mod.evaluate_sharded
+    monkeypatch.setattr(
+        sharding_mod,
+        "evaluate_sharded",
+        lambda *args, **kwargs: orig_eval_sharded(*args, **{**kwargs, "retry_backoff_seconds": 0.0}),
+    )
+
+    attempts_by_shard: Dict[int, int] = {}
+    original_save = GeopysparkDataCube.save_zarr_shard
+
+    def flaky_save(self, zarr_file, plan, shard, **kwargs):
+        idx = shard.index()
+        attempts_by_shard[idx] = attempts_by_shard.get(idx, 0) + 1
+        if idx == 2 and attempts_by_shard[idx] <= 2:
+            raise RuntimeError(f"transient executor loss on attempt {attempts_by_shard[idx]}")
+        return original_save(self, zarr_file, plan, shard, **kwargs)
+
+    graph = _graph(shard_size={"x": 32, "y": 32})
+    unsharded = _run_job(tmp_path, "unsharded_retry", graph)
+
+    monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", flaky_save)
+    sharded = _run_job(
+        tmp_path,
+        "sharded_retry",
+        graph,
+        job_options={"sharding": True, "shard-parallelism": 2, "shard-retries": 2},
+    )
+
+    assert attempts_by_shard[2] == 3
+    assert "shard 3/4" in caplog.text
+    assert "attempt 1/3" in caplog.text
+    assert "attempt 2/3" in caplog.text
+    assert "transient executor loss" in caplog.text
+    _assert_same_zarr_store(_zarr_asset_path(sharded), _zarr_asset_path(unsharded))
+
+
+def test_shard_exhausted_retries_fails_job_with_no_partial_results(tmp_path, monkeypatch, caplog):
+    """If a shard still fails after all retries, the job fails and removes the unfinalized Zarr store."""
+    import openeogeotrellis.sharding as sharding_mod
+
+    caplog.set_level("WARNING")
+    orig_eval_sharded = sharding_mod.evaluate_sharded
+    monkeypatch.setattr(
+        sharding_mod,
+        "evaluate_sharded",
+        lambda *args, **kwargs: orig_eval_sharded(*args, **{**kwargs, "retry_backoff_seconds": 0.0}),
+    )
+
+    attempts = 0
+    original_save = GeopysparkDataCube.save_zarr_shard
+
+    def always_failing(self, zarr_file, plan, shard, **kwargs):
+        nonlocal attempts
+        if shard.index() == 1:
+            attempts += 1
+            raise RuntimeError("persistent executor OOM")
+        return original_save(self, zarr_file, plan, shard, **kwargs)
+
+    monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", always_failing)
+    with pytest.raises(RuntimeError, match="persistent executor OOM"):
+        _run_job(
+            tmp_path,
+            "exhausted",
+            _graph(shard_size={"x": 32, "y": 32}),
+            job_options={"sharding": True, "shard-parallelism": 2, "shard-retries": 2},
+        )
+    assert attempts == 3
+    assert "failed permanently after 3/3 attempt(s)" in caplog.text
+    assert "bbox=" in caplog.text
+    assert not (tmp_path / "exhausted" / "out.zarr").exists()
+
+
+def test_shard_non_retryable_error_fails_immediately(tmp_path, monkeypatch):
+    """Deterministic user/API errors (e.g. OpenEOApiException) fail immediately without burning retries."""
+    attempts = 0
+    original_save = GeopysparkDataCube.save_zarr_shard
+
+    def user_error(self, zarr_file, plan, shard, **kwargs):
+        nonlocal attempts
+        if shard.index() == 0:
+            attempts += 1
+            raise OpenEOApiException(status_code=400, code="InvalidInput", message="bad parameter")
+        return original_save(self, zarr_file, plan, shard, **kwargs)
+
+    monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", user_error)
+    with pytest.raises(OpenEOApiException, match="bad parameter"):
+        _run_job(
+            tmp_path,
+            "non_retryable",
+            _graph(shard_size={"x": 32, "y": 32}),
+            job_options={"sharding": True, "shard-parallelism": 1, "shard-retries": 3},
+        )
+    assert attempts == 1
+    assert not (tmp_path / "non_retryable" / "out.zarr").exists()
+
+
+def test_shard_retry_after_real_spark_job_failure_does_not_poison_listeners(tmp_path, monkeypatch):
+    """A real failing Spark job on attempt 1 recovers on attempt 2 without poisoning Spark listeners."""
+    import geopyspark as gps
+    import openeogeotrellis.sharding as sharding_mod
+    from openeogeotrellis.utils import get_jvm
+
+    orig_eval_sharded = sharding_mod.evaluate_sharded
+    monkeypatch.setattr(
+        sharding_mod,
+        "evaluate_sharded",
+        lambda *args, **kwargs: orig_eval_sharded(*args, **{**kwargs, "retry_backoff_seconds": 0.0}),
+    )
+
+    sc = gps.get_spark_context()
+    jvm = get_jvm()
+    log_listener = jvm.org.openeo.sparklisteners.LogErrorSparkListener()
+    progress_listener = jvm.org.openeo.sparklisteners.BatchJobProgressListener()
+    sc._jsc.sc().addSparkListener(log_listener)
+    sc._jsc.sc().addSparkListener(progress_listener)
+
+    attempts = 0
+    original_save = GeopysparkDataCube.save_zarr_shard
+
+    def fail_spark_job_once(self, zarr_file, plan, shard, **kwargs):
+        nonlocal attempts
+        if shard.index() == 0:
+            attempts += 1
+            if attempts == 1:
+                # Trigger an actual Spark stage/job failure on the SparkContext
+                def boom(_):
+                    raise RuntimeError("simulated Spark task failure")
+
+                sc.parallelize([1], 1).map(boom).collect()
+        return original_save(self, zarr_file, plan, shard, **kwargs)
+
+    try:
+        graph = _graph(shard_size={"x": 32, "y": 32})
+        unsharded = _run_job(tmp_path, "unsharded_spark_retry", graph)
+
+        monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", fail_spark_job_once)
+        sharded = _run_job(
+            tmp_path,
+            "sharded_spark_retry",
+            graph,
+            job_options={"sharding": True, "shard-parallelism": 1, "shard-retries": 1},
+        )
+    finally:
+        sc._jsc.sc().removeSparkListener(log_listener)
+        sc._jsc.sc().removeSparkListener(progress_listener)
+
+    assert attempts == 2
+    assert log_listener.getStagesCompleted() > 0
     _assert_same_zarr_store(_zarr_asset_path(sharded), _zarr_asset_path(unsharded))
