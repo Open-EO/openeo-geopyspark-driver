@@ -131,13 +131,132 @@ class TestIneligibilityReason:
         }
         assert "exactly one save_result" in ineligibility_reason(graph)
 
-    @pytest.mark.parametrize("process_id", ["resample_spatial", "apply_kernel", "filter_spatial", "aggregate_spatial"])
-    def test_process_that_needs_neighbours_or_geometries(self, process_id):
+    @pytest.mark.parametrize("process_id", ["filter_spatial", "aggregate_spatial", "mask_polygon"])
+    def test_process_that_needs_geometries(self, process_id):
         graph = _graph(
             extra_nodes={process_id: {"process_id": process_id, "arguments": {"data": {"from_node": "lc"}}}},
             data_node=process_id,
         )
         assert f"process {process_id!r}" in ineligibility_reason(graph)
+
+    def test_eligible_focal_and_mask_and_merge_processes(self):
+        graph = _graph(
+            extra_nodes={
+                "kernel": {
+                    "process_id": "apply_kernel",
+                    "arguments": {"data": {"from_node": "lc"}, "kernel": [[0, 1, 0], [1, 1, 1], [0, 1, 0]]},
+                },
+                "masked": {
+                    "process_id": "mask",
+                    "arguments": {"data": {"from_node": "kernel"}, "mask": {"from_node": "lc"}},
+                },
+                "merged": {
+                    "process_id": "merge_cubes",
+                    "arguments": {"cube1": {"from_node": "masked"}, "cube2": {"from_node": "lc"}},
+                },
+            },
+            data_node="merged",
+        )
+        assert ineligibility_reason(graph) is None
+
+    def test_apply_neighborhood_eligibility(self):
+        valid_size = [
+            {"dimension": "x", "value": 16, "unit": "px"},
+            {"dimension": "y", "value": 16, "unit": "px"},
+            {"dimension": "t", "value": "P1D"},
+        ]
+        valid_overlap = [
+            {"dimension": "x", "value": 2, "unit": "px"},
+            {"dimension": "y", "value": 2, "unit": "px"},
+        ]
+        udf_cb = {
+            "process_graph": {
+                "udf": {
+                    "process_id": "run_udf",
+                    "arguments": {"data": {"from_parameter": "data"}, "udf": "def apply_datacube(c, ctx): return c", "runtime": "Python"},
+                    "result": True,
+                }
+            }
+        }
+        eligible = _graph(
+            extra_nodes={
+                "nb": {
+                    "process_id": "apply_neighborhood",
+                    "arguments": {
+                        "data": {"from_node": "lc"},
+                        "size": valid_size,
+                        "overlap": valid_overlap,
+                        "process": udf_cb,
+                    },
+                }
+            },
+            data_node="nb",
+        )
+        assert ineligibility_reason(eligible) is None
+
+        # Global spatial size (null) must remain ineligible
+        global_x = _graph(
+            extra_nodes={
+                "nb": {
+                    "process_id": "apply_neighborhood",
+                    "arguments": {
+                        "data": {"from_node": "lc"},
+                        "size": [{"dimension": "x", "value": None, "unit": "px"}, {"dimension": "y", "value": 16, "unit": "px"}],
+                        "process": udf_cb,
+                    },
+                }
+            },
+            data_node="nb",
+        )
+        assert "positive numeric size" in ineligibility_reason(global_x)
+
+    def test_resample_spatial_eligibility(self):
+        # Directly on load_collection (pushdown-safe): eligible
+        pushed_down = _graph(
+            extra_nodes={
+                "rs": {
+                    "process_id": "resample_spatial",
+                    "arguments": {"data": {"from_node": "lc"}, "projection": 3857, "resolution": 100, "method": "bilinear"},
+                }
+            },
+            data_node="rs",
+        )
+        assert ineligibility_reason(pushed_down) is None
+
+        # Geocode method: ineligible
+        geocode = _graph(
+            extra_nodes={
+                "rs": {
+                    "process_id": "resample_spatial",
+                    "arguments": {"data": {"from_node": "lc"}, "projection": 3857, "resolution": 100, "method": "geocode"},
+                }
+            },
+            data_node="rs",
+        )
+        assert "geocode" in ineligibility_reason(geocode)
+
+        # Mid-graph reprojection after apply (pushdown blocked): ineligible
+        mid_graph = _graph(
+            extra_nodes={
+                "ap": {
+                    "process_id": "apply",
+                    "arguments": {
+                        "data": {"from_node": "lc"},
+                        "process": {
+                            "process_graph": {
+                                "abs": {"process_id": "absolute", "arguments": {"x": {"from_parameter": "x"}}, "result": True}
+                            }
+                        },
+                    },
+                },
+                "rs": {
+                    "process_id": "resample_spatial",
+                    "arguments": {"data": {"from_node": "ap"}, "projection": 3857, "resolution": 100},
+                },
+            },
+            data_node="rs",
+        )
+        assert "pushed down" in ineligibility_reason(mid_graph)
 
     def test_load_stac(self):
         graph = _graph()
@@ -207,6 +326,29 @@ class TestShard:
     def test_equality_for_the_load_collection_cache(self):
         assert Shard(1, 4, (1.0, 2.0, 3.0, 4.0), 4326) == Shard(1, 4, (1.0, 2.0, 3.0, 4.0), 4326)
         assert Shard(1, 4, (1.0, 2.0, 3.0, 4.0), 4326) != Shard(2, 4, (3.0, 2.0, 5.0, 4.0), 4326)
+
+    def test_restrict_load_params_expands_by_halo_and_clamps_to_output_bbox(self):
+        load_params = LoadParameters(
+            spatial_extent={"west": 0.0, "south": 0.0, "east": 4.0, "north": 4.0, "crs": "EPSG:4326"},
+            pixel_buffer=(1.5, 1.5),
+        )
+        # Top-left shard (0, 2, 2, 4) inside output (0, 0, 4, 4), cell size 1/16 deg -> ceil(1.5) = 2 px = 0.125 deg
+        shard = Shard(
+            index=0,
+            count=4,
+            bbox=(0.0, 2.0, 2.0, 4.0),
+            epsg=4326,
+            output_bbox=(0.0, 0.0, 4.0, 4.0),
+            cell_size=(1.0 / 16.0, 1.0 / 16.0),
+        )
+        restricted = shard.restrict_load_params(load_params)
+        assert restricted.spatial_extent == {
+            "west": 0.0,  # clamped to output_bbox west
+            "south": 1.875,  # expanded into southern neighbor shard
+            "east": 2.125,  # expanded into eastern neighbor shard
+            "north": 4.0,  # clamped to output_bbox north
+            "crs": "EPSG:4326",
+        }
 
 
 class TestRunBounded:
@@ -853,3 +995,117 @@ def test_evaluate_sharded_shares_feature_cache_across_whole_output_and_shards():
     assert hash(Shard(0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=sharded._feature_cache)) == hash(
         Shard(0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=other_cache)
     )
+
+
+def test_sharded_zarr_apply_kernel_equals_unsharded_across_shard_seams(tmp_path):
+    """apply_kernel loads a pixel halo around each shard so interior shard seams match unsharded bit-for-bit."""
+    kernel_node = {
+        "process_id": "apply_kernel",
+        "arguments": {
+            "data": {"from_node": "lc"},
+            "kernel": [
+                [0.0625, 0.125, 0.0625],
+                [0.125, 0.25, 0.125],
+                [0.0625, 0.125, 0.0625],
+            ],
+        },
+    }
+    graph = _graph(extra_nodes={"kernel": kernel_node}, data_node="kernel", shard_size={"x": 32, "y": 32})
+
+    unsharded = _run_job(tmp_path, "unsharded_kernel", graph)
+    sharded = _run_job(tmp_path, "sharded_kernel", graph, job_options={"sharding": True, "shard-parallelism": 2})
+
+    _assert_same_zarr_store(_zarr_asset_path(sharded), _zarr_asset_path(unsharded))
+
+
+def test_sharded_zarr_mask_and_merge_cubes_equals_unsharded(tmp_path):
+    """mask (with replacement) and merge_cubes produce identical Zarr output sharded vs unsharded."""
+    mask_cond = {
+        "process_id": "apply",
+        "arguments": {
+            "data": {"from_node": "lc"},
+            "process": {
+                "process_graph": {
+                    "gt": {"process_id": "gt", "arguments": {"x": {"from_parameter": "x"}, "y": 2.0}, "result": True}
+                }
+            },
+        },
+    }
+    masked = {
+        "process_id": "mask",
+        "arguments": {"data": {"from_node": "lc"}, "mask": {"from_node": "cond"}, "replacement": -1.0},
+    }
+    merged = {
+        "process_id": "merge_cubes",
+        "arguments": {
+            "cube1": {"from_node": "masked"},
+            "cube2": {"from_node": "lc"},
+            "overlap_resolver": {
+                "process_graph": {
+                    "add": {
+                        "process_id": "add",
+                        "arguments": {"x": {"from_parameter": "x"}, "y": {"from_parameter": "y"}},
+                        "result": True,
+                    }
+                }
+            },
+        },
+    }
+    graph = _graph(
+        extra_nodes={"cond": mask_cond, "masked": masked, "merged": merged},
+        data_node="merged",
+        shard_size={"x": 32, "y": 32},
+    )
+
+    unsharded = _run_job(tmp_path, "unsharded_mask_merge", graph)
+    sharded = _run_job(tmp_path, "sharded_mask_merge", graph, job_options={"sharding": True, "shard-parallelism": 2})
+
+    _assert_same_zarr_store(_zarr_asset_path(sharded), _zarr_asset_path(unsharded))
+
+
+def test_sharded_zarr_apply_neighborhood_with_overlap_equals_unsharded(tmp_path):
+    """apply_neighborhood UDF with spatial overlap loads shard halos so seam pixels match unsharded."""
+    udf_code = """
+from openeo.udf import XarrayDataCube
+import xarray as xr
+
+def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
+    arr = cube.get_array()
+    # Spatial 3x3 rolling mean so border pixels depend on the overlap halo
+    rolled = arr.rolling(x=3, y=3, center=True, min_periods=1).mean()
+    return XarrayDataCube(rolled)
+"""
+    nb_node = {
+        "process_id": "apply_neighborhood",
+        "arguments": {
+            "data": {"from_node": "lc"},
+            "size": [
+                {"dimension": "x", "value": 16, "unit": "px"},
+                {"dimension": "y", "value": 16, "unit": "px"},
+                {"dimension": "t", "value": "PT24H"},
+            ],
+            "overlap": [
+                {"dimension": "x", "value": 2, "unit": "px"},
+                {"dimension": "y", "value": 2, "unit": "px"},
+            ],
+            "process": {
+                "process_graph": {
+                    "udf": {
+                        "process_id": "run_udf",
+                        "arguments": {
+                            "data": {"from_parameter": "data"},
+                            "udf": udf_code,
+                            "runtime": "Python",
+                        },
+                        "result": True,
+                    }
+                }
+            },
+        },
+    }
+    graph = _graph(extra_nodes={"nb": nb_node}, data_node="nb", shard_size={"x": 32, "y": 32})
+
+    unsharded = _run_job(tmp_path, "unsharded_nb", graph)
+    sharded = _run_job(tmp_path, "sharded_nb", graph, job_options={"sharding": True, "shard-parallelism": 2})
+
+    _assert_same_zarr_store(_zarr_asset_path(sharded), _zarr_asset_path(unsharded))

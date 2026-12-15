@@ -11,6 +11,7 @@ Whenever a job can not be sharded safely, it is computed the normal way and the 
 
 import dataclasses
 import logging
+import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -47,6 +48,45 @@ class ShardingNotPossible(OpenEOApiException):
         super().__init__(message=f"Computing the output shard by shard is not possible: {reason}")
 
 
+_RESAMPLE_HALO_PIXELS: Dict[str, float] = {
+    "near": 0.0,
+    "bilinear": 2.0,
+    "average": 2.0,
+    "mode": 2.0,
+    "min": 2.0,
+    "max": 2.0,
+    "med": 2.0,
+    "q1": 2.0,
+    "q3": 2.0,
+    "cubic": 4.0,
+    "cubicspline": 4.0,
+    "lanczos": 4.0,
+}
+
+
+def _halo_pixels(load_params: LoadParameters) -> Tuple[float, float]:
+    """Spatial halo (in output pixels, `(x, y)`) needed around a shard's extent to avoid seam artifacts."""
+    halo_x = 0.0
+    halo_y = 0.0
+    if load_params.pixel_buffer is not None:
+        halo_x = max(halo_x, float(load_params.pixel_buffer[0]))
+        halo_y = max(halo_y, float(load_params.pixel_buffer[1]))
+    custom_mask = load_params.custom_mask
+    if isinstance(custom_mask, dict) and custom_mask:
+        mask_px = max(
+            float(custom_mask.get("erosion_kernel_size") or 0),
+            float(custom_mask.get("kernel1_size") or 0) / 2.0,
+            float(custom_mask.get("kernel2_size") or 0) / 2.0,
+        )
+        halo_x = max(halo_x, mask_px)
+        halo_y = max(halo_y, mask_px)
+    if load_params.target_crs is not None or load_params.target_resolution is not None:
+        resample_px = _RESAMPLE_HALO_PIXELS.get(str(load_params.resample_method or "near").lower(), 4.0)
+        halo_x = max(halo_x, resample_px)
+        halo_y = max(halo_y, resample_px)
+    return (halo_x, halo_y)
+
+
 @dataclasses.dataclass(frozen=True)
 class Shard:
     """
@@ -58,6 +98,8 @@ class Shard:
     count: int = 1
     bbox: Optional[Tuple[float, float, float, float]] = None  # west, south, east, north
     epsg: Optional[int] = None  # CRS of the bounding box
+    output_bbox: Optional[Tuple[float, float, float, float]] = dataclasses.field(default=None, repr=False)
+    cell_size: Optional[Tuple[float, float]] = dataclasses.field(default=None, repr=False)
     feature_cache: Any = dataclasses.field(default=None, compare=False, hash=False, repr=False)
 
     @classmethod
@@ -68,6 +110,20 @@ class Shard:
         if self.bbox is None:
             return load_params
         west, south, east, north = self.bbox
+        halo_x_px, halo_y_px = _halo_pixels(load_params)
+        if (halo_x_px > 0 or halo_y_px > 0) and self.cell_size is not None:
+            halo_x = math.ceil(halo_x_px) * self.cell_size[0]
+            halo_y = math.ceil(halo_y_px) * self.cell_size[1]
+            west -= halo_x
+            south -= halo_y
+            east += halo_x
+            north += halo_y
+            if self.output_bbox is not None:
+                out_west, out_south, out_east, out_north = self.output_bbox
+                west = max(west, out_west)
+                south = max(south, out_south)
+                east = min(east, out_east)
+                north = min(north, out_north)
         restricted = load_params.copy()
         restricted.spatial_extent = {
             "west": west,
@@ -87,15 +143,13 @@ def _sharded_save_result_types() -> Dict[str, Type["ShardedSaveResult"]]:
     return {"zarr": ShardedZarrSaveResult}
 
 
-# Processes that act on every pixel and on every tile of the output independently, or along a non-spatial dimension.
-# Left out on purpose, because shards of their result would not (all) share the tile grid of the output:
-# - processes that need neighbouring pixels (apply_kernel, apply_neighborhood, resample_spatial, UDFs, ...): the buffer
-#   is propagated in LoadParameters.pixel_buffer and the loaders do read it, but it extends the loaded area beyond the
-#   global extent, which moves the tile grid of the shards. Resampling changes the grid altogether.
-# - processes with geometries (filter_spatial, aggregate_spatial, ...): the loaders load the geometries in
-#   LoadParameters.aggregate_spatial_geometries, and not only the (shard) extent.
-# filter_bbox is fine: it only intersects the extent of the shard. If its bbox is not aligned with the tiles,
-# the output grid is not shared and the plan falls back to the unsharded save.
+# Processes that act pixel/tile-locally, along a non-spatial dimension, or with a bounded spatial halo that
+# ``Shard.restrict_load_params`` injects at load time and ``ZarrWriter.saveZarrShardGeneric`` crops back at write time.
+# Left out on purpose:
+# - processes with geometries (filter_spatial, aggregate_spatial, mask_polygon, ...): loaders load geometries in
+#   LoadParameters.aggregate_spatial_geometries rather than only the shard extent.
+# - mid-graph reprojection (resample_spatial with projection after a pushdown blocker): reprojecting a shard's
+#   layout independently would shift the output tile grid.
 _CUBE_PROCESSES = {
     "load_collection",
     "filter_bbox",
@@ -108,8 +162,16 @@ _CUBE_PROCESSES = {
     "rename_labels",
     "add_dimension",
     "drop_dimension",
+    "mask",
+    "merge_cubes",
+    "apply_kernel",
+    "to_scl_dilation_mask",
+    "mask_scl_dilation",
+    "apply_neighborhood",
+    "resample_spatial",
     "save_result",
 }
+_RESAMPLE_PUSHDOWN_SAFE = {"load_collection", "filter_bbox", "filter_temporal", "filter_bands", "resample_spatial"}
 _DIMENSION_PROCESSES = {"apply_dimension", "reduce_dimension"}
 _SPATIAL_DIMENSIONS = {"x", "y"}
 _CALLBACK_PROCESSES = {
@@ -118,6 +180,56 @@ _CALLBACK_PROCESSES = {
     "ln", "log", "lt", "lte", "max", "mean", "median", "min", "mod", "multiply", "neq", "normalized_difference",
     "not", "or", "power", "product", "round", "sd", "sgn", "sqrt", "subtract", "sum", "variance", "xor",
 }  # fmt: skip
+
+
+def _is_single_node_udf(sub_graph: dict) -> bool:
+    return len(sub_graph) == 1 and next(iter(sub_graph.values())).get("process_id") == "run_udf"
+
+
+def _apply_neighborhood_ineligibility(node_id: str, arguments: dict) -> Optional[str]:
+    size = arguments.get("size")
+    if not isinstance(size, list):
+        return f"apply_neighborhood (node {node_id!r}) requires an explicit spatial size list"
+    size_by_dim = {
+        str(entry.get("dimension", "")).lower(): entry for entry in size if isinstance(entry, dict)
+    }
+    for dim in _SPATIAL_DIMENSIONS:
+        entry = size_by_dim.get(dim)
+        if not entry or entry.get("unit") != "px":
+            return f"apply_neighborhood (node {node_id!r}) requires pixel size for dimension {dim!r}"
+        value = entry.get("value")
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+            return f"apply_neighborhood (node {node_id!r}) requires a positive numeric size for dimension {dim!r}"
+    overlap = arguments.get("overlap") or []
+    if not isinstance(overlap, list):
+        return f"apply_neighborhood (node {node_id!r}) has invalid overlap"
+    for entry in overlap:
+        if isinstance(entry, dict) and str(entry.get("dimension", "")).lower() in _SPATIAL_DIMENSIONS:
+            value = entry.get("value")
+            if value not in (None, 0, 0.0) and entry.get("unit") != "px":
+                return f"apply_neighborhood (node {node_id!r}) requires pixel overlap for spatial dimensions"
+    return None
+
+
+def _can_pushdown_resample(graph: dict, node_id: str) -> bool:
+    visited = set()
+    current = node_id
+    while current is not None:
+        if current in visited or current not in graph:
+            return False
+        visited.add(current)
+        node = graph[current]
+        pid = node.get("process_id")
+        if pid not in _RESAMPLE_PUSHDOWN_SAFE:
+            return False
+        if pid == "load_collection":
+            return True
+        data_ref = (node.get("arguments") or {}).get("data")
+        if isinstance(data_ref, dict) and isinstance(data_ref.get("from_node"), str):
+            current = data_ref["from_node"]
+        else:
+            return False
+    return False
 
 
 def _nested_graphs(value: Any) -> Iterable[dict]:
@@ -151,9 +263,22 @@ def ineligibility_reason(process_graph: dict) -> Optional[str]:
                 dimension = arguments.get("dimension")
                 if not isinstance(dimension, str) or dimension.lower() in _SPATIAL_DIMENSIONS:
                     return f"{process_id} over dimension {dimension!r} (node {node_id!r}) is not supported"
+            if process_id == "apply_neighborhood":
+                if reason := _apply_neighborhood_ineligibility(node_id, arguments):
+                    return reason
+            if process_id == "resample_spatial":
+                if arguments.get("method") == "geocode":
+                    return f"resample_spatial with method 'geocode' (node {node_id!r}) is not supported"
+                if arguments.get("projection") is not None and not _can_pushdown_resample(graph, node_id):
+                    return (
+                        f"resample_spatial with projection (node {node_id!r}) is only supported when "
+                        "pushed down to load_collection"
+                    )
             if process_id == "save_result":
                 save_results.append(arguments.get("format"))
             for sub_graph in _nested_graphs(arguments):
+                if process_id == "apply_neighborhood" and _is_single_node_udf(sub_graph):
+                    continue
                 if reason := check(sub_graph, nested=True):
                     return reason
         return None
@@ -447,6 +572,9 @@ class ShardedSaveResult(RasterCubeResult):
         request_id = sc.getLocalProperty(request_id_key)
         job_group_prefix = f"{get_job_id(default='output')}-shard"
         count = plan.shardCount()
+        output_extent = plan.outputExtent()
+        output_bbox = (output_extent.xmin(), output_extent.ymin(), output_extent.xmax(), output_extent.ymax())
+        cell_size = (output_extent.width() / plan.cols(), output_extent.height() / plan.rows())
 
         def job_group(shard_info) -> str:
             return f"{job_group_prefix}-{shard_info.index()}"
@@ -458,6 +586,8 @@ class ShardedSaveResult(RasterCubeResult):
                 count=count,
                 bbox=(shard_info.xmin(), shard_info.ymin(), shard_info.xmax(), shard_info.ymax()),
                 epsg=plan.epsg(),
+                output_bbox=output_bbox,
+                cell_size=cell_size,
                 feature_cache=self._feature_cache,
             )
             if request_id is not None:
