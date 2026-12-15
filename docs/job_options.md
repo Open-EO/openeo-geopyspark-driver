@@ -59,8 +59,9 @@ job_options={
 With `sharding` (defaults to `false`), a batch job that exports a single data cube (currently only in Zarr format)
 is computed in parts ("shards") instead of in one go: every shard (a spatial block of pixels matching a Zarr v3 shard)
 is computed and written by its own Spark job, with at most `shard-parallelism` (backend default 2, maximum 8) shards
-in flight at the same time.
+in flight at the same time (further paced by active Spark task backlog when cluster executor limits are configured).
 Failed shard Spark jobs are retried in-driver up to `shard-retries` times (backend default 2, maximum 5) before failing the batch job (no partial results are emitted on permanent failure).
+An optional `shard-timeout-seconds` active-execution timeout cancels runaway shard attempts (measured from shard start, not queue time) and retries them up to `shard-retries`.
 The result is the same as without sharding, only the work is split up.
 
 The size of a shard uses the `shard_size` format option of Zarr `save_result` (a mapping per dimension, e.g.

@@ -360,6 +360,7 @@ def run_job(
                 evaluate=evaluate_for_shard,
                 parallelism=parsed_job_options.shard_parallelism,
                 retries=parsed_job_options.shard_retries,
+                shard_timeout_seconds=parsed_job_options.shard_timeout_seconds,
             ):
                 result, tracer = sharded.result, sharded.tracer
         if result is None:

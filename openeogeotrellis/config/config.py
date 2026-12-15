@@ -369,6 +369,12 @@ class GpsBackendConfig(OpenEoBackendConfig):
     default_shard_retries: int = 2
     max_shard_retries: int = 5
 
+    """
+    Optional default active-execution timeout (in seconds) per shard attempt (see "sharding").
+    Can be overridden with the "shard-timeout-seconds" job option. None disables per-shard timeouts.
+    """
+    default_shard_timeout_seconds: Optional[float] = None
+
     job_dependencies_poll_interval_seconds: float = 60  # poll every x seconds
     job_dependencies_max_poll_delay_seconds: float = 60 * 60 * 24 * 7  # for a maximum delay of y seconds
 

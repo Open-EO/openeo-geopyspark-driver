@@ -305,3 +305,12 @@ class TestShardingJobOptions:
             JobOptions.from_dict({"shard-retries": 10}).validate()
             with pytest.raises(OpenEOApiException, match="shard-retries"):
                 JobOptions.from_dict({"shard-retries": 11}).validate()
+
+    def test_shard_timeout_seconds(self):
+        assert JobOptions.from_dict({}).shard_timeout_seconds is None
+        opts = JobOptions.from_dict({"shard-timeout-seconds": 120.5})
+        assert opts.shard_timeout_seconds == 120.5
+        opts.validate()
+        for bad in [0, -10, True]:
+            with pytest.raises(OpenEOApiException, match="shard-timeout-seconds"):
+                JobOptions.from_dict({"shard-timeout-seconds": bad}).validate()

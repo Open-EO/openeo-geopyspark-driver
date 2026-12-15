@@ -246,6 +246,16 @@ class JobOptions:
         },
     )
 
+    shard_timeout_seconds: float = field(
+        default=get_backend_config().default_shard_timeout_seconds,
+        metadata={
+            "description": "[Experimental] Optional active-execution timeout in seconds for each shard attempt "
+            "(see `sharding`). Timed-out shards are cancelled and retried up to `shard-retries` times.",
+            "public": False,
+            "experimental": True,
+        },
+    )
+
     @staticmethod
     def as_logging_threshold_arg(value) -> str:
         value = value.upper()
@@ -328,6 +338,15 @@ class JobOptions:
                 code="InvalidShardRetries",
                 status_code=400,
                 message=f"Invalid shard-retries {self.shard_retries!r}, it should be between 0 and {max_retries}.",
+            )
+
+        if self.shard_timeout_seconds is not None and (
+            isinstance(self.shard_timeout_seconds, bool) or self.shard_timeout_seconds <= 0
+        ):
+            raise OpenEOApiException(
+                code="InvalidShardTimeout",
+                status_code=400,
+                message=f"Invalid shard-timeout-seconds {self.shard_timeout_seconds!r}, it must be a positive number.",
             )
 
     def soft_errors_arg(self) -> str:

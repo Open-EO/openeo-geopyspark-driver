@@ -23,6 +23,7 @@ from openeo_driver.backend import LoadParameters
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import RasterCubeResult
+from openeo_driver.util.logging import UserFacingLogger
 from py4j.protocol import Py4JJavaError
 from pyspark.errors import PySparkException
 
@@ -190,9 +191,7 @@ def _apply_neighborhood_ineligibility(node_id: str, arguments: dict) -> Optional
     size = arguments.get("size")
     if not isinstance(size, list):
         return f"apply_neighborhood (node {node_id!r}) requires an explicit spatial size list"
-    size_by_dim = {
-        str(entry.get("dimension", "")).lower(): entry for entry in size if isinstance(entry, dict)
-    }
+    size_by_dim = {str(entry.get("dimension", "")).lower(): entry for entry in size if isinstance(entry, dict)}
     for dim in _SPATIAL_DIMENSIONS:
         entry = size_by_dim.get(dim)
         if not entry or entry.get("unit") != "px":
@@ -292,8 +291,72 @@ def ineligibility_reason(process_graph: dict) -> Optional[str]:
     return None
 
 
+class ShardTimeoutError(TimeoutError):
+    """A single shard attempt exceeded its active-execution timeout."""
+
+
 class _Skipped(Exception):
     """A call that was not started because another call failed."""
+
+
+def _configured_cluster_cores(sc) -> Optional[int]:
+    """
+    Configured maximum executor cores from SparkConf (`maxExecutors` or `executor.instances` times `executor.cores`).
+    Returns None when neither is configured (e.g. local mode), so task-based back pressure never caps off
+    `sc.defaultParallelism` when dynamic allocation starts at a small `minExecutors`.
+    """
+    try:
+        conf = sc.getConf()
+        max_exec = conf.get("spark.dynamicAllocation.maxExecutors", "") or conf.get("spark.executor.instances", "")
+        if not max_exec:
+            return None
+        max_exec_int = int(max_exec)
+        if max_exec_int <= 0:
+            return None
+        cores = int(conf.get("spark.executor.cores", "") or 1)
+        return max(1, max_exec_int * max(1, cores))
+    except Exception:
+        return None
+
+
+def _active_and_pending_tasks(sc) -> Optional[int]:
+    """Current number of active + pending tasks across all active Spark stages, or None if unavailable."""
+    try:
+        tracker = sc.statusTracker()
+        total = 0
+        for stage_id in tracker.getActiveStageIds():
+            info = tracker.getStageInfo(stage_id)
+            if info is not None:
+                total += max(0, int(info.numTasks) - int(info.numCompletedTasks))
+        return total
+    except Exception:
+        return None
+
+
+class SparkTaskBackpressure:
+    """
+    Dynamic task-based back pressure gate for shard submission.
+
+    Targets `backlog_factor * configured_max_cores` active+pending tasks across the cluster (never capping off
+    `sc.defaultParallelism` so dynamic allocation can still scale up from `minExecutors`), and always allows
+    submitting when `in_flight == 0` to prevent deadlock.
+    """
+
+    def __init__(self, sc, *, backlog_factor: float = 2.0, target_tasks: Optional[int] = None):
+        self._sc = sc
+        if target_tasks is not None:
+            self.target_tasks: Optional[int] = max(1, int(target_tasks))
+        else:
+            cores = _configured_cluster_cores(sc)
+            self.target_tasks = max(1, int(math.ceil(cores * backlog_factor))) if cores is not None else None
+
+    def can_submit(self, in_flight: int) -> bool:
+        if in_flight <= 0 or self.target_tasks is None:
+            return True
+        backlog = _active_and_pending_tasks(self._sc)
+        if backlog is None:
+            return True
+        return backlog < self.target_tasks
 
 
 def run_bounded(
@@ -302,18 +365,21 @@ def run_bounded(
     *,
     parallelism: int,
     cancel: Optional[Callable[[T], None]] = None,
+    can_submit: Optional[Callable[[int], bool]] = None,
+    poll_interval_seconds: float = 0.5,
 ) -> List[R]:
     """
     Call ``function`` for each item, with at most ``parallelism`` calls at the same time. An item is only submitted once
-    there is room for it, so the number of pending calls is bounded as well (back pressure).
+    there is room for it (and ``can_submit(in_flight)`` returns True, if provided), so the number of pending calls is
+    bounded as well (back pressure).
 
     The first failure is raised, after the calls that were already running have ended: it prevents new calls from
     starting and ``cancel`` is called with every item that is still running.
 
     :return: the results, in the order of the items
     """
-    permits = threading.BoundedSemaphore(parallelism)
     lock = threading.Lock()
+    cond = threading.Condition(lock)
     running: Dict[int, T] = {}
     failures: List[BaseException] = []
     results: List[Optional[R]] = [None] * len(items)
@@ -326,10 +392,11 @@ def run_bounded(
         except _Skipped:
             pass
         except BaseException as e:
-            with lock:
+            with cond:
                 first_failure = not failures
                 failures.append(e)
                 others = [other for p, other in running.items() if p != position]
+                cond.notify_all()
             if first_failure and cancel:
                 for other in others:
                     try:
@@ -337,17 +404,24 @@ def run_bounded(
                     except Exception:
                         _log.warning(f"Failed to cancel {other!r}", exc_info=True)
         finally:
-            with lock:
+            with cond:
                 running.pop(position, None)
-            permits.release()
+                cond.notify_all()
 
     with ThreadPoolExecutor(max_workers=parallelism, thread_name_prefix="shard") as pool:
         for position, item in enumerate(items):
-            permits.acquire()
-            if failures:
-                permits.release()
-                break
-            with lock:
+            with cond:
+                while not failures:
+                    in_flight = len(running)
+                    if in_flight >= parallelism:
+                        cond.wait()
+                        continue
+                    if can_submit is not None and not can_submit(in_flight):
+                        cond.wait(timeout=poll_interval_seconds)
+                        continue
+                    break
+                if failures:
+                    break
                 running[position] = item
             pool.submit(call, position, item)
         # leaving the with-block waits for the calls that are running
@@ -411,6 +485,7 @@ class ShardedSaveResult(RasterCubeResult):
     _parallelism: int
     _retries: int = 0
     _retry_backoff_seconds: float = 1.0
+    _shard_timeout_seconds: Optional[float] = None
     _feature_cache: Any = None
 
     @classmethod
@@ -422,6 +497,7 @@ class ShardedSaveResult(RasterCubeResult):
         parallelism: int,
         retries: int = 0,
         retry_backoff_seconds: float = 1.0,
+        shard_timeout_seconds: Optional[float] = None,
         feature_cache: Any = None,
     ) -> "ShardedSaveResult":
         sharded = cls.__new__(cls)
@@ -430,6 +506,7 @@ class ShardedSaveResult(RasterCubeResult):
         sharded._parallelism = parallelism
         sharded._retries = retries
         sharded._retry_backoff_seconds = retry_backoff_seconds
+        sharded._shard_timeout_seconds = shard_timeout_seconds
         sharded._feature_cache = feature_cache
         return sharded
 
@@ -617,11 +694,17 @@ class ShardedSaveResult(RasterCubeResult):
         cell_size = (output_extent.width() / plan.cols(), output_extent.height() / plan.rows())
         max_attempts = 1 + max(0, self._retries)
         aborted = threading.Event()
+        progress_lock = threading.Lock()
+        completed_shards = 0
+        milestone_step = max(1, count // 10)
+        batch_start = time.monotonic()
+        backpressure = SparkTaskBackpressure(sc)
 
         def job_group(shard_info) -> str:
             return f"{job_group_prefix}-{shard_info.index()}"
 
         def compute_shard(shard_info):
+            nonlocal completed_shards
             index = shard_info.index()
             shard = Shard(
                 index=index,
@@ -638,32 +721,62 @@ class ShardedSaveResult(RasterCubeResult):
                 if request_id is not None:
                     mdc_include(sc, get_jvm(), request_id_key, request_id)
                 attempt_suffix = f" (attempt {attempt}/{max_attempts})" if attempt > 1 else ""
+                group_id = job_group(shard_info)
                 sc.setJobGroup(
-                    job_group(shard_info),
+                    group_id,
                     f"shard {index + 1}/{count}{attempt_suffix}",
                     interruptOnCancel=True,
                 )
                 shard_start = time.time()
-                _log.info(
-                    f"save_result {self.format}: shard {index + 1}/{count}{attempt_suffix} started: {shard_info}"
-                )
+                _log.info(f"save_result {self.format}: shard {index + 1}/{count}{attempt_suffix} started: {shard_info}")
+                timed_out = threading.Event()
+                timer: Optional[threading.Timer] = None
+                if self._shard_timeout_seconds is not None:
+
+                    def on_timeout(gid=group_id, evt=timed_out, idx=index):
+                        evt.set()
+                        _log.warning(
+                            f"save_result {self.format}: shard {idx + 1}/{count}{attempt_suffix} "
+                            f"exceeded active timeout ({self._shard_timeout_seconds:.1f}s); cancelling job group {gid}"
+                        )
+                        try:
+                            sc.cancelJobGroup(gid)
+                        except Exception:
+                            _log.warning(f"Failed to cancel timed-out job group {gid}", exc_info=True)
+
+                    timer = threading.Timer(self._shard_timeout_seconds, on_timeout)
+                    timer.daemon = True
+                    timer.start()
                 try:
                     result = self._evaluate_shard(shard)
                     shard_cube = result.cube if isinstance(result, RasterCubeResult) else None
                     if not isinstance(shard_cube, GeopysparkDataCube):
                         raise RuntimeError(f"Shard {index + 1}/{count} did not evaluate to a cube but to {result!r}")
                     written = write(shard_cube, shard_info)
+                    if timed_out.is_set():
+                        raise ShardTimeoutError(
+                            f"shard {index + 1}/{count} exceeded active timeout of {self._shard_timeout_seconds:.1f}s"
+                        )
+                    with progress_lock:
+                        completed_shards += 1
+                        done = completed_shards
+                    elapsed = time.monotonic() - batch_start
+                    pct = 100.0 * done / count
                     _log.info(
                         f"save_result {self.format}: shard {index + 1}/{count}{attempt_suffix} done in "
-                        f"{time.time() - shard_start:.1f}s: {written}"
+                        f"{time.time() - shard_start:.1f}s ({done}/{count} shards, {pct:.1f}%, elapsed {elapsed:.1f}s): {written}"
                     )
+                    if done == count or done % milestone_step == 0:
+                        UserFacingLogger(_log).info(
+                            f"Sharded output progress: {done}/{count} shards completed ({pct:.0f}%)."
+                        )
                     return written
                 except BaseException as exc:
-                    can_retry = (
-                        attempt < max_attempts
-                        and not aborted.is_set()
-                        and _is_retryable_shard_error(exc)
-                    )
+                    if timed_out.is_set() and not isinstance(exc, ShardTimeoutError):
+                        exc = ShardTimeoutError(
+                            f"shard {index + 1}/{count} exceeded active timeout of {self._shard_timeout_seconds:.1f}s"
+                        )
+                    can_retry = attempt < max_attempts and not aborted.is_set() and _is_retryable_shard_error(exc)
                     if can_retry:
                         delay = self._retry_backoff_seconds * (2 ** (attempt - 1))
                         _log.warning(
@@ -681,13 +794,22 @@ class ShardedSaveResult(RasterCubeResult):
                     )
                     aborted.set()
                     raise
+                finally:
+                    if timer is not None:
+                        timer.cancel()
 
         def cancel(shard_info) -> None:
             aborted.set()
             _log.warning(f"save_result {self.format}: cancelling shard {shard_info.index() + 1}/{count}")
             sc.cancelJobGroup(job_group(shard_info))
 
-        return run_bounded(shards, compute_shard, parallelism=parallelism, cancel=cancel)
+        return run_bounded(
+            shards,
+            compute_shard,
+            parallelism=parallelism,
+            cancel=cancel,
+            can_submit=backpressure.can_submit if backpressure.target_tasks is not None else None,
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -713,6 +835,7 @@ def evaluate_sharded(
     parallelism: int,
     retries: int = 0,
     retry_backoff_seconds: float = 1.0,
+    shard_timeout_seconds: Optional[float] = None,
 ) -> Optional[ShardedEvaluation]:
     """
     Evaluate the process graph of a job that is to be computed shard by shard.
@@ -751,6 +874,7 @@ def evaluate_sharded(
         parallelism=parallelism,
         retries=retries,
         retry_backoff_seconds=retry_backoff_seconds,
+        shard_timeout_seconds=shard_timeout_seconds,
         feature_cache=feature_cache,
     )
     return ShardedEvaluation(sharded, tracer)
