@@ -461,16 +461,13 @@ def test_run_job(evaluate, time_sleep_mock, tmp_path):
     cube_mock = MagicMock()
     time_sleep_mock.return_value = None  # Avoid waiting
 
-    # asset_meta is how it previously looked like
-    asset_meta = {
-        "openEO01-01.tif": {"href": "openEO01-01.tif", "roles": ["data"], "file:local_path": "openEO01-01.tif"},
-        "openEO01-05.tif": {"href": "openEO01-05.tif", "roles": ["data"], "file:local_path": "openEO01-05.tif"},
-    }
-
     item_meta = {
         "myItem": {
             "id": "myItem",
-            "assets": asset_meta,
+            "assets": {
+                "openEO01-01.tif": {"href": "openEO01-01.tif", "roles": ["data"]},
+                "openEO01-05.tif": {"href": "openEO01-05.tif", "roles": ["data"]},
+            },
         }
     }
 
@@ -509,7 +506,10 @@ def test_run_job(evaluate, time_sleep_mock, tmp_path):
     cube_mock.write_assets.assert_called_once()
     metadata_result = read_json(job_dir / "metadata.json")
     assert metadata_result == {
-        "assets": asset_meta,
+        "assets": {
+            "openEO01-01.tif": {"href": "openEO01-01.tif", "roles": ["data"], "file:local_path": "openEO01-01.tif"},
+            "openEO01-05.tif": {"href": "openEO01-05.tif", "roles": ["data"], "file:local_path": "openEO01-05.tif"},
+        },
         "bbox": None,
         "end_datetime": None,
         "epsg": None,
