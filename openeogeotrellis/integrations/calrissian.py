@@ -836,12 +836,16 @@ class CalrissianJobLauncher:
                     time.sleep(sleep)
         except (SystemExit, KeyboardInterrupt):
             _log.info(f"Stopping CWL job: {job_name=}")
-            k8s_batch.delete_namespaced_job(
-                name=job_name,
-                namespace=self._namespace,
-                propagation_policy="Foreground",  # Make sure the pods in this job get deleted too.
-                async_req=True,  # Prefer to fail deleting compared to waiting in a terminating state.
-            )
+            try:
+                # Must be sync (no `async_req=True`): the process might exit before an async request is sent.
+                k8s_batch.delete_namespaced_job(
+                    name=job_name,
+                    namespace=self._namespace,
+                    propagation_policy="Foreground",  # Make sure the pods in this job get deleted too.
+                    _request_timeout=10,
+                )
+            except Exception as e:
+                _log.warning(f"Failed to delete CWL job {job_name=}: {e!r}")
             raise
 
         _log.info(f"CWL job poll loop done: {job_name=} {timer.elapsed()=:.2f} {final_status=}")

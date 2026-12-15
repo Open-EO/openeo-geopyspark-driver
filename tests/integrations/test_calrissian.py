@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import signal
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Generator
@@ -17,6 +18,7 @@ import pytest
 import yaml
 
 from openeo_driver.utils import EvalEnv
+from openeogeotrellis.deploy.batch_job import _raise_system_exit_on_sigterm
 from openeogeotrellis.config.integrations.calrissian_config import (
     DEFAULT_CALRISSIAN_IMAGE,
     DEFAULT_CALRISSIAN_RUNNER_RESOURCE_REQUIREMENTS,
@@ -401,6 +403,31 @@ class TestCalrissianJobLauncher:
         [record] = [r for r in caplog.records if "CWL Job cal-123-instant-fail failed" in r.getMessage()]
         assert record.levelname == "ERROR"
         assert record.audience == "user"
+
+    def test_launch_job_and_wait_sigterm_deletes_job(self, calrissian_launch_config):
+        """Driver pod getting SIGTERM (e.g. node eviction) should not leave orphaned CWL jobs."""
+        batch_api = mock.Mock()
+        batch_api.create_namespaced_job.side_effect = lambda namespace, body: body
+        batch_api.read_namespaced_job.side_effect = lambda name, namespace: os.kill(os.getpid(), signal.SIGTERM)
+
+        launcher = CalrissianJobLauncher(
+            launch_config=calrissian_launch_config, namespace=self.NAMESPACE, name_base="r-456"
+        )
+        job_manifest = kubernetes.client.V1Job(
+            metadata=kubernetes.client.V1ObjectMeta(name="cal-123", namespace=self.NAMESPACE)
+        )
+        original_handler = signal.signal(signal.SIGTERM, _raise_system_exit_on_sigterm)
+        try:
+            with mock.patch("kubernetes.client.BatchV1Api", return_value=batch_api):
+                with pytest.raises(SystemExit) as e_info:
+                    launcher.launch_job_and_wait(manifest=job_manifest)
+        finally:
+            signal.signal(signal.SIGTERM, original_handler)
+
+        assert e_info.value.code == 143
+        batch_api.delete_namespaced_job.assert_called_once_with(
+            name="cal-123", namespace=self.NAMESPACE, propagation_policy="Foreground", _request_timeout=10
+        )
 
     def test_run_cwl_workflow_basic(
         self,

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import stat
 import sys
 import time
@@ -646,7 +647,14 @@ def _extract_and_install_udf_dependencies(process_graph: dict):
             raise ValueError(f"Unsupported UDF dependencies install mode: {udf_deps_install_mode}")
 
 
+def _raise_system_exit_on_sigterm(signum, frame):
+    # Python's default SIGTERM action kills the process without unwinding the stack,
+    # skipping cleanup in `except`/`finally` blocks (e.g. deleting CWL jobs in other namespaces).
+    raise SystemExit(128 + signum)
+
+
 def start_main():
+    signal.signal(signal.SIGTERM, _raise_system_exit_on_sigterm)
     setup_logging(
         get_logging_config(
             root_handlers=[LOG_HANDLER_STDERR_JSON if ConfigParams().is_kube_deploy else LOG_HANDLER_FILE_JSON],
