@@ -27,7 +27,9 @@ Note, you can refer to local stac collections by file path on Linux, but not on 
 - Build the image (from the project root):
     - First, make sure you have a recent enough base image, by pulling it:
 
-          docker pull vito-docker.artifactory.vgt.vito.be/openeo-base:latest
+          docker pull swr.eu-nl.otc.t-systems.com/openeo/openeo-geotrellis-kube-python311:latest
+
+      If it is not available to you, see [Building the container images](building_docker_images.md) to build your own and change the `FROM` in `docker/local_batch_job/Dockerfile`.
 
     - Then build the image
 

@@ -407,6 +407,7 @@ def build_stac_collection_metadata(
     id: str,
     *,
     stac_url: str,
+    data_source: dict | None = None,
     description: Optional[str] = None,
     description_prefix: Optional[str] = None,
     bands: Union[List[BandMetadata], BandMetadataList, str],
@@ -440,16 +441,22 @@ def build_stac_collection_metadata(
     management_info: dict | None = None,
 ) -> dict:
     """
-    Generic openEO collection metadata generator.
+    Generic openEO collection metadata generator,
+    for collections that are STAC based,
+    either directly with `data_source "type": "stac"`
+    or indirectly (but still with most metadata extractable from an upstream STAC collection).
 
     :param upstream_links_filter: optional filter function for upstream links,
         before merging with local links. Only used in `LEGACY_AT_BUILD_TIME` mode.
         This is a pretty awkward API, caused by ad-hoc link handling in legacy enrichment approach.
     """
-    data_source = {
-        "type": "stac",
-        "url": stac_url,
-    }
+    if data_source:
+        data_source = dict(data_source)
+    else:
+        data_source = {
+            "type": "stac",
+            "url": stac_url,
+        }
     if provider_backend:
         data_source["provider:backend"] = provider_backend
     if is_utm:

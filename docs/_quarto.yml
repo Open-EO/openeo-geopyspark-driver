@@ -27,6 +27,8 @@ website:
               text: Single machine batch job
             - href: deployment/local_web_service.md
               text: Local web service
+            - href: deployment/building_docker_images.md
+              text: Building container images
       - href: development.md
         text: Development
       - href: load_stac.qmd

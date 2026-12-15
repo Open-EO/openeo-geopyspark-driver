@@ -69,12 +69,13 @@ from openeogeotrellis.utils import (
     log_memory,
     ensure_executor_logging,
     get_jvm,
+    map_optional,
     temp_shared_dir,
     reproject_cellsize,
     normalize_temporal_extent,
 )
 from openeogeotrellis.udf import run_udf_code
-from openeo_driver.util.logging import user_code_log_context
+from openeo_driver.util.logging import UserFacingLogger, user_code_log_context
 from openeogeotrellis._version import __version__ as softwareversion
 from openeogeotrellis.vectorcube import (
     AggregateSpatialResultCSV,
@@ -650,7 +651,6 @@ class GeopysparkDataCube(DriverDataCube):
         node_id: Optional[str] = None,
         temporal_window_size: Optional[relativedelta] = None,
         temporal_window_overlap: Optional[relativedelta] = None,
-        squeeze_single_time_step: bool = False,
     ) -> "GeopysparkDataCube":
         """
         Group tiles by SpatialKey, then apply a Python function to every group of tiles.
@@ -659,8 +659,6 @@ class GeopysparkDataCube(DriverDataCube):
             of this size (see `openeogeotrellis.util.temporal_windows`), instead of the full time dimension.
         :param temporal_window_overlap: Extend each temporal window with this duration on both sides.
             The UDF results are cropped to the window again, and windows without data of their own produce no output.
-        :param squeeze_single_time_step: Pass groups with a single time step to the UDF without temporal dimension
-            (with the instant in the "t" attribute, like `apply_tiles`), and label the result with that instant.
         :return: The original data cube with its tiles transformed by the function.
         """
 
@@ -682,8 +680,9 @@ class GeopysparkDataCube(DriverDataCube):
                     start, bounds.maxKey.instant, temporal_window_size, overlap=temporal_window_overlap
                 )
             except ValueError as e:
+                parameter = "overlap" if "overlap" in str(e) else "size"
                 raise ProcessParameterInvalidException(
-                    parameter="size", process="apply_neighborhood", reason=str(e)
+                    parameter=parameter, process="apply_neighborhood", reason=str(e)
                 ) from e
             _log.info(f"[apply_tiles_spatiotemporal] {windows!r} of size {temporal_window_size}")
             return windows
@@ -717,7 +716,7 @@ class GeopysparkDataCube(DriverDataCube):
                         overlap_x,
                         overlap_y,
                         *windows.to_jvm_args(),
-                        squeeze_single_time_step,
+                        False,
                     )
                 if new_bands:
                     assert new_bands == list(tup._2())
@@ -753,34 +752,26 @@ class GeopysparkDataCube(DriverDataCube):
                 openeo_metadata.band_dimension.band_names if openeo_metadata.has_band_dimension() else None
             )
 
-            squeeze = squeeze_single_time_step and len(tile_list) == 1
-            if squeeze:
-                key, tile = tile_list[0]
-                datacube: XarrayDataCube = GeopysparkDataCube._numpy_to_xarraydatacube(
-                    tile.cells, extent=extent, band_coordinates=band_coordinates
-                )
-                datacube.array.attrs = dict(t=key.instant)
-            else:
-                dates = map(lambda t: t[0].instant, tile_list)
-                arrays = list(map(lambda t: t[1].cells, tile_list))
+            dates = map(lambda t: t[0].instant, tile_list)
+            arrays = list(map(lambda t: t[1].cells, tile_list))
 
-                # check if all elements in arrays have the same shape, if not, log a warning and create a new list retaining only elements with most common shape
-                shapes = [a.shape for a in arrays]
-                most_common_shape = max(set(shapes), key=shapes.count)
-                if len(set(shapes)) > 1:
-                    _log.warning(
-                        f"run_udf: Not all tiles have the same shape. Shapes found: {set(shapes)}. Only using tiles with shape {most_common_shape} for further processing."
-                    )
-                    arrays = [a for a in arrays if a.shape == most_common_shape]
-                    dates = [date for i, date in enumerate(dates) if shapes[i] == most_common_shape]
-                multidim_array = np.array(arrays)
-
-                datacube: XarrayDataCube = GeopysparkDataCube._numpy_to_xarraydatacube(
-                    multidim_array,
-                    extent=extent,
-                    band_coordinates=band_coordinates,
-                    time_coordinates=pd.DatetimeIndex(dates),
+            # check if all elements in arrays have the same shape, if not, log a warning and create a new list retaining only elements with most common shape
+            shapes = [a.shape for a in arrays]
+            most_common_shape = max(set(shapes), key=shapes.count)
+            if len(set(shapes)) > 1:
+                _log.warning(
+                    f"run_udf: Not all tiles have the same shape. Shapes found: {set(shapes)}. Only using tiles with shape {most_common_shape} for further processing."
                 )
+                arrays = [a for a in arrays if a.shape == most_common_shape]
+                dates = [date for i, date in enumerate(dates) if shapes[i] == most_common_shape]
+            multidim_array = np.array(arrays)
+
+            datacube: XarrayDataCube = GeopysparkDataCube._numpy_to_xarraydatacube(
+                multidim_array,
+                extent=extent,
+                band_coordinates=band_coordinates,
+                time_coordinates=pd.DatetimeIndex(dates),
+            )
 
             data = UdfData(proj={"EPSG": CRS.from_user_input(metadata.crs).to_epsg()}, datacube_list=[datacube], user_context=udf_context)
             _log.debug(f"[apply_tiles_spatiotemporal] running UDF {str_truncate(udf_code, width=1000)!r} on {datacube!r} with context {udf_context}")
@@ -806,12 +797,6 @@ class GeopysparkDataCube(DriverDataCube):
                     # Drop the overlap (also present in the neighbouring windows)
                     if windows is None or windows.overlap is None or windows.contains(window, pd.Timestamp(timestamp))
                 ]
-            elif squeeze:
-                # Like `apply_tiles`: keep the original instant
-                instant = tile_list[0][0].instant
-                result_dims = [d for d in ("bands", "y", "x") if d in result_array.dims]
-                if set(result_array.dims) == set(result_dims):
-                    result_array = result_array.transpose(*result_dims)
             else:
                 result_array = result_array.transpose(*("bands", "y", "x"))
                 # Time dimension was reduced: label with the window start (or an arbitrary date for the full time dimension)
@@ -1571,17 +1556,7 @@ class GeopysparkDataCube(DriverDataCube):
 
             temporal_size_value = temporal_size.get("value", None) if temporal_size else None
 
-            if has_time_dim and temporal_size_value is None:
-                # full time dimension has to be provided
-                result_collection = retiled_collection.apply_tiles_spatiotemporal(
-                    udf_code=udf,
-                    udf_context=udf_context,
-                    runtime=runtime,
-                    overlap_x=overlap_x,
-                    overlap_y=overlap_y,
-                    node_id=process.node_id,
-                )
-            elif not has_time_dim:
+            if not has_time_dim:
                 result_collection = retiled_collection.apply_tiles(
                     udf_code=udf,
                     context=udf_context,
@@ -1607,29 +1582,52 @@ class GeopysparkDataCube(DriverDataCube):
                             f" or null (no overlap), but got {temporal_overlap=}: {e}.",
                         ) from e
 
-                # "P1D" without overlap: grouped per (UTC) day, but days with a single time step are passed
-                # without temporal dimension, for backwards compatibility (see #2066).
-                squeeze_single_time_step = temporal_size_value == "P1D" and temporal_window_overlap is None
-                try:
-                    temporal_window_size = parse_iso8601_duration(temporal_size_value)
-                except ValueError as e:
-                    raise ProcessParameterInvalidException(
-                        parameter="size",
-                        process="apply_neighborhood",
-                        reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1M', 'P10D')"
-                        f" or null (full time dimension), but got {temporal_size=}: {e}.",
-                    ) from e
-                result_collection = retiled_collection.apply_tiles_spatiotemporal(
-                    udf_code=udf,
-                    udf_context=udf_context,
-                    runtime=runtime,
-                    overlap_x=overlap_x,
-                    overlap_y=overlap_y,
-                    node_id=process.node_id,
-                    temporal_window_size=temporal_window_size,
-                    temporal_window_overlap=temporal_window_overlap,
-                    squeeze_single_time_step=squeeze_single_time_step,
-                )
+                if temporal_size_value is None:
+                    # full time dimension has to be provided
+                    result_collection = retiled_collection.apply_tiles_spatiotemporal(
+                        udf_code=udf,
+                        udf_context=udf_context,
+                        runtime=runtime,
+                        overlap_x=overlap_x,
+                        overlap_y=overlap_y,
+                        node_id=process.node_id,
+                    )
+                elif temporal_size_value == "P1D" and temporal_window_overlap is None:
+                    UserFacingLogger(_log).warning(
+                        "apply_neighborhood with a UDF and temporal size 'P1D' (without overlap) is deprecated: "
+                        "it currently processes each observation individually without a 't' dimension (3D). "
+                        "In a future version, 'P1D' will group observations per UTC day and always pass a 't' dimension (4D). "
+                        "Use 'PT24H' instead to get per-day 4D chunks now "
+                        "(see https://github.com/Open-EO/openeo-geopyspark-driver/issues/2066)."
+                    )
+                    result_collection = retiled_collection.apply_tiles(
+                        udf_code=udf,
+                        context=udf_context,
+                        runtime=runtime,
+                        overlap_x=overlap_x,
+                        overlap_y=overlap_y,
+                        node_id=process.node_id,
+                    )
+                else:
+                    try:
+                        temporal_window_size = parse_iso8601_duration(temporal_size_value)
+                    except ValueError as e:
+                        raise ProcessParameterInvalidException(
+                            parameter="size",
+                            process="apply_neighborhood",
+                            reason=f"for the temporal dimension, expected an ISO 8601 duration (e.g. 'P1M', 'P10D')"
+                            f" or null (full time dimension), but got {temporal_size=}: {e}.",
+                        ) from e
+                    result_collection = retiled_collection.apply_tiles_spatiotemporal(
+                        udf_code=udf,
+                        udf_context=udf_context,
+                        runtime=runtime,
+                        overlap_x=overlap_x,
+                        overlap_y=overlap_y,
+                        node_id=process.node_id,
+                        temporal_window_size=temporal_window_size,
+                        temporal_window_overlap=temporal_window_overlap,
+                    )
             if overlap_x > 0 or overlap_y > 0:
                 # Check if the resolution of result_collection changed (UDF feature).
                 result_metadata: Metadata = result_collection.pyramid.levels[
@@ -2197,7 +2195,6 @@ class GeopysparkDataCube(DriverDataCube):
 
             max_in_memory = get_backend_config().aggregate_spatial_in_memory_max_polygons
             if max_in_memory > 0 and len(geometry_wkts) <= max_in_memory:
-                # Only reachable with an in-memory capable (#969) geotrellis-extensions jar.
                 jdf = self._compute_stats_geotrellis().compute_generic_timeseries_dataframe_from_spatial_datacube(
                     func, wrapped, geometry_wkts, geometries_srs
                 )
@@ -2206,7 +2203,6 @@ class GeopysparkDataCube(DriverDataCube):
             output = AggregateSpatialOutput.from_config(
                 message=f"{type(self).__name__}.zonal_statistics (spatial)"
             )
-            # Parquet and distributed output are only supported by a geotrellis-extensions jar with #969/#971.
             output_dir = output.write_and_fetch(
                 lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_spatial_datacube(
                     func, wrapped, geometry_wkts, geometries_srs, *output_args
@@ -2232,7 +2228,6 @@ class GeopysparkDataCube(DriverDataCube):
                 else:
                     max_in_memory = get_backend_config().aggregate_spatial_in_memory_max_polygons
                     if max_in_memory > 0 and len(projected_polygons.polygons()) <= max_in_memory:
-                        # Only reachable with an in-memory capable (#671) geotrellis-extensions jar.
                         jdf = self._compute_stats_geotrellis().compute_generic_timeseries_dataframe_from_datacube(
                             func, wrapped, projected_polygons
                         )
@@ -2241,7 +2236,6 @@ class GeopysparkDataCube(DriverDataCube):
                         message=f"{type(self).__name__}.zonal_statistics (projected_polygons)"
                     )
                     # TODO: We lose band names while these can be useful in for example "vector_to_raster".
-                    # Parquet and distributed output are only supported by a geotrellis-extensions jar with #671/#971.
                     output_dir = output.write_and_fetch(
                         lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
                             func, wrapped, projected_polygons, *output_args
@@ -2260,7 +2254,6 @@ class GeopysparkDataCube(DriverDataCube):
 
                 max_in_memory = get_backend_config().aggregate_spatial_in_memory_max_polygons
                 if max_in_memory > 0 and len(geometry_wkts) <= max_in_memory:
-                    # Only reachable with an in-memory capable (#970) geotrellis-extensions jar.
                     jdf = self._compute_stats_geotrellis().compute_generic_timeseries_dataframe_from_datacube(
                         func, wrapped, geometry_wkts, geometries_srs
                     )
@@ -2269,7 +2262,6 @@ class GeopysparkDataCube(DriverDataCube):
                 output = AggregateSpatialOutput.from_config(
                     message=f"{type(self).__name__}.zonal_statistics (no projected_polygons)"
                 )
-                # Parquet and distributed output are only supported by a geotrellis-extensions jar with #970/#971.
                 output_dir = output.write_and_fetch(
                     lambda *output_args: self._compute_stats_geotrellis().compute_generic_timeseries_from_datacube(
                         func, wrapped, geometry_wkts, geometries_srs, *output_args
@@ -2420,7 +2412,14 @@ class GeopysparkDataCube(DriverDataCube):
         overview_resample = format_opts.overview_resample
         colormap = format_opts.colormap
         description = format_opts.description
-        filename_prefix = get_jvm().scala.Option.apply(format_opts.filename_prefix)
+        filename_prefix = get_jvm().scala.Option.apply(
+            format_opts.filename_prefix
+            or (
+                map_optional(lambda h: f"openEO_{h.node_id}", save_result_hints)
+                if format_opts.prefix_filename_with_node_id
+                else None
+            )
+        )
         separate_asset_per_band = format_opts.separate_asset_per_band
         bands_metadata = format_opts.bands_metadata  # band_name -> (tag -> value)
         file_metadata = format_opts.file_metadata  # tag -> value
@@ -2527,13 +2526,13 @@ class GeopysparkDataCube(DriverDataCube):
                     gtiff_options.setCompression(compression, zlevel, predictor)
                     gtiff_options.setAddBandStatistics(add_bands_statistics)
                     set_temporal_extent(gtiff_options)
-                    if filename_prefix.isDefined():
-                        gtiff_options.setFilenamePrefix(filename_prefix.get())
                     gtiff_options.setSeparateAssetPerBand(separate_asset_per_band)
                     if filepath_per_band:
                         # Validated eagerly in SaveResultFormatOptions.parse(): filepath_per_band
                         # is not supported with a temporal dimension.
                         gtiff_options.setFilepathPerBand(get_jvm().scala.Option.apply(filepath_per_band))
+                    elif filename_prefix.isDefined():
+                        gtiff_options.setFilenamePrefix(filename_prefix.get())
                     gtiff_options.addHeadTag("PROCESSING_SOFTWARE", softwareversion)
                     if description != "":
                         gtiff_options.addHeadTag("ImageDescription", description)
@@ -2727,7 +2726,11 @@ class GeopysparkDataCube(DriverDataCube):
                 return job_items.items_from_java(java_items)
             else:
                 originalName = pathlib.Path(filename)
-                filename_tmp = format_options.get("filename_prefix", "openEO") + ".nc" if originalName.name == "out" else originalName.name
+                filename_tmp = (
+                    (filename_prefix.get() if filename_prefix.isDefined() else "openEO") + ".nc"
+                    if originalName.name == "out"
+                    else originalName.name
+                )
                 if not stitch:
                     filename = save_directory + "/" + filename_tmp
                     netcdf_options = get_jvm().org.openeo.geotrellis.netcdf.NetCDFOptions()
