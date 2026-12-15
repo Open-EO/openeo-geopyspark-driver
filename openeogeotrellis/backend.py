@@ -38,6 +38,7 @@ from openeo.metadata import BandDimension, Dimension, SpatialDimension, Temporal
 from openeo.util import TimingLogger, deep_get, dict_no_none, repr_truncate, rfc3339, str_truncate, Rfc3339
 from openeo.utils.version import ComparableVersion
 from openeo_driver import backend
+from openeo_driver.backend import BatchJobs
 from openeo_driver.backend import (
     BatchJobMetadata,
     ErrorSummary,
@@ -170,7 +171,7 @@ from openeogeotrellis.user_defined_process_repository import (
     InMemoryUserDefinedProcessRepository,
     ZooKeeperUserDefinedProcessRepository,
 )
-from openeogeotrellis.job_results.util import ASSET_LOCAL_PATH, BadlyHashable, relative_asset_path
+from openeogeotrellis.job_results.util import BadlyHashable, relative_asset_path
 from openeo_driver.util.logging import AUDIENCE_DEVELOPER, AUDIENCE_USER, DeveloperLogger
 from openeogeotrellis.util.byteunit import byte_string_as
 from openeogeotrellis.utils import (
@@ -2531,7 +2532,7 @@ class GpsBatchJobs(backend.BatchJobs):
                     # TODO: give meaningful filename and extension
                     "asset": True,
                     "output_dir": str(job_dir),
-                    ASSET_LOCAL_PATH: "out",
+                    BatchJobs.ASSET_LOCAL_PATH: "out",
                     "type": media_type,
                     "bands": bands,
                     "nodata": nodata
@@ -2541,7 +2542,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 results_dict['profile_dumps.tar.gz'] = {
                     "asset": True,
                     "output_dir": str(job_dir),
-                    ASSET_LOCAL_PATH: "profile_dumps.tar.gz",
+                    BatchJobs.ASSET_LOCAL_PATH: "profile_dumps.tar.gz",
                     "type": "application/gzip"
                 }
 
@@ -2550,14 +2551,14 @@ class GpsBatchJobs(backend.BatchJobs):
                     results_dict[file_name] = {
                         "asset": True,
                         "output_dir": str(job_dir),
-                        ASSET_LOCAL_PATH: file_name,
+                        BatchJobs.ASSET_LOCAL_PATH: file_name,
                         "type": "application/json"
                     }
                 elif file_name.endswith("_MULTIBAND.tif"):
                     results_dict[file_name] = {
                         "asset": True,
                         "output_dir": str(job_dir),
-                        ASSET_LOCAL_PATH: file_name,
+                        BatchJobs.ASSET_LOCAL_PATH: file_name,
                         "type": "image/tiff; application=geotiff"
                     }
 
@@ -2578,7 +2579,7 @@ class GpsBatchJobs(backend.BatchJobs):
 
             asset.setdefault(
                 # older jobs don't specify "file:local_path" explicitly
-                ASSET_LOCAL_PATH,
+                BatchJobs.ASSET_LOCAL_PATH,
                 relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir),
             )
 
@@ -2595,7 +2596,8 @@ class GpsBatchJobs(backend.BatchJobs):
 
                 asset.setdefault(
                     # older jobs don't specify "file:local_path" explicitly
-                    ASSET_LOCAL_PATH, relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir)
+                    BatchJobs.ASSET_LOCAL_PATH,
+                    relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir),
                 )
         return {item["id"]: item for item in items}
 

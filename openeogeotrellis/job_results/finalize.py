@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from openeo_driver.backend import BatchJobs
 from openeo_driver.constants import ITEM_LINK_PROPERTY
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.save_result import MlModelResult, SaveResult
@@ -28,7 +29,7 @@ from .result_metadata import (
     href_from_job_local_path,
 )
 from .settings import JobResultsHooks, JobResultsSettings
-from .util import ASSET_LOCAL_PATH, AnnotatedDict, BadlyHashable, json_default, relative_asset_path, unzip
+from .util import AnnotatedDict, BadlyHashable, json_default, relative_asset_path, unzip
 from .workspace_export import export_result_to_workspaces
 from .wrapping import wrap_evaluation_result
 
@@ -156,7 +157,7 @@ def finalize_job(
             for item in written_items.values():
                 for asset in item.get("assets", {}).values():
                     asset.setdefault(
-                        ASSET_LOCAL_PATH, relative_asset_path(str(asset["href"]), base_dir=output_file.parent)
+                        BatchJobs.ASSET_LOCAL_PATH, relative_asset_path(str(asset["href"]), base_dir=output_file.parent)
                     )
 
             # TODO: enforces uniqueness across items within a single SaveResult; is this ever applicable?
@@ -164,7 +165,7 @@ def finalize_job(
 
             def unique_key(asset_id, asset: dict):
                 # try to make the key unique, and backwards compatible if possible
-                temp_key = asset.get(ASSET_LOCAL_PATH) or asset_id
+                temp_key = asset.get(BatchJobs.ASSET_LOCAL_PATH) or asset_id
                 counter = 0
                 while temp_key in keys:
                     temp_key = f"{asset_id}_{counter}"

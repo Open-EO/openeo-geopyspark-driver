@@ -14,10 +14,6 @@ from shapely.ops import transform
 
 GDALINFO_SUFFIX = "_gdalinfo.json"
 
-# STAC file extension property for the path of an asset relative to the job directory,
-# required by openeo-python-driver (`BatchJobs.ASSET_LOCAL_PATH`).
-ASSET_LOCAL_PATH = "file:local_path"
-
 
 def relative_asset_path(href: str, base_dir: Union[Path, str]) -> str:
     """
