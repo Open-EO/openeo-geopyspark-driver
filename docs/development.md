@@ -51,7 +51,9 @@ pip install -e ../openeo-python-client
 pip install -e ../openeo-python-driver[dev]
 
 # Finally install the openeo-geopyspark-driver project itself (with "dev" extra):
-pip install -e .[dev] --extra-index-url https://artifactory.vgt.vito.be/artifactory/api/pypi/python-openeo/simple
+python3 -m pip install -e ."[dev]" \
+  --find-links "https://github.com/Open-EO/openeo-geopyspark-driver/releases/expanded_assets/jep-wheels" \
+  --find-links "https://github.com/Open-EO/geopyspark/releases/expanded_assets/build-geotrellis_3.5-4"
 ```
 
 ## Additional dependencies
