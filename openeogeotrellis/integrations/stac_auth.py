@@ -1,32 +1,32 @@
 """
 Authentication of STAC API requests:
-send a service account access token along with requests to allow-listed STAC APIs (for throttling purposes).
+send an access token along with requests to allow-listed STAC APIs (e.g. for throttling purposes).
 
 Overview:
 - `AccessTokenProvider` implementations provide the access token:
   `ClientCredentialsAccessTokenProvider` (web app: OIDC client credentials flow, with caching and refresh)
   or `StaticAccessTokenProvider` (batch job: token snapshot passed from the web app, no refresh).
-- `BearerTokenHeaders` (HTTP library agnostic) maps URLs to the appropriate access token provider
-  and builds the "Authorization" header.
+- `BearerTokenHeaders` (HTTP library agnostic) maps URLs to a chain of access token providers
+  (first one providing a token wins) and builds the "Authorization" header.
 - `RequestsBearerTokenAuth`: adapter to hook `BearerTokenHeaders` into `requests` (as `session.auth`).
-- A process-wide `BearerTokenHeaders` instance: `get_stac_api_auth_headers()`.
+- `StacApiAuth`: process-wide state (`stac_api_auth`), built from the `stac_api_auth` backend config.
 """
 
 import abc
 import base64
 import json
 import logging
+import os
 import re
 import threading
 import time
-from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import requests
 import requests.auth
 from openeo.rest.auth.oidc import OidcClientCredentialsAuthenticator, OidcClientInfo, OidcProviderInfo
 
 from openeogeotrellis.config import get_backend_config
-from openeogeotrellis.config.integrations.stac_api_service_account import StacApiServiceAccountConfig
 from openeogeotrellis.util.url import UrlPrefixMatcher
 
 _log = logging.getLogger(__name__)
@@ -62,15 +62,39 @@ class StaticAccessTokenProvider(AccessTokenProvider):
 
 class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
     """
-    Get access token with the OIDC client credentials flow, with caching and refresh.
+    Get access token with the OIDC client credentials flow (e.g. of a service account), with caching and refresh.
     Fails open: failures are logged (no exception), followed by a back-off period without new attempts.
     """
 
     # Cache time to live of access tokens without known lifetime.
     _DEFAULT_TTL = 5 * 60
 
-    def __init__(self, config: StacApiServiceAccountConfig, *, clock: Callable[[], float] = time.time):
-        self._config = config
+    def __init__(
+        self,
+        *,
+        oidc_issuer: str,
+        client_id: str,
+        client_secret_env_var: str,
+        scopes: Optional[List[str]] = None,
+        min_remaining_lifetime: float = 60 * 60,
+        failure_backoff: float = 5 * 60,
+        clock: Callable[[], float] = time.time,
+    ):
+        """
+        :param client_secret_env_var: name of the environment variable holding the client secret
+        :param min_remaining_lifetime: minimum remaining lifetime (in seconds) of the (cached) access token:
+            it is refreshed when it would expire sooner than that
+            (but not more often than at half of its lifetime).
+            This also is the lifetime guarantee of the token snapshot passed to batch jobs.
+        :param failure_backoff: back-off time (in seconds) after failing to get an access token
+            (or getting it rejected).
+        """
+        self._oidc_issuer = oidc_issuer
+        self._client_id = client_id
+        self._client_secret_env_var = client_secret_env_var
+        self._scopes = scopes
+        self._min_remaining_lifetime = min_remaining_lifetime
+        self._failure_backoff = failure_backoff
         self._clock = clock
         self._lock = threading.Lock()
         self._authenticator: Optional[OidcClientCredentialsAuthenticator] = None
@@ -79,15 +103,29 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
         self._refresh_at: float = 0
         self._backoff_until: float = 0
 
+    @staticmethod
+    def get_key(*, oidc_issuer: str, client_id: str, scopes: Optional[List[str]] = None, **kwargs) -> str:
+        """
+        Identifier of the client (service account), e.g. to share a single provider (token cache)
+        between multiple URL prefix rules, or to pass tokens to a batch job.
+        """
+        key = f"{client_id}@{oidc_issuer}"
+        if scopes:
+            key += "#" + " ".join(sorted(scopes))
+        return key
+
+    @property
+    def key(self) -> str:
+        return self.get_key(oidc_issuer=self._oidc_issuer, client_id=self._client_id, scopes=self._scopes)
+
     def _get_authenticator(self) -> OidcClientCredentialsAuthenticator:
         if self._authenticator is None:
-            # Note: lazy, because this involves file/env access and an OIDC discovery request.
-            provider = OidcProviderInfo(issuer=self._config.oidc_issuer, scopes=self._config.scopes)
-            client_info = OidcClientInfo(
-                client_id=self._config.client_id,
-                provider=provider,
-                client_secret=self._config.get_client_secret(),
-            )
+            # Note: lazy, because this involves env access and an OIDC discovery request.
+            client_secret = os.environ.get(self._client_secret_env_var)
+            if not client_secret:
+                raise ValueError(f"Env var {self._client_secret_env_var!r} not set.")
+            provider = OidcProviderInfo(issuer=self._oidc_issuer, scopes=self._scopes)
+            client_info = OidcClientInfo(client_id=self._client_id, provider=provider, client_secret=client_secret)
             self._authenticator = OidcClientCredentialsAuthenticator(client_info=client_info)
         return self._authenticator
 
@@ -102,11 +140,11 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
             if now < self._backoff_until:
                 return self._get_valid_cached_token(now)
             try:
-                _log.debug(f"Getting access token for STAC API service account {self._config.id!r}")
+                _log.debug(f"Getting access token for {self.key!r}")
                 result = self._get_authenticator().get_tokens()
             except Exception as e:
-                _log.warning(f"Failed to get access token for STAC API service account {self._config.id!r}: {e!r}")
-                self._backoff_until = now + self._config.failure_backoff
+                _log.warning(f"Failed to get access token for {self.key!r}: {e!r}")
+                self._backoff_until = now + self._failure_backoff
                 return self._get_valid_cached_token(now)
 
             self._access_token = result.access_token
@@ -114,9 +152,7 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
                 self._expires_at = now + result.expires_in
                 # Refresh in time to guarantee a minimum remaining lifetime (e.g. for batch job snapshots),
                 # but not more often than at half of the lifetime.
-                self._refresh_at = now + max(
-                    result.expires_in - self._config.min_remaining_lifetime, result.expires_in / 2
-                )
+                self._refresh_at = now + max(result.expires_in - self._min_remaining_lifetime, result.expires_in / 2)
             else:
                 self._expires_at = self._refresh_at = now + self._DEFAULT_TTL
             return self._access_token
@@ -126,50 +162,128 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
             if access_token == self._access_token:
                 self._access_token = None
                 self._expires_at = self._refresh_at = 0
-                self._backoff_until = self._clock() + self._config.failure_backoff
+                self._backoff_until = self._clock() + self._failure_backoff
+
+
+# Supported `type`s of access token sources in the `stac_api_auth` config.
+# TODO: "user_access_token" (access token of the user, as first entry in a fallback chain)
+ACCESS_TOKEN_SOURCE_OIDC_CLIENT_CREDENTIALS = "oidc_client_credentials"
 
 
 class BearerTokenHeaders:
     """
     HTTP library agnostic provider of "Authorization: Bearer ..." headers,
-    only for URLs matching the URL prefixes of an access token provider.
+    only for URLs matching URL prefixes of a rule.
+    Each rule has a chain of access token providers: the first one providing a token is used.
     """
 
-    def __init__(self, entries: Mapping[str, Tuple[UrlPrefixMatcher, AccessTokenProvider]]):
-        """
-        :param entries: mapping of identifier (e.g. service account id) to URL prefix matcher and access token provider
-        """
-        self._entries = dict(entries)
+    def __init__(self, rules: Sequence[Tuple[UrlPrefixMatcher, Sequence[AccessTokenProvider]]]):
+        self._rules = [(matcher, list(providers)) for matcher, providers in rules]
 
     @classmethod
-    def from_service_accounts(cls, service_accounts: Iterable[StacApiServiceAccountConfig]) -> "BearerTokenHeaders":
-        return cls(
-            {
-                sa.id: (UrlPrefixMatcher(sa.url_prefixes), ClientCredentialsAccessTokenProvider(config=sa))
-                for sa in service_accounts
-            }
-        )
+    def from_config(
+        cls,
+        config: Sequence[dict],
+        *,
+        oidc_client_credentials_factory: Optional[Callable[..., Optional[AccessTokenProvider]]] = None,
+    ) -> "BearerTokenHeaders":
+        """
+        Build from `stac_api_auth` backend config (list of dicts), e.g.:
 
-    def _find_provider(self, url: str) -> Optional[AccessTokenProvider]:
-        for matcher, provider in self._entries.values():
+            [
+                {
+                    "url_prefixes": ["https://stac.test/", ...],
+                    # Access token sources to try in order
+                    # (first one providing a token wins, without token: request without auth)
+                    "access_token_sources": [
+                        {
+                            "type": "oidc_client_credentials",
+                            "oidc_issuer": "https://oidc.test",
+                            "client_id": "openeo-stac",
+                            "client_secret_env_var": "STAC_TEST_CLIENT_SECRET",
+                            # Optional: see `ClientCredentialsAccessTokenProvider` for details
+                            "scopes": ["openid"],
+                            "min_remaining_lifetime": 3600,
+                            "failure_backoff": 300,
+                        },
+                    ],
+                },
+                ...
+            ]
+
+        The first rule with a matching URL prefix applies.
+        Invalid rules or access token sources are logged and skipped (fail open).
+
+        :param oidc_client_credentials_factory: factory to build a provider
+            from the "oidc_client_credentials" source config fields
+            (e.g. to use static tokens in a batch job instead).
+            Default: `ClientCredentialsAccessTokenProvider` (a single instance per client).
+        """
+        providers_cache: Dict[str, Optional[AccessTokenProvider]] = {}
+
+        def default_oidc_client_credentials_factory(**kwargs) -> AccessTokenProvider:
+            return ClientCredentialsAccessTokenProvider(**kwargs)
+
+        factory = oidc_client_credentials_factory or default_oidc_client_credentials_factory
+
+        rules = []
+        for rule_index, rule in enumerate(config):
+            try:
+                matcher = UrlPrefixMatcher(rule["url_prefixes"])
+                sources = list(rule.get("access_token_sources", []))
+            except Exception as e:
+                _log.error(f"Skipping invalid `stac_api_auth` rule {rule_index}: {e!r}")
+                continue
+            providers = []
+            for source_index, source in enumerate(sources):
+                try:
+                    source = dict(source)
+                    source_type = source.pop("type", None)
+                    if source_type == ACCESS_TOKEN_SOURCE_OIDC_CLIENT_CREDENTIALS:
+                        key = ClientCredentialsAccessTokenProvider.get_key(**source)
+                        if key not in providers_cache:
+                            providers_cache[key] = factory(**source)
+                        provider = providers_cache[key]
+                    else:
+                        raise ValueError(f"Unsupported type {source_type!r}")
+                except Exception as e:
+                    _log.error(f"Skipping invalid `stac_api_auth` rule {rule_index} source {source_index}: {e!r}")
+                    continue
+                if provider:
+                    providers.append(provider)
+            rules.append((matcher, providers))
+        return cls(rules)
+
+    def _find_providers(self, url: str) -> List[AccessTokenProvider]:
+        for matcher, providers in self._rules:
             if matcher.match(url):
-                return provider
-        return None
+                return providers
+        return []
 
     def get_headers(self, url: str) -> Dict[str, str]:
-        provider = self._find_provider(url)
-        access_token = provider.get_access_token() if provider else None
-        return {"Authorization": f"Bearer {access_token}"} if access_token else {}
+        for provider in self._find_providers(url):
+            access_token = provider.get_access_token()
+            if access_token:
+                return {"Authorization": f"Bearer {access_token}"}
+        return {}
 
     def report_rejected(self, url: str, access_token: str) -> None:
-        provider = self._find_provider(url)
-        if provider:
+        for provider in self._find_providers(url):
             provider.report_rejected(access_token=access_token)
 
-    def get_access_tokens(self) -> Dict[str, str]:
-        """Snapshot of currently available access tokens (e.g. to pass to a batch job), per identifier."""
-        tokens = {id: provider.get_access_token() for id, (_, provider) in self._entries.items()}
-        return {id: token for id, token in tokens.items() if token}
+    def get_client_credentials_access_tokens(self) -> Dict[str, str]:
+        """
+        Snapshot of currently available client credentials based access tokens
+        (e.g. to pass to a batch job), per client key.
+        """
+        tokens = {}
+        for _, providers in self._rules:
+            for provider in providers:
+                if isinstance(provider, ClientCredentialsAccessTokenProvider) and provider.key not in tokens:
+                    access_token = provider.get_access_token()
+                    if access_token:
+                        tokens[provider.key] = access_token
+        return tokens
 
 
 class RequestsBearerTokenAuth(requests.auth.AuthBase):
@@ -218,72 +332,87 @@ class RequestsBearerTokenAuth(requests.auth.AuthBase):
         return retry_response
 
 
-_process_auth_headers_lock = threading.Lock()
-_process_auth_headers_initialized = False
-_process_auth_headers: Optional[BearerTokenHeaders] = None
-
-
-def get_stac_api_auth_headers() -> Optional[BearerTokenHeaders]:
+class StacApiAuth:
     """
-    Get the process-wide `BearerTokenHeaders` for STAC API requests
-    (lazily built from config, unless explicitly set with `set_stac_api_auth_headers`).
+    Process-wide STAC API auth state:
+    `BearerTokenHeaders` lazily built from the `stac_api_auth` backend config
+    (or explicitly set up, e.g. in a batch job).
     """
-    global _process_auth_headers, _process_auth_headers_initialized
-    with _process_auth_headers_lock:
-        if not _process_auth_headers_initialized:
-            service_accounts = get_backend_config().stac_api_service_accounts
-            _process_auth_headers = (
-                BearerTokenHeaders.from_service_accounts(service_accounts) if service_accounts else None
-            )
-            _process_auth_headers_initialized = True
-        return _process_auth_headers
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._initialized = False
+        self._headers: Optional[BearerTokenHeaders] = None
+
+    def reset(self) -> None:
+        """Reset to (lazy) initialization from config."""
+        with self._lock:
+            self._initialized = False
+            self._headers = None
+
+    def set_headers(self, headers: Optional[BearerTokenHeaders]) -> None:
+        with self._lock:
+            self._headers = headers
+            self._initialized = True
+
+    def get_headers(self) -> Optional[BearerTokenHeaders]:
+        with self._lock:
+            if not self._initialized:
+                config = get_backend_config().stac_api_auth
+                self._headers = BearerTokenHeaders.from_config(config) if config else None
+                self._initialized = True
+            return self._headers
+
+    def get_requests_auth(self) -> Optional[RequestsBearerTokenAuth]:
+        """Get as `requests` auth (e.g. for `session.auth`), if any."""
+        headers = self.get_headers()
+        return RequestsBearerTokenAuth(headers) if headers else None
+
+    def get_batch_job_access_tokens_snapshot(self) -> str:
+        """
+        Snapshot of the client credentials based access tokens (in the web app)
+        to pass to a batch job (as JSON string).
+        """
+        try:
+            headers = self.get_headers()
+            tokens = headers.get_client_credentials_access_tokens() if headers else {}
+        except Exception as e:
+            _log.warning(f"Failed to get STAC API access tokens for batch job: {e!r}")
+            tokens = {}
+        return json.dumps(tokens)
+
+    def setup_batch_job(self, encoded_tokens: Optional[str]) -> None:
+        """
+        Set up in a batch job, from the (base64 encoded JSON) access token snapshot passed by the web app.
+        Note: the batch job does not have the client credentials, so no refresh attempts.
+        """
+        headers = None
+        try:
+            tokens: Dict[str, str] = json.loads(base64.b64decode(encoded_tokens)) if encoded_tokens else {}
+        except Exception as e:
+            _log.warning(f"Failed to decode STAC API access tokens in batch job: {e!r}")
+            tokens = {}
+        try:
+
+            def oidc_client_credentials_factory(**kwargs) -> Optional[AccessTokenProvider]:
+                key = ClientCredentialsAccessTokenProvider.get_key(**kwargs)
+                if tokens.get(key):
+                    return StaticAccessTokenProvider(tokens[key])
+                _log.warning(f"No STAC API access token for {key!r} in batch job.")
+                return None
+
+            config = get_backend_config().stac_api_auth
+            if config:
+                headers = BearerTokenHeaders.from_config(
+                    config, oidc_client_credentials_factory=oidc_client_credentials_factory
+                )
+        except Exception as e:
+            _log.warning(f"Failed to set up STAC API auth in batch job: {e!r}")
+        # Always explicitly set up (also without headers): no attempts to use client credentials in batch job.
+        self.set_headers(headers)
 
 
-def set_stac_api_auth_headers(headers: Optional[BearerTokenHeaders]) -> None:
-    """Explicitly set the process-wide `BearerTokenHeaders` for STAC API requests (e.g. in a batch job)."""
-    global _process_auth_headers, _process_auth_headers_initialized
-    with _process_auth_headers_lock:
-        _process_auth_headers = headers
-        _process_auth_headers_initialized = True
-
-
-def get_stac_api_requests_auth() -> Optional[RequestsBearerTokenAuth]:
-    """Get the process-wide STAC API auth as `requests` auth (if any)."""
-    headers = get_stac_api_auth_headers()
-    return RequestsBearerTokenAuth(headers) if headers else None
-
-
-def get_batch_job_access_tokens_snapshot() -> str:
-    """
-    Snapshot of the STAC API service account access tokens (in the web app)
-    to pass to a batch job (as a JSON string).
-    """
-    try:
-        headers = get_stac_api_auth_headers()
-        tokens = headers.get_access_tokens() if headers else {}
-    except Exception as e:
-        _log.warning(f"Failed to get STAC API service account access tokens for batch job: {e!r}")
-        tokens = {}
-    return json.dumps(tokens)
-
-
-def setup_batch_job_stac_api_auth(encoded_tokens: Optional[str]) -> None:
-    """
-    Set up the process-wide STAC API auth in a batch job,
-    from the (base64 encoded JSON) access token snapshot passed by the web app.
-    Note: the batch job does not have the service account credentials, so there is no refresh.
-    """
-    entries = {}
-    try:
-        tokens = json.loads(base64.b64decode(encoded_tokens)) if encoded_tokens else {}
-        for sa in get_backend_config().stac_api_service_accounts:
-            if tokens.get(sa.id):
-                entries[sa.id] = (UrlPrefixMatcher(sa.url_prefixes), StaticAccessTokenProvider(tokens[sa.id]))
-            else:
-                _log.warning(f"No access token for STAC API service account {sa.id!r} in batch job.")
-    except Exception as e:
-        _log.warning(f"Failed to set up STAC API auth in batch job: {e!r}")
-    set_stac_api_auth_headers(BearerTokenHeaders(entries) if entries else None)
+stac_api_auth = StacApiAuth()
 
 
 class _RedactAuthorizationLogFilter(logging.Filter):

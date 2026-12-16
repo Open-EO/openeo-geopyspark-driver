@@ -12,7 +12,7 @@ import pystac
 import pystac.stac_io
 import requests
 from openeogeotrellis.integrations.s3_client import S3ClientBuilder
-from openeogeotrellis.integrations.stac_auth import get_stac_api_requests_auth
+from openeogeotrellis.integrations.stac_auth import stac_api_auth
 from pystac.stac_io import DefaultStacIO
 from pystac_client.stac_api_io import StacApiIO
 
@@ -189,7 +189,7 @@ class ResilientStacIO(DefaultStacIO):
         self._session = session or requests.Session()
         self._session.hooks["response"].append(_log_stac_response)
         if self._session.auth is None:
-            self._session.auth = get_stac_api_requests_auth()
+            self._session.auth = stac_api_auth.get_requests_auth()
 
     def read_text_from_href(self, href: str) -> str:
         """Reads file as a UTF-8 string, with retry and timeout support.
@@ -231,7 +231,7 @@ class LoggingStacApiIO(StacApiIO):
         super().__init__(*args, **kwargs)
         self.session.hooks["response"].append(_log_stac_response)
         if self.session.auth is None:
-            self.session.auth = get_stac_api_requests_auth()
+            self.session.auth = stac_api_auth.get_requests_auth()
 
     def read_text_from_href(self, href: str) -> str:
         cached = _stac_response_cache.get(href)

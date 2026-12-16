@@ -97,7 +97,7 @@ spec:
     "spark.task.cpus": "{{ task_cpus }}"
     "spark.archives": "{{ archives }}"
     "spark.openeo.access_token": "{{ access_token }}"
-    "spark.openeo.stac_api_service_account_tokens": "{{ stac_api_service_account_tokens | default('{}', true) | b64encode }}"
+    "spark.openeo.stac_api_access_tokens": "{{ stac_api_access_tokens | default('{}', true) | b64encode }}"
 {%- if use_pvc %}
     spark.kubernetes.executor.volumes.persistentVolumeClaim.spark-local-dir-1.options.claimName: "OnDemand"
     spark.kubernetes.executor.volumes.persistentVolumeClaim.spark-local-dir-1.options.storageClass: "csi-cinder-sc-delete"

@@ -231,22 +231,33 @@ Points of attention for A:
 
 ### Initial implementation notes
 
-Deviations from the design above, to keep the (hot-patch) diff contained:
+Deviations from the design above, to keep the (hot-patch) diff contained
+(updated after first review pass of PR #2116):
 
-- Core in a new module `openeogeotrellis/integrations/stac_auth.py`;
-  config class `StacApiServiceAccountConfig` in `openeogeotrellis/config/integrations/stac_api_service_account.py`.
+- All logic in a single new module `openeogeotrellis/integrations/stac_auth.py`.
+- Config: generic data structure (no new classes/modules in `openeogeotrellis/config`,
+  to avoid compatibility issues between configs and older images):
+  `stac_api_auth: List[dict]` with rules of `url_prefixes` and a fallback chain of `access_token_sources`
+  (first source providing a token wins, without token: no auth).
+  Only source type `oidc_client_credentials` for now (client secret from env var only),
+  but extendable with e.g. `user_access_token` (first try user token, then service account, then no auth).
+  Parsed lazily by `BearerTokenHeaders.from_config`, invalid rules/sources are logged and skipped (fail open).
+- No service account `id`: clients are identified by `client_id@issuer` (plus scopes),
+  which is used to share a single token cache between rules and as key in the batch job token relay.
 - No `ClientCredentialsAccessTokenHelper` (openeo-python-driver), but an own cache in
   `ClientCredentialsAccessTokenProvider` (on top of the openeo client's `OidcClientCredentialsAuthenticator`),
   with locking, expiry tracking, refresh at `min_remaining_lifetime` (but not before half the lifetime)
   and back-off (`failure_backoff`). No openeo-python-driver change needed.
+- Process-wide state encapsulated in class `StacApiAuth` (single instance `stac_api_auth`).
 - No `auth_headers` parameters/plumbing: `ResilientStacIO` and `LoggingStacApiIO` set
-  `session.auth` (`RequestsBearerTokenAuth`) from the process-wide instance, unless the session already has auth.
+  `session.auth` (`RequestsBearerTokenAuth`) from `stac_api_auth`, unless the session already has auth.
   Requests that already have an `Authorization` header (e.g. `StacApiWorkspace`) are left alone.
-- Batch job relay: JSON mapping (service account id → token) through Spark conf
-  `spark.openeo.stac_api_service_account_tokens` (base64 encoded in both SparkApplication templates);
-  `deploy/batch_job.py` always sets up the process-wide instance with static tokens (or none),
+- Batch job relay: JSON mapping (client key → token) through Spark conf
+  `spark.openeo.stac_api_access_tokens` (base64 encoded in both SparkApplication templates);
+  `deploy/batch_job.py` always sets up `stac_api_auth` with static tokens (or none),
   so the batch job never attempts client credentials.
   No expiry tracking in the batch job: rejected tokens are dropped after the first 401/403.
+- No user facing docs yet (until the design is settled).
 - Step 6 (`load_stac` end-to-end test) not done yet: covered by StacIO level tests in `tests/integrations/test_stac_auth.py`.
 
 ## Impact on the user access token work (PR #2102)

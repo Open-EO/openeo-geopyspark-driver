@@ -8,17 +8,12 @@ import pytest
 import requests
 import responses
 
-import openeogeotrellis.integrations.stac_auth
-from openeogeotrellis.config.integrations.stac_api_service_account import StacApiServiceAccountConfig
 from openeogeotrellis.integrations.stac import LoggingStacApiIO, ResilientStacIO
 from openeogeotrellis.integrations.stac_auth import (
     BearerTokenHeaders,
     ClientCredentialsAccessTokenProvider,
     StaticAccessTokenProvider,
-    get_batch_job_access_tokens_snapshot,
-    get_stac_api_auth_headers,
-    set_stac_api_auth_headers,
-    setup_batch_job_stac_api_auth,
+    stac_api_auth,
 )
 from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.util.url import UrlPrefixMatcher
@@ -28,15 +23,16 @@ TOKEN_URL = "https://oidc.test/token"
 
 
 @pytest.fixture(autouse=True)
-def reset_process_auth_headers(monkeypatch):
-    monkeypatch.setattr(openeogeotrellis.integrations.stac_auth, "_process_auth_headers", None)
-    monkeypatch.setattr(openeogeotrellis.integrations.stac_auth, "_process_auth_headers_initialized", False)
+def reset_stac_api_auth():
+    stac_api_auth.reset()
+    yield
+    stac_api_auth.reset()
 
 
 @pytest.fixture
 def oidc_mock(monkeypatch) -> list:
     """Mock OIDC provider (with `responses`): returns list of issued tokens."""
-    monkeypatch.setenv("STAC_SA_SECRET", "s3cr3t")
+    monkeypatch.setenv("STAC_TEST_SECRET", "s3cr3t")
     issued = []
 
     def token_callback(request):
@@ -52,15 +48,20 @@ def oidc_mock(monkeypatch) -> list:
     return issued
 
 
-def _service_account(id="sa1", url_prefixes=("https://stac.test/",), **kwargs) -> StacApiServiceAccountConfig:
-    return StacApiServiceAccountConfig(
-        id=id,
-        url_prefixes=list(url_prefixes),
-        oidc_issuer=OIDC_ISSUER,
-        client_id="client123",
-        client_secret_env_var="STAC_SA_SECRET",
+def _client_credentials_source(client_id="client123", **kwargs) -> dict:
+    return {
+        "type": "oidc_client_credentials",
+        "oidc_issuer": OIDC_ISSUER,
+        "client_id": client_id,
+        "client_secret_env_var": "STAC_TEST_SECRET",
         **kwargs,
-    )
+    }
+
+
+def _client_credentials_provider(**kwargs) -> ClientCredentialsAccessTokenProvider:
+    source = _client_credentials_source(**kwargs)
+    del source["type"]
+    return ClientCredentialsAccessTokenProvider(**source)
 
 
 class FakeClock:
@@ -71,44 +72,11 @@ class FakeClock:
         return self.now
 
 
-class TestStacApiServiceAccountConfig:
-    def test_invalid_url_prefix(self):
-        with pytest.raises(ValueError, match="must include protocol and host"):
-            _service_account(url_prefixes=["stac.test/"])
-
-    @pytest.mark.parametrize(
-        "secret_kwargs",
-        [{}, {"client_secret_env_var": "STAC_SA_SECRET", "client_secret_file": "/path/to/secret"}],
-    )
-    def test_exactly_one_secret_source(self, secret_kwargs):
-        with pytest.raises(ValueError, match="exactly one of"):
-            StacApiServiceAccountConfig(
-                id="sa1", url_prefixes=["https://stac.test/"], oidc_issuer=OIDC_ISSUER, client_id="c", **secret_kwargs
-            )
-
-    def test_client_secret_from_file(self, tmp_path):
-        path = tmp_path / "secret.txt"
-        path.write_text("s3cr3t\n")
-        sa = StacApiServiceAccountConfig(
-            id="sa1",
-            url_prefixes=["https://stac.test/"],
-            oidc_issuer=OIDC_ISSUER,
-            client_id="c",
-            client_secret_file=path,
-        )
-        assert sa.get_client_secret() == "s3cr3t"
-
-    def test_duplicate_ids(self):
-        with pytest.raises(ValueError, match="Duplicate STAC API service account ids"):
-            with gps_config_overrides(stac_api_service_accounts=[_service_account(), _service_account()]):
-                pass
-
-
 class TestClientCredentialsAccessTokenProvider:
     @responses.activate
     def test_caching_and_refresh(self, oidc_mock):
         clock = FakeClock()
-        provider = ClientCredentialsAccessTokenProvider(_service_account(min_remaining_lifetime=3600), clock=clock)
+        provider = _client_credentials_provider(min_remaining_lifetime=3600, clock=clock)
         assert provider.get_access_token() == "t0k3n0"
         clock.now += 3599
         assert provider.get_access_token() == "t0k3n0"
@@ -122,7 +90,7 @@ class TestClientCredentialsAccessTokenProvider:
     def test_refresh_not_more_often_than_half_lifetime(self, oidc_mock):
         clock = FakeClock()
         # Minimum remaining lifetime larger than actual token lifetime (2 hours)
-        provider = ClientCredentialsAccessTokenProvider(_service_account(min_remaining_lifetime=3 * 3600), clock=clock)
+        provider = _client_credentials_provider(min_remaining_lifetime=3 * 3600, clock=clock)
         assert provider.get_access_token() == "t0k3n0"
         clock.now += 3599
         assert provider.get_access_token() == "t0k3n0"
@@ -130,12 +98,13 @@ class TestClientCredentialsAccessTokenProvider:
         assert provider.get_access_token() == "t0k3n1"
 
     @responses.activate
-    def test_fail_open_with_backoff(self, caplog):
+    def test_fail_open_with_backoff(self, caplog, monkeypatch):
+        monkeypatch.setenv("STAC_TEST_SECRET", "s3cr3t")
         responses.get(f"{OIDC_ISSUER}/.well-known/openid-configuration", status=500)
         clock = FakeClock()
-        provider = ClientCredentialsAccessTokenProvider(_service_account(failure_backoff=60), clock=clock)
+        provider = _client_credentials_provider(failure_backoff=60, clock=clock)
         assert provider.get_access_token() is None
-        assert "Failed to get access token for STAC API service account 'sa1'" in caplog.text
+        assert "Failed to get access token for 'client123@https://oidc.test'" in caplog.text
         assert len(responses.calls) == 1
         clock.now += 59
         assert provider.get_access_token() is None
@@ -144,10 +113,15 @@ class TestClientCredentialsAccessTokenProvider:
         assert provider.get_access_token() is None
         assert len(responses.calls) == 2
 
+    def test_missing_secret_env_var(self, caplog):
+        provider = _client_credentials_provider(client_secret_env_var="STAC_TEST_SECRET_NOPE")
+        assert provider.get_access_token() is None
+        assert "Env var 'STAC_TEST_SECRET_NOPE' not set" in caplog.text
+
     @responses.activate
     def test_report_rejected(self, oidc_mock):
         clock = FakeClock()
-        provider = ClientCredentialsAccessTokenProvider(_service_account(failure_backoff=60), clock=clock)
+        provider = _client_credentials_provider(failure_backoff=60, clock=clock)
         assert provider.get_access_token() == "t0k3n0"
         # Rejection of an older token is ignored
         provider.report_rejected("old-t0k3n")
@@ -156,6 +130,16 @@ class TestClientCredentialsAccessTokenProvider:
         assert provider.get_access_token() is None
         clock.now += 61
         assert provider.get_access_token() == "t0k3n1"
+
+    @pytest.mark.parametrize(
+        ["kwargs", "expected"],
+        [
+            ({}, "client123@https://oidc.test"),
+            ({"scopes": ["b", "a"]}, "client123@https://oidc.test#a b"),
+        ],
+    )
+    def test_key(self, kwargs, expected):
+        assert _client_credentials_provider(**kwargs).key == expected
 
 
 class TestStaticAccessTokenProvider:
@@ -171,23 +155,80 @@ class TestStaticAccessTokenProvider:
 class TestBearerTokenHeaders:
     def test_get_headers(self):
         headers = BearerTokenHeaders(
-            {
-                "sa1": (UrlPrefixMatcher(["https://stac.test/"]), StaticAccessTokenProvider("t0k3n1")),
-                "sa2": (UrlPrefixMatcher(["https://stac2.test/v1/"]), StaticAccessTokenProvider("t0k3n2")),
-            }
+            [
+                (UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n1")]),
+                (UrlPrefixMatcher(["https://stac2.test/v1/"]), [StaticAccessTokenProvider("t0k3n2")]),
+            ]
         )
         assert headers.get_headers("https://stac.test/collections") == {"Authorization": "Bearer t0k3n1"}
         assert headers.get_headers("https://stac2.test/v1/search") == {"Authorization": "Bearer t0k3n2"}
         assert headers.get_headers("https://stac2.test/v2/search") == {}
         assert headers.get_headers("https://stac.test.evil.test/") == {}
-        assert headers.get_access_tokens() == {"sa1": "t0k3n1", "sa2": "t0k3n2"}
+
+    def test_fallback_chain(self):
+        first = StaticAccessTokenProvider("t0k3n1")
+        second = StaticAccessTokenProvider("t0k3n2")
+        headers = BearerTokenHeaders([(UrlPrefixMatcher(["https://stac.test/"]), [first, second])])
+        assert headers.get_headers("https://stac.test/") == {"Authorization": "Bearer t0k3n1"}
+        headers.report_rejected("https://stac.test/", "t0k3n1")
+        assert headers.get_headers("https://stac.test/") == {"Authorization": "Bearer t0k3n2"}
+        headers.report_rejected("https://stac.test/", "t0k3n2")
+        assert headers.get_headers("https://stac.test/") == {}
+
+    @responses.activate
+    def test_from_config(self, oidc_mock):
+        headers = BearerTokenHeaders.from_config(
+            [
+                {"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]},
+                {"url_prefixes": ["https://stac2.test/"], "access_token_sources": [_client_credentials_source()]},
+                {
+                    "url_prefixes": ["https://stac3.test/"],
+                    "access_token_sources": [_client_credentials_source(client_id="other")],
+                },
+            ]
+        )
+        assert headers.get_headers("https://stac.test/search") == {"Authorization": "Bearer t0k3n0"}
+        # Same client: same provider (token cache)
+        assert headers.get_headers("https://stac2.test/search") == {"Authorization": "Bearer t0k3n0"}
+        assert headers.get_headers("https://stac3.test/search") == {"Authorization": "Bearer t0k3n1"}
+        assert headers.get_headers("https://other.test/search") == {}
+        assert headers.get_client_credentials_access_tokens() == {
+            "client123@https://oidc.test": "t0k3n0",
+            "other@https://oidc.test": "t0k3n1",
+        }
+
+    def test_from_config_invalid(self, caplog):
+        headers = BearerTokenHeaders.from_config(
+            [
+                {"url_prefixes": ["stac.test/"], "access_token_sources": []},
+                {"access_token_sources": []},
+                {
+                    "url_prefixes": ["https://stac.test/"],
+                    "access_token_sources": [
+                        {"type": "user_access_token"},
+                        {"type": "oidc_client_credentials", "client_id": "client123"},
+                        _client_credentials_source(),
+                    ],
+                },
+            ]
+        )
+        assert "Skipping invalid `stac_api_auth` rule 0: ValueError(" in caplog.text
+        assert "Skipping invalid `stac_api_auth` rule 1: KeyError('url_prefixes')" in caplog.text
+        assert (
+            "Skipping invalid `stac_api_auth` rule 2 source 0: ValueError(\"Unsupported type 'user_access_token'\")"
+            in caplog.text
+        )
+        assert "Skipping invalid `stac_api_auth` rule 2 source 1: TypeError(" in caplog.text
+        assert "source 2" not in caplog.text
+        [(_, providers)] = headers._rules
+        assert [type(p) for p in providers] == [ClientCredentialsAccessTokenProvider]
 
 
 class TestRequestsBearerTokenAuth:
     @pytest.fixture(autouse=True)
     def auth_headers(self):
-        set_stac_api_auth_headers(
-            BearerTokenHeaders({"sa1": (UrlPrefixMatcher(["https://stac.test/"]), StaticAccessTokenProvider("t0k3n"))})
+        stac_api_auth.set_headers(
+            BearerTokenHeaders([(UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n")])])
         )
 
     @responses.activate
@@ -262,44 +303,53 @@ class TestRequestsBearerTokenAuth:
         assert session.auth == ("john", "j0hn")
 
 
-class TestProcessWideAuthHeaders:
+class TestStacApiAuth:
     def test_default_none(self):
-        assert get_stac_api_auth_headers() is None
-        assert get_batch_job_access_tokens_snapshot() == "{}"
+        assert stac_api_auth.get_headers() is None
+        assert stac_api_auth.get_requests_auth() is None
+        assert stac_api_auth.get_batch_job_access_tokens_snapshot() == "{}"
 
     @responses.activate
     def test_from_config(self, oidc_mock):
-        with gps_config_overrides(stac_api_service_accounts=[_service_account()]):
-            headers = get_stac_api_auth_headers()
+        config = [{"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]}]
+        with gps_config_overrides(stac_api_auth=config):
+            headers = stac_api_auth.get_headers()
             assert headers.get_headers("https://stac.test/search") == {"Authorization": "Bearer t0k3n0"}
-            assert get_stac_api_auth_headers() is headers
+            assert stac_api_auth.get_headers() is headers
 
     @responses.activate
     def test_batch_job_relay(self, oidc_mock, monkeypatch):
-        service_accounts = [
-            _service_account(id="sa1", url_prefixes=["https://stac.test/"]),
-            _service_account(id="sa2", url_prefixes=["https://stac2.test/"]),
+        config = [
+            {"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]},
+            {
+                "url_prefixes": ["https://stac2.test/"],
+                "access_token_sources": [_client_credentials_source(client_id="other")],
+            },
         ]
-        with gps_config_overrides(stac_api_service_accounts=service_accounts):
+        with gps_config_overrides(stac_api_auth=config):
             # Web app side
-            snapshot = get_batch_job_access_tokens_snapshot()
-            assert json.loads(snapshot) == {"sa1": "t0k3n0", "sa2": "t0k3n1"}
+            snapshot = stac_api_auth.get_batch_job_access_tokens_snapshot()
+            assert json.loads(snapshot) == {
+                "client123@https://oidc.test": "t0k3n0",
+                "other@https://oidc.test": "t0k3n1",
+            }
 
             # Batch job side: no access to client secret
-            monkeypatch.delenv("STAC_SA_SECRET")
-            monkeypatch.setattr(openeogeotrellis.integrations.stac_auth, "_process_auth_headers_initialized", False)
-            setup_batch_job_stac_api_auth(base64.b64encode(snapshot.encode("utf8")).decode("ascii"))
-            headers = get_stac_api_auth_headers()
+            monkeypatch.delenv("STAC_TEST_SECRET")
+            stac_api_auth.reset()
+            stac_api_auth.setup_batch_job(base64.b64encode(snapshot.encode("utf8")).decode("ascii"))
+            headers = stac_api_auth.get_headers()
             assert headers.get_headers("https://stac.test/search") == {"Authorization": "Bearer t0k3n0"}
             assert headers.get_headers("https://stac2.test/search") == {"Authorization": "Bearer t0k3n1"}
             assert len(oidc_mock) == 2
 
     @pytest.mark.parametrize("encoded", [None, "", "e30=", "nonsense"])
     def test_batch_job_relay_missing(self, encoded):
-        with gps_config_overrides(stac_api_service_accounts=[_service_account()]):
-            setup_batch_job_stac_api_auth(encoded)
-            # Explicitly set up as "no auth" (no attempt to use client credentials in batch job)
-            assert get_stac_api_auth_headers() is None
+        config = [{"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]}]
+        with gps_config_overrides(stac_api_auth=config):
+            stac_api_auth.setup_batch_job(encoded)
+            # Explicitly set up without tokens (no attempt to use client credentials in batch job)
+            assert stac_api_auth.get_headers().get_headers("https://stac.test/search") == {}
 
 
 class TestRedactAuthorizationLogFilter:
@@ -325,8 +375,8 @@ class TestRedactAuthorizationLogFilter:
     )
     @responses.activate
     def test_pystac_client_stac_api_io(self, caplog, stac_io_factory):
-        set_stac_api_auth_headers(
-            BearerTokenHeaders({"sa1": (UrlPrefixMatcher(["https://stac.test/"]), StaticAccessTokenProvider("t0k3n"))})
+        stac_api_auth.set_headers(
+            BearerTokenHeaders([(UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n")])])
         )
         caplog.set_level(logging.DEBUG)
         responses.get("https://stac.test/collections/c1/items", json={"features": []})

@@ -19,10 +19,6 @@ from openeogeotrellis import get_backend_version
 from openeogeotrellis.config.job_option_tuning import JobOptionTuner, validate_disjoint_tuners
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.config.integrations.calrissian_config import CalrissianConfig
-from openeogeotrellis.config.integrations.stac_api_service_account import (
-    StacApiServiceAccountConfig,
-    validate_unique_service_account_ids,
-)
 
 from openeogeotrellis.integrations.credit_check import CreditCheck, AlwaysAllowCreditCheck
 
@@ -479,12 +475,18 @@ class GpsBackendConfig(OpenEoBackendConfig):
     load_stac_deduplicate_items_default: Union[bool, dict] = False
 
     """
-    Service accounts whose access token should be sent along with requests to certain STAC APIs
-    (e.g. for throttling purposes), see `StacApiServiceAccountConfig`.
+    Authentication (access token) to send along with requests to certain STAC APIs (e.g. for throttling purposes):
+    list of rules (dicts) with URL prefixes and a fallback chain of access token sources, e.g.
+        [{
+            "url_prefixes": ["https://stac.test/"],
+            "access_token_sources": [{
+                "type": "oidc_client_credentials",
+                "oidc_issuer": "https://oidc.test", "client_id": "openeo", "client_secret_env_var": "STAC_TEST_SECRET",
+            }],
+        }]
+    See `openeogeotrellis.integrations.stac_auth.BearerTokenHeaders.from_config` for details.
     """
-    stac_api_service_accounts: List[StacApiServiceAccountConfig] = attrs.field(
-        factory=list, validator=validate_unique_service_account_ids
-    )
+    stac_api_auth: List[dict] = attrs.Factory(list)
 
     # Default sar_backscatter `implementation_version` option: "1", "2" or "3"
     sar_backscatter_default_implementation_version: str = attrs.field(
