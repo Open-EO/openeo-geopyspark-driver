@@ -331,7 +331,7 @@ class GpsBackendConfig(OpenEoBackendConfig):
     Timeout (in seconds) for determining automatic job options (dry run and input pixel estimation)
     during the (synchronous) start job request. On timeout, no job options are tuned.
     """
-    job_option_tuning_timeout: float = 5.0
+    job_option_tuning_timeout: float = 30.0
 
     default_driver_memory: str = "8G"
 
