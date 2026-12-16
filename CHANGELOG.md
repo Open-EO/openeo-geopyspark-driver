@@ -27,6 +27,7 @@ without compromising stable operations.
 - `scripts/batch_job_log4j2.xml`: log `org.apache.parquet` at `warn`, as its per-row `debug` logging made writing Parquet 4–5x slower. ([openeo-geotrellis-extensions#1012](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1012))
 - `save_result`: by default, include process graph node ID in output file names of type `GTiff`, `netCDF` and `Zarr`. This breaking change only applies to STAC 1.1 job results and `filename_prefix` can still be used to override it. ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
 - `job_tracker_v2`: log the final Spark application error message at INFO instead of ERROR level.
+- Advertise the `filename_prefix` option for Zarr output. ([#2070](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2070))
 
 ## 0.74.0
 

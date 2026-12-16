@@ -62,6 +62,11 @@ class TestCapabilities:
         assert "netCDF" in formats["output"]
         assert "Parquet" in formats["output"]
         assert "description" in deep_get(formats, "output", "PNG", "parameters", "colormap")
+        assert deep_get(formats, "output", "Zarr", "parameters", "filename_prefix") == {
+            "type": "string",
+            "description": "Specifies the filename prefix of the Zarr output.",
+            "default": None,
+        }
 
     @pytest.mark.parametrize(
         ["path", "expected"],
