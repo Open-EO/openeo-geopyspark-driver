@@ -475,18 +475,10 @@ class GpsBackendConfig(OpenEoBackendConfig):
     load_stac_deduplicate_items_default: Union[bool, dict] = False
 
     """
-    Authentication (access token) to send along with requests to certain STAC APIs (e.g. for throttling purposes):
-    list of rules (dicts) with URL prefixes and a fallback chain of access token sources, e.g.
-        [{
-            "url_prefixes": ["https://stac.test/"],
-            "access_token_sources": [{
-                "type": "oidc_client_credentials",
-                "oidc_issuer": "https://oidc.test", "client_id": "openeo", "client_secret_env_var": "STAC_TEST_SECRET",
-            }],
-        }]
-    See `openeogeotrellis.integrations.stac_auth.BearerTokenHeaders.from_config` for details.
+    Access token handling of requests to certain STAC APIs (e.g. for throttling purposes):
+    list of rules (dicts), see `openeogeotrellis.integrations.stac_auth.BearerTokenHeaders.from_config` for the format.
     """
-    stac_api_auth: List[dict] = attrs.Factory(list)
+    stac_request_auth_handling: List[dict] = attrs.Factory(list)
 
     # Default sar_backscatter `implementation_version` option: "1", "2" or "3"
     sar_backscatter_default_implementation_version: str = attrs.field(
