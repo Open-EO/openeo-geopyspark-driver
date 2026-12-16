@@ -600,7 +600,7 @@ class _BandMetadataCollector:
         """Register band metadata by name (add to existing, or create new entry)"""
         metadata = self.get_by_name(name=name, auto_create=True)
         # TODO: check for overwrites?
-        metadata.update(kwargs)
+        metadata.update({k: v for k, v in kwargs.items() if v is not None})
 
     def get_band_names(self) -> List[str]:
         return [b["name"] for b in self._collected_band_metadata]
@@ -630,7 +630,22 @@ class _BandMetadataCollector:
 
         if "bands" in metadata:
             for band in metadata["bands"]:
-                self.register(name=band["name"], description=band.get("description"))
+                self.register(
+                    name=band["name"],
+                    description=band.get("description"),
+                    # Plain "common_name" is non-standard under top-level "bands",
+                    # but CDSE MODIS STAC collections (e.g. modis-aqua-myd09a1) emit it.
+                    eo_common_name=band.get("eo:common_name") or band.get("common_name"),
+                    eo_center_wavelength=band.get("eo:center_wavelength"),
+                    eo_full_width_half_max=band.get("eo:full_width_half_max"),
+                    gsd=band.get("gsd"),
+                    raster_offset=band.get("raster:offset"),
+                    raster_scale=band.get("raster:scale"),
+                    data_type=band.get("data_type"),
+                    nodata=band.get("nodata"),
+                    unit=band.get("unit"),
+                    classification_classes=band.get("classification:classes"),
+                )
 
         if "summaries" in metadata:
             if "bands" in metadata["summaries"]:
@@ -667,7 +682,7 @@ class _BandMetadataCollector:
                             description=band.get("description"),
                             raster_scale=band.get("raster:scale") or asset.get("raster:scale"),
                             raster_offset=band.get("raster:offset") or asset.get("raster:offset"),
-                            data_type=band.get("data_ype") or asset.get("data_type"),
+                            data_type=band.get("data_type") or asset.get("data_type"),
                             nodata=band.get("nodata") or asset.get("nodata"),
                             classification_classes=band.get("classification:classes"),
                         )
@@ -679,10 +694,10 @@ class _BandMetadataCollector:
                         self.register(name=b)
 
         # Set GSD from summaries (if not set already)
-        if "summaries" in metadata and "gsd" in metadata["summaries"] and len(metadata["summaries"]["gsd"]) == 1:
+        if "summaries" in metadata and "gsd" in metadata["summaries"] and len(set(metadata["summaries"]["gsd"])) == 1:
             gsd = metadata["summaries"]["gsd"][0]
             for name in self.get_band_names():
-                if "gsd" not in self.get_by_name(name=name, auto_create=False):
+                if self.get_by_name(name=name, auto_create=False).get("gsd") is None:
                     self.register(name=name, gsd=gsd)
 
         return self

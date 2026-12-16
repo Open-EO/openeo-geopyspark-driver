@@ -369,6 +369,39 @@ class TestExtractBandMetadata:
             BandMetadata(name="green", description="A frog"),
         ]
 
+    def test_toplevel_bands_stac11_modis(self):
+        """Top-level STAC 1.1 bands (e.g. CDSE MODIS collections) preserve common_name and inherit summaries.gsd."""
+        metadata = {
+            "stac_version": "1.1.0",
+            "bands": [
+                {"name": "sur_refl_b01", "common_name": "red", "description": "Surface_reflectance_for_band_1"},
+                {"name": "sur_refl_b02", "eo:common_name": "nir", "description": "Surface_reflectance_for_band_2"},
+                {"name": "sur_refl_qc_500m", "description": "Quality flags", "data_type": "uint32", "nodata": 0},
+            ],
+            "summaries": {"gsd": [500, 500.0]},
+        }
+        assert extract_band_metadata_list(metadata).as_list() == [
+            BandMetadata(
+                name="sur_refl_b01",
+                eo_common_name="red",
+                description="Surface_reflectance_for_band_1",
+                gsd=500,
+            ),
+            BandMetadata(
+                name="sur_refl_b02",
+                eo_common_name="nir",
+                description="Surface_reflectance_for_band_2",
+                gsd=500,
+            ),
+            BandMetadata(
+                name="sur_refl_qc_500m",
+                description="Quality flags",
+                data_type="uint32",
+                nodata=0,
+                gsd=500,
+            ),
+        ]
+
     def test_clms_lcm_global(self):
         """Use case clms_lcm_global_10m_yearly_v1_cog"""
         metadata = {
