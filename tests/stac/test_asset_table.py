@@ -122,6 +122,26 @@ class TestResolutionTracker:
         ),
         (
             {},
+            "https://stac.opensearch.dataspace.copernicus.eu/v1/collections/sentinel-2-l2a",
+            PixelValueScalingMode.S2_REFLECTANCE_SCALED_OFFSET,
+        ),
+        (
+            {},
+            "https://stac.old.dataspace.copernicus.eu/v1/collections/sentinel-2-l1c",
+            PixelValueScalingMode.S2_REFLECTANCE_SCALED_OFFSET,
+        ),
+        (
+            {},
+            "https://stac.dataspace.copernicus.eu.evil.test/v1/collections/sentinel-2-l2a",
+            PixelValueScalingMode.NO_SCALING,
+        ),
+        (
+            {},
+            "https://stac.opensearch.dataspace.copernicus.eu/v1/collections/sentinel-1-grd",
+            PixelValueScalingMode.NO_SCALING,
+        ),
+        (
+            {},
             "https://stac.terrascope.be/collections/terrascope-s2-toc-v2",
             PixelValueScalingMode.S2_REFLECTANCE_SCALED_OFFSET,
         ),
