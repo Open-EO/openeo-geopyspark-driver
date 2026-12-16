@@ -194,7 +194,7 @@ Points of attention for A:
     removes the `Authorization` header, resends it with `r.connection.send(prep, **kwargs)`
     and appends the original response to `history`.
     Only one retry: the retried request has no token, so no loop.
-  - Report the rejection back to the HTTP library agnostic core (e.g. `BearerTokenHeaders.report_rejected(url)`),
+  - Report the rejection back to the HTTP library agnostic core (e.g. `BearerTokenHeaders.handle_rejected_token(url)`),
     so subsequent requests don't waste a round trip on a known bad token:
     - batch job: stop sending that service account's token for the rest of the job.
     - web app: invalidate the cached token (`invalidate_cache()`), so a later request fetches a fresh one
@@ -216,7 +216,7 @@ Points of attention for A:
    (replacing `UserAccessTokenHeaders`), with tests (header only on allow-listed URLs,
    right token per service account, refresh, fail open on token fetch failure).
 3. Rejected token fallback in `_RequestsAuthAdapter` (retry once without token on 401/403)
-   and `report_rejected` in `BearerTokenHeaders`/token providers.
+   and `handle_rejected_token` in `BearerTokenHeaders`/token providers.
    Tests: with `responses`/`requests_mock` returning 403 for requests with `Authorization` header:
    for both `ResilientStacIO` and `LoggingStacApiIO`, the anonymous retry succeeds,
    and subsequent requests (batch job) don't send the token anymore.
@@ -247,7 +247,7 @@ Deviations from the design above, to keep the (hot-patch) diff contained
 - No `ClientCredentialsAccessTokenHelper` (openeo-python-driver), but an own cache in
   `ClientCredentialsAccessTokenProvider` (on top of the openeo client's `OidcClientCredentialsAuthenticator`),
   with locking, expiry tracking, refresh at `min_remaining_lifetime` (but not before half the lifetime)
-  and back-off (`failure_backoff`). No openeo-python-driver change needed.
+  and cooldown (`refresh_cooldown`). No openeo-python-driver change needed.
 - Process-wide state encapsulated in class `StacApiAuth` (single instance `stac_api_auth`).
 - No `auth_headers` parameters/plumbing: `ResilientStacIO` and `LoggingStacApiIO` set
   `session.auth` (`RequestsBearerTokenAuth`) from `stac_api_auth`, unless the session already has auth.

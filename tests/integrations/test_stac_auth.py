@@ -98,11 +98,11 @@ class TestClientCredentialsAccessTokenProvider:
         assert provider.get_access_token() == "t0k3n1"
 
     @responses.activate
-    def test_fail_open_with_backoff(self, caplog, monkeypatch):
+    def test_fail_open_with_cooldown(self, caplog, monkeypatch):
         monkeypatch.setenv("STAC_TEST_SECRET", "s3cr3t")
         responses.get(f"{OIDC_ISSUER}/.well-known/openid-configuration", status=500)
         clock = FakeClock()
-        provider = _client_credentials_provider(failure_backoff=60, clock=clock)
+        provider = _client_credentials_provider(refresh_cooldown=60, clock=clock)
         assert provider.get_access_token() is None
         assert "Failed to get access token for 'client123@https://oidc.test'" in caplog.text
         assert len(responses.calls) == 1
@@ -119,14 +119,14 @@ class TestClientCredentialsAccessTokenProvider:
         assert "Env var 'STAC_TEST_SECRET_NOPE' not set" in caplog.text
 
     @responses.activate
-    def test_report_rejected(self, oidc_mock):
+    def test_handle_rejected_token(self, oidc_mock):
         clock = FakeClock()
-        provider = _client_credentials_provider(failure_backoff=60, clock=clock)
+        provider = _client_credentials_provider(refresh_cooldown=60, clock=clock)
         assert provider.get_access_token() == "t0k3n0"
         # Rejection of an older token is ignored
-        provider.report_rejected("old-t0k3n")
+        provider.handle_rejected_token("old-t0k3n")
         assert provider.get_access_token() == "t0k3n0"
-        provider.report_rejected("t0k3n0")
+        provider.handle_rejected_token("t0k3n0")
         assert provider.get_access_token() is None
         clock.now += 61
         assert provider.get_access_token() == "t0k3n1"
@@ -143,12 +143,12 @@ class TestClientCredentialsAccessTokenProvider:
 
 
 class TestStaticAccessTokenProvider:
-    def test_report_rejected(self):
+    def test_handle_rejected_token(self):
         provider = StaticAccessTokenProvider("t0k3n")
         assert provider.get_access_token() == "t0k3n"
-        provider.report_rejected("other")
+        provider.handle_rejected_token("other")
         assert provider.get_access_token() == "t0k3n"
-        provider.report_rejected("t0k3n")
+        provider.handle_rejected_token("t0k3n")
         assert provider.get_access_token() is None
 
 
@@ -170,9 +170,9 @@ class TestBearerTokenHeaders:
         second = StaticAccessTokenProvider("t0k3n2")
         headers = BearerTokenHeaders([(UrlPrefixMatcher(["https://stac.test/"]), [first, second])])
         assert headers.get_headers("https://stac.test/") == {"Authorization": "Bearer t0k3n1"}
-        headers.report_rejected("https://stac.test/", "t0k3n1")
+        headers.handle_rejected_token("https://stac.test/", "t0k3n1")
         assert headers.get_headers("https://stac.test/") == {"Authorization": "Bearer t0k3n2"}
-        headers.report_rejected("https://stac.test/", "t0k3n2")
+        headers.handle_rejected_token("https://stac.test/", "t0k3n2")
         assert headers.get_headers("https://stac.test/") == {}
 
     @responses.activate

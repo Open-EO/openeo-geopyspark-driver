@@ -20,7 +20,7 @@ import os
 import re
 import threading
 import time
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 import requests
 import requests.auth
@@ -38,8 +38,15 @@ class AccessTokenProvider(metaclass=abc.ABCMeta):
         """Get access token, or `None` when not available (fail open: do the request without token)."""
         ...
 
-    def report_rejected(self, access_token: str) -> None:
-        """Report that the given access token was rejected (e.g. 401/403 response)."""
+    def handle_rejected_token(self, access_token: str) -> None:
+        """
+        Handle the rejection of an access token (e.g. 401/403 response),
+        for example by no longer providing it.
+
+        Note: the rejected token is not necessarily one of this provider's tokens
+        (e.g. all providers of a fallback chain are informed about each rejection),
+        so implementations should ignore tokens they don't know.
+        """
         pass
 
 
@@ -55,15 +62,21 @@ class StaticAccessTokenProvider(AccessTokenProvider):
     def get_access_token(self) -> Optional[str]:
         return self._access_token
 
-    def report_rejected(self, access_token: str) -> None:
+    def handle_rejected_token(self, access_token: str) -> None:
         if access_token == self._access_token:
             self._access_token = None
+
+
+class _CachedAccessToken(NamedTuple):
+    access_token: str
+    expires_at: float
 
 
 class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
     """
     Get access token with the OIDC client credentials flow (e.g. of a service account), with caching and refresh.
-    Fails open: failures are logged (no exception), followed by a back-off period without new attempts.
+    Fails open: failures are logged (no exception),
+    followed by a cooldown period without new refresh attempts.
     """
 
     # Cache time to live of access tokens without known lifetime.
@@ -77,7 +90,7 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
         client_secret_env_var: str,
         scopes: Optional[List[str]] = None,
         min_remaining_lifetime: float = 60 * 60,
-        failure_backoff: float = 5 * 60,
+        refresh_cooldown: float = 5 * 60,
         clock: Callable[[], float] = time.time,
     ):
         """
@@ -86,22 +99,23 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
             it is refreshed when it would expire sooner than that
             (but not more often than at half of its lifetime).
             This also is the lifetime guarantee of the token snapshot passed to batch jobs.
-        :param failure_backoff: back-off time (in seconds) after failing to get an access token
-            (or getting it rejected).
+        :param refresh_cooldown: time (in seconds) after failing to get an access token
+            (or getting it rejected) during which no new attempts are made.
         """
         self._oidc_issuer = oidc_issuer
         self._client_id = client_id
         self._client_secret_env_var = client_secret_env_var
         self._scopes = scopes
         self._min_remaining_lifetime = min_remaining_lifetime
-        self._failure_backoff = failure_backoff
+        self._refresh_cooldown = refresh_cooldown
         self._clock = clock
         self._lock = threading.Lock()
         self._authenticator: Optional[OidcClientCredentialsAuthenticator] = None
-        self._access_token: Optional[str] = None
-        self._expires_at: float = 0
+        self._cached: Optional[_CachedAccessToken] = None
+        # Time to proactively get a new token, well before the cached one expires.
         self._refresh_at: float = 0
-        self._backoff_until: float = 0
+        # No refresh attempts before this time (after a failure or rejection).
+        self._refresh_cooldown_until: float = 0
 
     @staticmethod
     def get_key(*, oidc_issuer: str, client_id: str, scopes: Optional[List[str]] = None, **kwargs) -> str:
@@ -129,40 +143,45 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
             self._authenticator = OidcClientCredentialsAuthenticator(client_info=client_info)
         return self._authenticator
 
-    def _get_valid_cached_token(self, now: float) -> Optional[str]:
-        return self._access_token if now < self._expires_at else None
+    def _get_unexpired_cached_token(self, now: float) -> Optional[str]:
+        return self._cached.access_token if self._cached and now < self._cached.expires_at else None
 
     def get_access_token(self) -> Optional[str]:
         with self._lock:
             now = self._clock()
-            if self._access_token and now < self._refresh_at:
-                return self._access_token
-            if now < self._backoff_until:
-                return self._get_valid_cached_token(now)
+            # Cached token, and not yet time to refresh: use as is.
+            if self._cached and now < self._refresh_at:
+                return self._cached.access_token
+            # Time to refresh, but in cooldown: no attempt, use cached token as long as it's not expired.
+            if now < self._refresh_cooldown_until:
+                return self._get_unexpired_cached_token(now)
             try:
                 _log.debug(f"Getting access token for {self.key!r}")
                 result = self._get_authenticator().get_tokens()
             except Exception as e:
+                # Fail open: start cooldown, and use cached token as long as it's not expired.
                 _log.warning(f"Failed to get access token for {self.key!r}: {e!r}")
-                self._backoff_until = now + self._failure_backoff
-                return self._get_valid_cached_token(now)
+                self._refresh_cooldown_until = now + self._refresh_cooldown
+                return self._get_unexpired_cached_token(now)
 
-            self._access_token = result.access_token
             if result.expires_in:
-                self._expires_at = now + result.expires_in
+                self._cached = _CachedAccessToken(access_token=result.access_token, expires_at=now + result.expires_in)
                 # Refresh in time to guarantee a minimum remaining lifetime (e.g. for batch job snapshots),
                 # but not more often than at half of the lifetime.
                 self._refresh_at = now + max(result.expires_in - self._min_remaining_lifetime, result.expires_in / 2)
             else:
-                self._expires_at = self._refresh_at = now + self._DEFAULT_TTL
-            return self._access_token
+                # Unknown lifetime: assume a short one.
+                self._cached = _CachedAccessToken(access_token=result.access_token, expires_at=now + self._DEFAULT_TTL)
+                self._refresh_at = self._cached.expires_at
+            return self._cached.access_token
 
-    def report_rejected(self, access_token: str) -> None:
+    def handle_rejected_token(self, access_token: str) -> None:
         with self._lock:
-            if access_token == self._access_token:
-                self._access_token = None
-                self._expires_at = self._refresh_at = 0
-                self._backoff_until = self._clock() + self._failure_backoff
+            if self._cached and access_token == self._cached.access_token:
+                # Drop the token, and avoid immediate refresh (rejection might be systematic).
+                self._cached = None
+                self._refresh_at = 0
+                self._refresh_cooldown_until = self._clock() + self._refresh_cooldown
 
 
 # Supported `type`s of access token sources in the `stac_api_auth` config.
@@ -204,7 +223,7 @@ class BearerTokenHeaders:
                             # Optional: see `ClientCredentialsAccessTokenProvider` for details
                             "scopes": ["openid"],
                             "min_remaining_lifetime": 3600,
-                            "failure_backoff": 300,
+                            "refresh_cooldown": 300,
                         },
                     ],
                 },
@@ -267,9 +286,13 @@ class BearerTokenHeaders:
                 return {"Authorization": f"Bearer {access_token}"}
         return {}
 
-    def report_rejected(self, url: str, access_token: str) -> None:
+    def handle_rejected_token(self, url: str, access_token: str) -> None:
+        """
+        Handle the rejection of an access token for the given URL:
+        pass it on to all providers of the matching rule (each provider ignores tokens it doesn't know).
+        """
         for provider in self._find_providers(url):
-            provider.report_rejected(access_token=access_token)
+            provider.handle_rejected_token(access_token=access_token)
 
     def get_client_credentials_access_tokens(self) -> Dict[str, str]:
         """
@@ -305,10 +328,10 @@ class RequestsBearerTokenAuth(requests.auth.AuthBase):
             headers = self._headers.get_headers(url=request.url)
             if headers:
                 request.headers.update(headers)
-                request.register_hook("response", self._handle_rejected)
+                request.register_hook("response", self._retry_without_token_if_rejected)
         return request
 
-    def _handle_rejected(self, response: requests.Response, **kwargs) -> requests.Response:
+    def _retry_without_token_if_rejected(self, response: requests.Response, **kwargs) -> requests.Response:
         # Same approach as `requests.auth.HTTPDigestAuth.handle_401`.
         if response.status_code not in self._REJECTED_STATUS_CODES:
             return response
@@ -316,7 +339,7 @@ class RequestsBearerTokenAuth(requests.auth.AuthBase):
         url = response.request.url
         authorization = response.request.headers.get("Authorization", "")
         _log.warning(f"Access token rejected for {url!r} (status {response.status_code}): retrying without token.")
-        self._headers.report_rejected(url=url, access_token=authorization.removeprefix("Bearer "))
+        self._headers.handle_rejected_token(url=url, access_token=authorization.removeprefix("Bearer "))
 
         # Consume content and release the original connection to allow the new request to reuse it.
         response.content
@@ -324,7 +347,7 @@ class RequestsBearerTokenAuth(requests.auth.AuthBase):
         retry = response.request.copy()
         del retry.headers["Authorization"]
         # Avoid handling the response of the retry again.
-        retry.deregister_hook("response", self._handle_rejected)
+        retry.deregister_hook("response", self._retry_without_token_if_rejected)
 
         retry_response = response.connection.send(retry, **kwargs)
         retry_response.history.append(response)
