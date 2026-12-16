@@ -296,6 +296,11 @@ def test_calculate_estimated_input_pixel_sentinel2_real_job(backend_implementati
 
 @pytest.mark.usefixtures("fake_stac_dimension_sizes")
 class TestSmallJobOptions:
+    @pytest.fixture(autouse=True)
+    def _stac_estimation(self):
+        with gps_config_overrides(job_option_tuning_input_pixel_estimation="stac"):
+            yield
+
     @staticmethod
     def _load_collection_graph(spatial_extent: dict, extra_nodes: int = 0) -> dict:
         process_graph = {

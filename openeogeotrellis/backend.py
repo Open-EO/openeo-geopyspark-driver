@@ -2517,6 +2517,8 @@ class GpsBatchJobs(backend.BatchJobs):
         deadline = time.monotonic() + timeout
 
         def estimate_input_pixel(env, source_constraints, stop_above=None):
+            if config.job_option_tuning_input_pixel_estimation == "legacy":
+                return GpsProcessing().calculate_estimated_input_pixel(env, source_constraints, strict=True)
             # The STAC requests also respect the overall deadline, so that a timed out thread ends soon as well.
             return GpsProcessing().estimate_input_pixel_from_stac(
                 env,

@@ -320,6 +320,14 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """Overall time budget (in seconds) for the STAC requests of a single STAC based size estimation."""
     stac_size_estimation_time_budget: float = 5.0
     """
+    Input pixel estimation used by job option tuning (e.g. small job detection):
+    - "legacy": heuristic estimate (`GpsProcessing.calculate_estimated_input_pixel`)
+    - "stac": STAC based estimate (`GpsProcessing.estimate_input_pixel_from_stac`)
+    """
+    job_option_tuning_input_pixel_estimation: str = attrs.field(
+        default="legacy", validator=attrs.validators.in_(["legacy", "stac"])
+    )
+    """
     Timeout (in seconds) for determining automatic job options (dry run and input pixel estimation)
     during the (synchronous) start job request. On timeout, no job options are tuned.
     """
