@@ -19,6 +19,10 @@ from openeogeotrellis import get_backend_version
 from openeogeotrellis.config.job_option_tuning import JobOptionTuner, validate_disjoint_tuners
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
 from openeogeotrellis.config.integrations.calrissian_config import CalrissianConfig
+from openeogeotrellis.config.integrations.stac_api_service_account import (
+    StacApiServiceAccountConfig,
+    validate_unique_service_account_ids,
+)
 
 from openeogeotrellis.integrations.credit_check import CreditCheck, AlwaysAllowCreditCheck
 
@@ -473,6 +477,14 @@ class GpsBackendConfig(OpenEoBackendConfig):
     read_results_metadata_file_retry_settings: dict = attrs.Factory(lambda: dict(tries=1))  # fail immediately
 
     load_stac_deduplicate_items_default: Union[bool, dict] = False
+
+    """
+    Service accounts whose access token should be sent along with requests to certain STAC APIs
+    (e.g. for throttling purposes), see `StacApiServiceAccountConfig`.
+    """
+    stac_api_service_accounts: List[StacApiServiceAccountConfig] = attrs.field(
+        factory=list, validator=validate_unique_service_account_ids
+    )
 
     # Default sar_backscatter `implementation_version` option: "1", "2" or "3"
     sar_backscatter_default_implementation_version: str = attrs.field(

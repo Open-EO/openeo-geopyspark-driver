@@ -46,6 +46,7 @@ from openeogeotrellis.integrations.gdal import localize_s3_asset
 from openeogeotrellis.integrations.hadoop import setup_kerberos_auth
 from openeogeotrellis.integrations.job_storage import get_job_storage
 from openeogeotrellis.integrations.s3proxy.s3_user_context import should_proxy_be_used
+from openeogeotrellis.integrations.stac_auth import setup_batch_job_stac_api_auth
 from openeogeotrellis.job_options import JobOptions
 from openeogeotrellis.job_results import finalize
 from openeogeotrellis.job_results.raster_metadata import get_abs_path_of_asset
@@ -194,6 +195,7 @@ def main(argv: List[str]) -> None:
             default_sentinel_hub_credentials = _get_sentinel_hub_credentials_from_spark_conf(sc.getConf())
             vault_token = _get_vault_token(sc.getConf())
             access_token = _get_access_token(sc.getConf())
+            setup_batch_job_stac_api_auth(sc.getConf().get("spark.openeo.stac_api_service_account_tokens"))
 
             if get_backend_config().setup_kerberos_auth:
                 setup_kerberos_auth(principal, key_tab)

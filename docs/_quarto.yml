@@ -52,5 +52,7 @@ website:
         contents:
             - href: configuration/container_images_and_udf_runtimes.md
               text: Images and UDF runtimes
+            - href: configuration/stac_api_service_accounts.md
+              text: STAC API service accounts
       - href: testing.md
         text: Testing
