@@ -13,72 +13,24 @@ import argparse
 import logging
 import json
 import os
-import shutil
 import subprocess
-import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import List, Sequence
+from typing import List
 
 logger = logging.getLogger("get-jars")
 
 ROOT_DIR = Path(__file__).parent.parent.absolute()
 DEFAULT_JAR_DIR = ROOT_DIR / "jars"
 JARS_SOURCE_FILE = ROOT_DIR / "scripts/jars.json"
-DOWNLOAD_TIMEOUT = 15
-
-# Hosts that failed to connect (e.g. VPN-only), to avoid waiting for a timeout again for each JAR.
-_unreachable_hosts = set()
 
 
-def jar_filename(url: str) -> str:
-    return url.split("/")[-1]
-
-
-def _download(url: str, target: Path):
-    """
-    Download URL to target, through a temporary file,
-    so that the target is only replaced after a complete and validated download.
-    """
-    tmp = target.with_name(f".{target.name}.part")
-    try:
-        # Timeout (on connect and each read, not the total download) to fail fast
-        # when a VPN-only host silently drops connections.
-        with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT) as response, tmp.open("wb") as f:
-            expected_size = response.headers.get("Content-Length")
-            shutil.copyfileobj(response, f)
-        actual_size = tmp.stat().st_size
-        if expected_size is not None and actual_size != int(expected_size):
-            raise OSError(f"Incomplete download of {url!r}: got {actual_size} bytes, expected {expected_size}")
-        os.replace(tmp, target)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
-
-
-def download_jar(jar_dir: Path, url: str, force: bool = False, fallback_urls: Sequence[str] = ()) -> Path:
-    """
-    Download JAR at given URL to JAR dir.
-    If that fails (e.g. VPN-only repository is unreachable), try the fallback URLs in order.
-    """
-    target = jar_dir / jar_filename(url)
+def download_jar(jar_dir: Path, url: str, force: bool = False) -> Path:
+    """Download JAR at given URL to JAR dir."""
+    target = jar_dir / (url.split("/")[-1])
     if not target.exists() or force:
-        urls = [url] + [u for u in fallback_urls if u != url]
-        # Try reachable hosts first, but keep unreachable ones as last resort.
-        urls = sorted(urls, key=lambda u: urllib.parse.urlparse(u).hostname in _unreachable_hosts)
-        for i, u in enumerate(urls):
-            logger.info(f"Downloading {u!r} to {target}")
-            try:
-                _download(u, target)
-                break
-            except (urllib.error.URLError, OSError) as e:
-                if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError):
-                    _unreachable_hosts.add(urllib.parse.urlparse(u).hostname)
-                if i + 1 < len(urls):
-                    logger.warning(f"Failed to download {u!r}: {e!r}. Trying fallback {urls[i + 1]!r}")
-                else:
-                    raise
+        logger.info(f"Downloading {url!r} to {target}")
+        urllib.request.urlretrieve(url, target)
         assert target.exists()
         logger.info(f"Downloaded: {target} ({target.stat().st_size} bytes).")
     else:
@@ -108,11 +60,6 @@ class JarVariants:
 
     def get_jars(self, variant: str) -> List[str]:
         return self._variants[variant]
-
-    def get_alternative_urls(self, url: str) -> List[str]:
-        """URLs from other variants for the same JAR file name (e.g. GitHub mirror of VPN-only artifactory)."""
-        name = jar_filename(url)
-        return [u for jars in self._variants.values() for u in jars if u != url and jar_filename(u) == name]
 
 
 def main():
@@ -170,7 +117,7 @@ def main():
         logger.info(f" - {u}")
 
     for url in jar_urls:
-        download_jar(jar_dir, url=url, force=force_download, fallback_urls=jar_variants.get_alternative_urls(url))
+        download_jar(jar_dir, url=url, force=force_download)
 
     logger.info(f"Listing of {jar_dir}:")
     for f in jar_dir.iterdir():
