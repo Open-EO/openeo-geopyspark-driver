@@ -13,11 +13,11 @@
 name: dkrcmps-openeo-geopyspark-driver
 services:
   web:
-    image: vito-docker.artifactory.vgt.vito.be/openeo-base:latest
+    image: swr.eu-nl.otc.t-systems.com/openeo/openeo-geotrellis-kube-python311:latest
     environment:
-      - PYTHONPATH=/usr/local/spark/python/lib/py4j-0.10.9.7-src.zip:/usr/local/spark/python
+      - PYTHONPATH=/opt/openeo/lib64/python3.11/site-packages
       - GEOPYSPARK_JARS_PATH=/opt
-      - OPENEO_LOCAL_DEBUGGING="false"
+      - OPENEO_LOCAL_DEBUGGING=false
       - GDAL_PAM_ENABLED=NO
       - PYTHON_EGG_CACHE=./
       - WMTS_BASE_URL_PATTERN=http://localhost:8082/openeo/services/%s
@@ -26,7 +26,15 @@ services:
     ports:
       - "4040:4040"
       - "8080:8080"
-    command: ["/opt/venv/bin/python", "/opt/venv/bin/openeo_local.py"]
+    entrypoint: ["/usr/local/spark/bin/spark-submit"]
+    command:
+      - --master
+      - local[1]
+      - --jars
+      - /opt/geotrellis-extensions-static.jar,/opt/openeo-logging-static.jar,/opt/geotrellis-dependencies-static.jar
+      - --conf
+      - spark.driver.extraClassPath=/opt/openeo-logging-static.jar:/opt/geotrellis-dependencies-static.jar:/opt/geotrellis-extensions-static.jar
+      - /opt/openeo/lib64/python3.11/site-packages/openeogeotrellis/deploy/local.py
     profiles:
       - webapp
       - all
@@ -132,7 +140,6 @@ services:
     command: [
       "pip-compile", "-o", "/src/docker/requirements-docker.txt",
       "--verbose",
-      "--extra-index-url", "https://artifactory.vgt.vito.be/artifactory/api/pypi/python-openeo/simple",
       "setup.py"
     ]
     profiles:

@@ -1625,7 +1625,7 @@ class TestK8sStatusGetter:
         ],
     )
     def test_application_failure_diagnostics_are_user_facing(self, caplog, error_message, expected_diagnostic):
-        caplog.set_level(logging.ERROR)
+        caplog.set_level(logging.INFO)
 
         prometheus_mock = mock.Mock(Prometheus)
         prometheus_mock.endpoint = "https://prometheus.test/api/v1"

@@ -15,7 +15,7 @@ from openeo.util import dict_no_none, rfc3339
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.util.logging import FlaskRequestCorrelationIdLogging
 from openeogeotrellis.config import get_backend_config
-from openeogeotrellis.util.audience_logging import AUDIENCE_USER
+from openeo_driver.util.logging import AUDIENCE_USER
 
 import logging
 

@@ -45,7 +45,7 @@ from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, GeopysparkCubeMetadata
 from openeogeotrellis.load_stac import load_stac
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.utils import (
     dict_merge_recursive,
     to_projected_polygons,
@@ -702,8 +702,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
             _sar_args = _get_sar_backscatter_arguments(load_params=load_params, env=env)
             if (
                 "gamma0" in (_sar_args.coefficient or "")
+                or "sigma0-terrain" in (_sar_args.coefficient or "")
                 or _sar_args.local_incidence_angle
-                or str(_sar_args.options.get("implementation_version", "2")) == "3"
+                or str(_sar_args.options.get("implementation_version", get_backend_config().sar_backscatter_default_implementation_version)) == "3"
             ):
                 layer_source_type = "stac"
 

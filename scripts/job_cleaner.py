@@ -4,7 +4,7 @@ import logging
 import os
 from datetime import datetime, timedelta
 from openeo.util import TimingLogger
-from openeo_driver.jobregistry import ElasticJobRegistry, get_ejr_credentials_from_env
+from openeo_driver.jobregistry import build_elastic_job_registry, get_ejr_credentials_from_env
 from openeogeotrellis.backend import GpsBatchJobs
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.configparams import ConfigParams
@@ -81,9 +81,12 @@ def main():
     _log.info(f"Starting job cleanup: {max_count=} {ejr_backend_id=} {max_age_days=} days ({upper=}) {batch_size=}")
 
     # 1. Set up Elastic job registry.
-    registry = ElasticJobRegistry(
+    # Legacy EJR v1 API by default, unless v2 is opted in
+    # through `OPENEO_EJR_API_VERSION` env var or `ejr_api_version` config.
+    registry = build_elastic_job_registry(
         api_url=ejr_api,
         backend_id=ejr_backend_id,
+        api_version=os.environ.get("OPENEO_EJR_API_VERSION") or None,
     )
     ejr_creds = get_ejr_credentials_from_env(strict=True)
     registry.setup_auth_oidc_client_credentials(credentials=ejr_creds)
