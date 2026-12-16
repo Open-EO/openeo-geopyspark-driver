@@ -1,6 +1,7 @@
 import contextlib
 import importlib
 import json
+import math
 import os
 import shutil
 import sys
@@ -41,6 +42,8 @@ from openeo_driver.views import build_app
 from openeogeotrellis.integrations.s3proxy.sts import _STSClient
 from openeogeotrellis.config import get_backend_config, GpsBackendConfig
 from openeogeotrellis.job_registry import InMemoryJobRegistry
+import openeogeotrellis.stac.size_estimation
+from openeogeotrellis.stac.size_estimation import DimensionSizeEstimate
 from openeogeotrellis.testing import gps_config_overrides, YarnMocker, DummyStacApiServer
 from openeogeotrellis.vault import Vault
 
@@ -1041,3 +1044,24 @@ def define_extra_collection(tmp_path):
 
     with gps_config_overrides(layer_catalog_files=layer_catalog_files):
         yield define
+
+
+def _fake_dimension_sizes(*, metadata, spatial_extent, temporal_extent, time_budget=5.0, properties=None) -> DimensionSizeEstimate:
+    """Fake STAC based estimate: 1 arcsecond grid (like COPERNICUS_30), single observation."""
+    assert spatial_extent.get("crs", "EPSG:4326") in ("EPSG:4326", 4326)
+    resolution = 1 / 3600
+    return DimensionSizeEstimate(
+        x=math.ceil((spatial_extent["east"] - spatial_extent["west"]) / resolution),
+        y=math.ceil((spatial_extent["north"] - spatial_extent["south"]) / resolution),
+        t=1,
+    )
+
+
+@pytest.fixture
+def fake_stac_dimension_sizes():
+    with mock.patch.object(
+        openeogeotrellis.stac.size_estimation,
+        "estimate_load_collection_dimension_sizes",
+        side_effect=_fake_dimension_sizes,
+    ) as m:
+        yield m

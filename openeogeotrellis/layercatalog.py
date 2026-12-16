@@ -1454,7 +1454,6 @@ def estimate_load_collection_pixels(
     native_dimension_sizes = None
     if use_stac:
         from openeogeotrellis.stac.size_estimation import (
-            cql2_filter_from_properties,
             estimate_load_collection_dimension_sizes,
         )
 
@@ -1465,7 +1464,7 @@ def estimate_load_collection_pixels(
                 spatial_extent=params.load_params.spatial_extent,
                 temporal_extent=params.load_params.temporal_extent,
                 time_budget=stac_time_budget,
-                cql2_filter=cql2_filter_from_properties(metadata_json, params.load_params.properties),
+                properties=params.load_params.properties,
             )
         except Exception as e:
             logger.warning(f"STAC based size estimation failed for {collection_id!r}, using legacy estimate: {e!r}")
@@ -1501,7 +1500,6 @@ def compare_load_collection_size_estimates(
     """
     # Local import to avoid import time overhead and circularity issues
     from openeogeotrellis.stac.size_estimation import (
-        cql2_filter_from_properties,
         estimate_load_collection_dimension_sizes,
         get_stac_collection_url,
     )
@@ -1516,7 +1514,7 @@ def compare_load_collection_size_estimates(
         spatial_extent=params.load_params.spatial_extent,
         temporal_extent=params.load_params.temporal_extent,
         time_budget=time_budget,
-        cql2_filter=cql2_filter_from_properties(metadata, params.load_params.properties),
+        properties=params.load_params.properties,
     )
     stac_pixels = None
     if stac_estimate and None not in (stac_estimate.x, stac_estimate.y, stac_estimate.t):

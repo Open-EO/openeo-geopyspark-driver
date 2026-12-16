@@ -1263,6 +1263,7 @@ class TestBatchJobs:
             assert batch_job_args[23] == '0.0'
             assert batch_job_args[27] == 'https://host.com/my.jar'
 
+    @pytest.mark.usefixtures("fake_stac_dimension_sizes")
     @pytest.mark.parametrize(
         ["spatial_extent", "job_options", "expected_max_executors"],
         [
@@ -1300,6 +1301,7 @@ class TestBatchJobs:
         batch_job_args, job_id, env = self._create_and_start_job_yarn_mode(data, api)
         assert batch_job_args[20] == expected_max_executors
 
+    @pytest.mark.usefixtures("fake_stac_dimension_sizes")
     @pytest.mark.parametrize(
         ["spatial_extent", "job_options", "expected"],
         [
