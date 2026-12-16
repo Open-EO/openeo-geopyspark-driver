@@ -8,7 +8,7 @@ import sys
 import zipfile
 from copy import deepcopy, copy
 from functools import lru_cache
-from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -43,6 +43,7 @@ from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.configparams import ConfigParams
 from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, GeopysparkCubeMetadata
+from openeogeotrellis.geopysparkcubemetadata import clean_number_pair
 from openeogeotrellis.load_stac import load_stac
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor
 from openeo_driver.util.logging import DeveloperLogger
@@ -58,6 +59,9 @@ from openeogeotrellis.utils import (
     typechecked,
 )
 from openeogeotrellis.vault import Vault
+
+if TYPE_CHECKING:
+    from openeogeotrellis.stac.size_estimation import DimensionSizeEstimate
 
 WHITELIST = [
     EVAL_ENV_KEY.VAULT_TOKEN,
@@ -1359,6 +1363,9 @@ def _get_load_collection_pixel_params(
             max_gsd = 50000
         default_gsd = (max_gsd, max_gsd)
         gsd_object = metadata.get_GSD_in_meters()
+        if strict and not gsd_object:
+            # Only in strict mode: the lenient mode (e.g. the extent check) keeps its permissive default.
+            gsd_object = _metric_dimension_step(metadata)
         if isinstance(gsd_object, dict):
             gsd_in_meter_list = list(map(lambda x: gsd_object.get(x), band_names))
             gsd_in_meter_list = list(filter(lambda x: x is not None, gsd_in_meter_list))
@@ -1395,13 +1402,48 @@ def _get_load_collection_pixel_params(
     )
 
 
+def _metric_dimension_step(metadata: GeopysparkCubeMetadata) -> Optional[Tuple[float, float]]:
+    """
+    Pixel size from the `cube:dimensions` x/y step, when the collection's native CRS uses meters
+    (e.g. "Auto42001" for UTM tiled collections like SENTINEL1_GRD), else None.
+    """
+    step = clean_number_pair(
+        (
+            metadata.get("cube:dimensions", "x", "step", default=None),
+            metadata.get("cube:dimensions", "y", "step", default=None),
+        )
+    )
+    if not step:
+        return None
+    crs = metadata.get_layer_crs()
+    if crs == "Auto42001":
+        return step
+    try:
+        axis_units = {axis.unit_name for axis in pyproj.CRS.from_user_input(crs).axis_info}
+    except Exception:
+        return None
+    return step if axis_units == {"metre"} else None
+
+
 def estimate_load_collection_pixels(
-    collection_id: str, load_params: LoadParameters, env: EvalEnv, strict: bool = False
+    collection_id: str,
+    load_params: LoadParameters,
+    env: EvalEnv,
+    strict: bool = False,
+    use_stac: bool = False,
+    stac_time_budget: float = 2.0,
+    ignore_resampling: bool = False,
+    tile_based_geometries: bool = False,
 ) -> Tuple[Optional[float], Optional[dict]]:
     """
     Estimate the number of pixels a load_collection will load.
 
     :param strict: fail (return an error) when no GSD was found, instead of assuming a default.
+    :param use_stac: use the STAC based estimate of the native dimension sizes (see `openeogeotrellis.stac.size_estimation`)
+        where available, falling back on the legacy (heuristic) estimate per dimension.
+    :param stac_time_budget: time budget (in seconds) of the STAC requests.
+    :param ignore_resampling: estimate at the native resolution, ignoring `resample_spatial` (see `estimate_datacube_pixels`).
+    :param tile_based_geometries: estimate the tiles covering the aggregation geometries (see `estimate_datacube_pixels`).
     :return: tuple (estimated_pixels, error). Exactly one of them is None.
     """
     if collection_id == "TestCollection-LonLat4x4":
@@ -1409,6 +1451,23 @@ def estimate_load_collection_pixels(
     params = _get_load_collection_pixel_params(collection_id, load_params, env, strict=strict)
     if isinstance(params, dict):
         return None, params
+    native_dimension_sizes = None
+    if use_stac:
+        from openeogeotrellis.stac.size_estimation import (
+            estimate_load_collection_dimension_sizes,
+        )
+
+        try:
+            metadata_json = env.backend_implementation.catalog.get_collection_metadata(collection_id=collection_id)
+            native_dimension_sizes = estimate_load_collection_dimension_sizes(
+                metadata=metadata_json,
+                spatial_extent=params.load_params.spatial_extent,
+                temporal_extent=params.load_params.temporal_extent,
+                time_budget=stac_time_budget,
+                properties=params.load_params.properties,
+            )
+        except Exception as e:
+            logger.warning(f"STAC based size estimation failed for {collection_id!r}, using legacy estimate: {e!r}")
     estimated_pixels, message = estimate_datacube_pixels(
         load_params=params.load_params,
         number_of_temporal_observations=params.number_of_temporal_observations,
@@ -1418,6 +1477,9 @@ def estimate_load_collection_pixels(
         native_crs=params.native_crs,
         threshold_pixels=params.threshold_pixels,
         sync_job=params.sync_job,
+        native_dimension_sizes=native_dimension_sizes,
+        ignore_resampling=ignore_resampling,
+        tile_based_geometries=tile_based_geometries,
     )
     if message:
         return None, {"code": "ExtentTooLarge", "message": f"collection_id {collection_id!r}: {message}"}
@@ -1437,7 +1499,10 @@ def compare_load_collection_size_estimates(
     :return: dict with the legacy and STAC based estimates (values None when not available)
     """
     # Local import to avoid import time overhead and circularity issues
-    from openeogeotrellis.stac.size_estimation import estimate_load_collection_dimension_sizes, get_stac_collection_url
+    from openeogeotrellis.stac.size_estimation import (
+        estimate_load_collection_dimension_sizes,
+        get_stac_collection_url,
+    )
 
     params = _get_load_collection_pixel_params(collection_id, load_params, env, strict=True)
     if isinstance(params, dict):
@@ -1449,6 +1514,7 @@ def compare_load_collection_size_estimates(
         spatial_extent=params.load_params.spatial_extent,
         temporal_extent=params.load_params.temporal_extent,
         time_budget=time_budget,
+        properties=params.load_params.properties,
     )
     stac_pixels = None
     if stac_estimate and None not in (stac_estimate.x, stac_estimate.y, stac_estimate.t):
@@ -1574,6 +1640,9 @@ def estimate_datacube_pixels(
     native_crs: str,
     threshold_pixels: int = LARGE_LAYER_THRESHOLD_IN_PIXELS,
     sync_job: bool = False,
+    native_dimension_sizes: Optional["DimensionSizeEstimate"] = None,
+    ignore_resampling: bool = False,
+    tile_based_geometries: bool = False,
 ) -> Tuple[Optional[float], Optional[str]]:
     """
     Estimates the number of pixels that will be required to load this layer.
@@ -1587,6 +1656,13 @@ def estimate_datacube_pixels(
     :param sync_job: Is sync job.
     :param threshold_pixels: Threshold in pixels. Only when the bounding box based estimate exceeds it,
         the (more expensive) estimate based on the aggregation geometries is calculated and used instead.
+    :param native_dimension_sizes: (e.g. STAC based) estimate of the native dimension sizes, overriding
+        the number of temporal observations and (unless resampled) the number of pixels along x and y.
+    :param ignore_resampling: estimate at the native resolution and CRS, ignoring the target resolution and CRS
+        of `resample_spatial`: e.g. to estimate the amount of data to read rather than the size of the resampled cube.
+    :param tile_based_geometries: regardless of `threshold_pixels`, estimate the pixels of the distinct
+        `GEOMETRY_TILE_SIZE` tiles covering the aggregation geometries (as only those are read; unlike the
+        area based estimate, this is not zero for points), capped by the bounding box based estimate.
 
     :return: tuple (estimated_pixels, message). If the request is invalid, estimated_pixels is None
              and message describes the problem. Otherwise message is None.
@@ -1604,13 +1680,22 @@ def estimate_datacube_pixels(
     if message := get_extent_warning_message(spatial_extent):
         return None, f"Problem with spatial extent: {message}"
 
+    if native_dimension_sizes and native_dimension_sizes.t:
+        number_of_temporal_observations = native_dimension_sizes.t
+    native_xy = (
+        (native_dimension_sizes.x, native_dimension_sizes.y)
+        if native_dimension_sizes and native_dimension_sizes.x and native_dimension_sizes.y
+        else None
+    )
+
     target_crs = native_crs
     # Resampling process overwrites native_crs and resolution from metadata.
-    if load_params.target_resolution is not None:
+    if load_params.target_resolution is not None and not ignore_resampling:
         # This can happen with e.g. resample_spatial(resolution=0, projection=4326)
         if load_params.target_resolution[0] != 0.0 and load_params.target_resolution[1] != 0.0:
             cell_width = float(load_params.target_resolution[0])
             cell_height = float(load_params.target_resolution[1])
+            native_xy = None
             if load_params.target_crs is not None:
                 target_crs = load_params.target_crs
 
@@ -1641,27 +1726,34 @@ def estimate_datacube_pixels(
     bbox_width = abs(spatial_extent["east"] - spatial_extent["west"])
     bbox_height = abs(spatial_extent["north"] - spatial_extent["south"])
 
-    pixels_width = bbox_width / cell_width
-    pixels_height = bbox_height / cell_height
+    if native_xy:
+        pixels_width, pixels_height = native_xy
+        if bbox_width > 0 and bbox_height > 0:
+            # Effective cell size, e.g. for the geometry based estimate below
+            cell_width, cell_height = bbox_width / pixels_width, bbox_height / pixels_height
+    else:
+        pixels_width = bbox_width / cell_width
+        pixels_height = bbox_height / cell_height
     if sync_job and (pixels_width > 20000 or pixels_height > 20000) and not geometries:
         return (
             None,
             f"Requested spatial extent is too large for a sync job {pixels_width:.0f}x{pixels_height:.0f} pixels. Max size: (20000x20000).",
         )
 
-    estimated_pixels = (bbox_width * bbox_height) / (cell_width * cell_height) * number_of_temporal_observations * nr_bands
+    estimated_pixels = pixels_width * pixels_height * number_of_temporal_observations * nr_bands
     logger.debug(
         f"estimate_datacube_pixels {estimated_pixels=} ({bbox_width=} {bbox_height=} {cell_width=} {cell_height=} {number_of_temporal_observations=} {nr_bands=})"
     )
-    if estimated_pixels > threshold_pixels and geometries and not isinstance(geometries, dict):
+    use_geometries = estimated_pixels > threshold_pixels or tile_based_geometries
+    if use_geometries and geometries and not isinstance(geometries, dict):
         # Threshold is exceeded, but only the pixels in the geometries will be loaded if they are provided.
         # For performance, we estimate the area using a simple bounding box around each polygon.
         if isinstance(geometries, DriverVectorCube):
-            geometries_area = calculate_rough_area([geometries.to_multipolygon()])
+            geometry_list = [geometries.to_multipolygon()]
         elif isinstance(geometries, DelayedVector):
-            geometries_area = calculate_rough_area(geometries.geometries)
+            geometry_list = list(geometries.geometries)
         elif isinstance(geometries, BaseGeometry):
-            geometries_area = calculate_rough_area([geometries])
+            geometry_list = [geometries]
         else:
             raise TypeError(f"Unsupported geometry type: {type(geometries)}")
         geometry_cell_width, geometry_cell_height = cell_width, cell_height
@@ -1671,13 +1763,52 @@ def estimate_datacube_pixels(
             cell_bbox = reproject_bounding_box(cell_bbox, from_crs=target_crs, to_crs="EPSG:4326")
             geometry_cell_width = abs(cell_bbox["east"] - cell_bbox["west"])
             geometry_cell_height = abs(cell_bbox["north"] - cell_bbox["south"])
-        surface_area_pixels = geometries_area / (geometry_cell_width * geometry_cell_height)
+        if tile_based_geometries:
+            surface_area_pixels = _geometry_tile_pixels(geometry_list, geometry_cell_width, geometry_cell_height)
+        else:
+            geometries_area = calculate_rough_area(geometry_list)
+            surface_area_pixels = geometries_area / (geometry_cell_width * geometry_cell_height)
         geometries_pixels = surface_area_pixels * number_of_temporal_observations * nr_bands
         logger.debug(
-            f"estimate_datacube_pixels {geometries_pixels=} ({geometries_area=} {geometry_cell_width=} {geometry_cell_height=} {number_of_temporal_observations=} {nr_bands=})"
+            f"estimate_datacube_pixels {geometries_pixels=} ({surface_area_pixels=} {tile_based_geometries=} {geometry_cell_width=} {geometry_cell_height=} {number_of_temporal_observations=} {nr_bands=})"
         )
-        estimated_pixels = geometries_pixels
+        estimated_pixels = min(estimated_pixels, geometries_pixels) if tile_based_geometries else geometries_pixels
     return estimated_pixels, None
+
+
+# Size (in pixels) of the tiles that are read for a load_collection with aggregation geometries.
+GEOMETRY_TILE_SIZE = 128
+
+
+def _geometry_tile_pixels(geometries: Iterable[BaseGeometry], cell_width: float, cell_height: float) -> float:
+    """
+    Number of pixels in the distinct `GEOMETRY_TILE_SIZE` tiles of a tile grid (aligned to the CRS origin)
+    that intersect the bounding box of each (part of a) geometry. Tiles shared by nearby geometries are counted once.
+    """
+    tile_width = cell_width * GEOMETRY_TILE_SIZE
+    tile_height = cell_height * GEOMETRY_TILE_SIZE
+    tiles = set()
+    extra_tiles = 0
+
+    def add(geometry: BaseGeometry):
+        nonlocal extra_tiles
+        if hasattr(geometry, "geoms"):
+            for part in geometry.geoms:
+                add(part)
+        elif not geometry.is_empty:
+            minx, miny, maxx, maxy = geometry.bounds
+            col_min, col_max = math.floor(minx / tile_width), math.floor(maxx / tile_width)
+            row_min, row_max = math.floor(miny / tile_height), math.floor(maxy / tile_height)
+            count = (col_max - col_min + 1) * (row_max - row_min + 1)
+            if count > 10_000:
+                # Large geometries rarely overlap with others: avoid enumerating their tiles.
+                extra_tiles += count
+            else:
+                tiles.update((col, row) for col in range(col_min, col_max + 1) for row in range(row_min, row_max + 1))
+
+    for geometry in geometries:
+        add(geometry)
+    return (len(tiles) + extra_tiles) * GEOMETRY_TILE_SIZE**2
 
 
 def _get_sar_backscatter_arguments(load_params: LoadParameters, env: EvalEnv) -> SarBackscatterArgs:
