@@ -1,4 +1,5 @@
 import contextlib
+import datetime
 import json
 import re
 from typing import Optional, Iterable
@@ -27,6 +28,7 @@ from openeogeotrellis.catalog.manage import (
     _find_common_prefix,
     normalize_openeo_collection_id,
     guess_x_and_y_dimensions_from_items,
+    _open_up_recent_temporal_extent,
 )
 
 
@@ -354,6 +356,98 @@ class TestBuildMetadata:
                 }
             }
         )
+
+    @pytest.mark.parametrize(
+        ["now", "temporal_extent_open_up_max_age", "expected"],
+        [
+            ("2024-05-05T12:00:00Z", None, ["2024-01-01", "2024-05-05"]),
+            ("2024-05-05T12:00:00Z", 1, ["2024-01-01", None]),
+            ("2024-05-10T12:00:00Z", 1, ["2024-01-01", "2024-05-05"]),
+            ("2024-05-10T12:00:00Z", 7, ["2024-01-01", None]),
+            ("2024-05-10T12:00:00Z", datetime.timedelta(days=7), ["2024-01-01", None]),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "enrichment_mode",
+        [ENRICHMENT_MODE.LEGACY_AT_BUILD_TIME, ENRICHMENT_MODE.NONE],
+    )
+    def test_open_up_recent_temporal_extent(
+        self, time_machine, temporal_extent_open_up_max_age, now, expected, enrichment_mode
+    ):
+        time_machine.move_to(now)
+        metadata = build_stac_collection_metadata(
+            id="FOOBAR",
+            stac_url="https://stac.test/c/foobar1",
+            bands=[BandMetadata(name="blue")],
+            enrichment_mode=enrichment_mode,
+            temporal_extent_open_up_max_age=temporal_extent_open_up_max_age,
+        )
+        assert metadata["extent"]["temporal"] == {"interval": [expected]}
+
+
+class TestOpenUpRecentTemporalExtent:
+    NOW = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.timezone.utc)
+
+    @pytest.mark.parametrize(
+        ["interval", "max_age", "expected"],
+        [
+            # Recent end (various RFC 3339 flavors) -> opened
+            (["2015-07-04T10:10:06.027000Z", "2026-12-16T11:13:59.024000Z"], datetime.timedelta(days=1), None),
+            (["2007-01-01T12:00:00Z", "2026-12-15T12:00:00Z"], datetime.timedelta(days=1), None),
+            (["2007-01-01T12:00:00Z", "2026-12-15T12:00:00+00:00"], datetime.timedelta(days=1), None),
+            (["2007-01-01", "2026-12-16"], datetime.timedelta(days=1), None),
+            # End in the future -> opened
+            (["2007-01-01T12:00:00Z", "2027-01-01T00:00:00Z"], datetime.timedelta(days=1), None),
+            # Older end -> kept
+            (["2007-01-01T12:00:00Z", "2026-12-15T11:59:59Z"], datetime.timedelta(days=1), "2026-12-15T11:59:59Z"),
+            (["2010-12-12T00:00:00Z", "2015-01-16T00:00:00Z"], datetime.timedelta(days=7), "2015-01-16T00:00:00Z"),
+            # Never open
+            (["2010-12-12T00:00:00Z", "2015-01-16T12:00:00Z"], None, "2015-01-16T12:00:00Z"),
+            # Already open -> kept
+            (["2010-12-12T00:00:00Z", None], datetime.timedelta(days=1), None),
+        ],
+    )
+    def test_basic(self, interval, max_age, expected):
+        temporal_extent = {"interval": [interval]}
+        result = _open_up_recent_temporal_extent(temporal_extent, max_age=max_age, now=self.NOW)
+        assert result == {"interval": [[interval[0], expected]]}
+
+    @pytest.mark.parametrize(
+        ["interval"],
+        [
+            (["2010-12-12T00:00:00Z", "yesTer:day"],),
+            (["2010-12-12T00:00:00Z"],),
+        ],
+    )
+    def test_invalid(self, interval):
+        """Don't fail on invalid temporal extent, just keep it as-is."""
+        temporal_extent = {"interval": [interval]}
+        result = _open_up_recent_temporal_extent(temporal_extent, max_age=datetime.timedelta(days=1), now=self.NOW)
+        assert result == {"interval": [interval]}
+
+    def test_multiple_intervals(self):
+        # Only first (overall) interval is touched.
+        temporal_extent = {
+                "interval": [
+                    ["2015-01-01T00:00:00Z", "2026-12-16T10:00:00Z"],
+                    ["2015-01-01T00:00:00Z", "2020-01-01T00:00:00Z"],
+                    ["2024-01-01T00:00:00Z", "2026-12-16T10:00:00Z"],
+                ]
+        }
+        result = _open_up_recent_temporal_extent(temporal_extent, max_age=datetime.timedelta(days=1), now=self.NOW)
+        assert result == {
+            "interval": [
+                ["2015-01-01T00:00:00Z", None],
+                ["2015-01-01T00:00:00Z", "2020-01-01T00:00:00Z"],
+                ["2024-01-01T00:00:00Z", "2026-12-16T10:00:00Z"],
+            ]
+        }
+
+    def test_no_inplace_modification(self):
+        temporal_extent = {"interval": [["2015-01-01T00:00:00Z", "2026-12-16T10:00:00Z"]]}
+        result = _open_up_recent_temporal_extent(temporal_extent, now=self.NOW)
+        assert result == {"interval": [["2015-01-01T00:00:00Z", None]]}
+        assert temporal_extent == {"interval": [["2015-01-01T00:00:00Z", "2026-12-16T10:00:00Z"]]}
 
 
 class TestExtractBandMetadata:

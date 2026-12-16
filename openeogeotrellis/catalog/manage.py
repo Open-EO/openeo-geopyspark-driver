@@ -22,6 +22,7 @@ import argparse
 import collections
 import copy
 import dataclasses
+import datetime
 import difflib
 import functools
 import json
@@ -30,6 +31,7 @@ import pystac
 import re
 from pathlib import Path
 
+from openeo.utils.datetime import to_datetime_utc
 from openeo_driver.util.utm import is_utm_epsg_code
 from openeogeotrellis.stac.assets import is_band_asset
 from openeogeotrellis.stac.projection import ProjectionMetadata
@@ -77,6 +79,9 @@ DIMENSION_Y_AUTO42001_STEP10 = {"type": "spatial", "axis": "y", "reference_syste
 
 
 GUESS_BANDS_FROM_UPSTREAM = "guess_bands_from_upstream"
+
+
+RECENT_TEMPORAL_EXTENT_MAX_AGE_DEFAULT = datetime.timedelta(days=7)
 
 
 class LayerCatalog:
@@ -396,6 +401,46 @@ def get_upstream_stac_metadata(stac_url: str) -> dict:
     return metadata
 
 
+def _open_up_recent_temporal_extent(
+    temporal_extent: dict,
+    *,
+    max_age: datetime.timedelta | int | float | None = RECENT_TEMPORAL_EXTENT_MAX_AGE_DEFAULT,
+    now: datetime.datetime | None = None,
+) -> dict:
+    """
+    Normalize recent temporal extents:
+    convert closed temporal extents with a recent enough end instant
+    to a half-open temporal interval.
+    Useful for handling regularly updated upstream STAC collections
+    that use concrete recent end times (instead of explicitly being open-ended),
+    which we don't want to burn into a pre-compiled layer catalog.
+
+    :param temporal_extent: STAC collection's temporal extent object
+    :param max_age: maximum age to consider the end time to be "recent"
+        expressed as int/float (number of days), an explicit timedelta object,
+        or None (to not normalize)
+    :param now: reference time (defaults to current UTC time)
+    :return: possibly updated temporal extent
+    """
+    if max_age is not None:
+        now = to_datetime_utc(now) if now else datetime.datetime.now(tz=datetime.timezone.utc)
+        if isinstance(max_age, (int, float)):
+            max_age = datetime.timedelta(days=max_age)
+        temporal_extent = copy.deepcopy(temporal_extent)
+
+        try:
+            first_interval = temporal_extent["interval"][0]
+            start, end = first_interval
+            if end:
+                age = now - to_datetime_utc(end)
+                if age <= max_age:
+                    _log.info(f"Opening up recent temporal interval {first_interval}")
+                    first_interval[1] = None
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError) as e:
+            _log.warning(f"Failed: _open_up_recent_temporal_extent {temporal_extent=}: {e=}")
+
+    return temporal_extent
+
 
 class ENRICHMENT_MODE:
     NONE = "none"
@@ -439,6 +484,7 @@ def build_stac_collection_metadata(
     stac_version: str = "1.0.0",
     stac_extensions: Union[None, List[str], Callable[[List[str]], List[str]]] = None,
     management_info: dict | None = None,
+    temporal_extent_open_up_max_age: datetime.timedelta | int | float | None = RECENT_TEMPORAL_EXTENT_MAX_AGE_DEFAULT,
 ) -> dict:
     """
     Generic openEO collection metadata generator,
@@ -449,6 +495,11 @@ def build_stac_collection_metadata(
     :param upstream_links_filter: optional filter function for upstream links,
         before merging with local links. Only used in `LEGACY_AT_BUILD_TIME` mode.
         This is a pretty awkward API, caused by ad-hoc link handling in legacy enrichment approach.
+    :param temporal_extent_open_up_max_age: maximum age of the end of the (upstream) temporal extent
+        to consider it "recent" and replace it with `None` (open-ended interval),
+        to avoid burning in the build time for regularly updated upstream collections.
+        Expressed as int/float (number of days) or `datetime.timedelta`.
+        Use `None` to keep the upstream temporal extent as-is.
     """
     if data_source:
         data_source = dict(data_source)
@@ -517,6 +568,13 @@ def build_stac_collection_metadata(
     if properties:
         vito["properties"] = properties
 
+    if extent := upstream_metadata.get("extent", None):
+        extent = copy.deepcopy(extent)
+        if temporal_extent := extent.get("temporal"):
+            extent["temporal"] = _open_up_recent_temporal_extent(
+                temporal_extent=temporal_extent, max_age=temporal_extent_open_up_max_age
+            )
+
     metadata = dict_no_none(
         {
             "stac_version": stac_version,
@@ -533,7 +591,7 @@ def build_stac_collection_metadata(
             "license": license or upstream_metadata.get("license", "other"),
             "deprecated": deprecated,
             "providers": upstream_metadata.get("providers", []),
-            "extent": upstream_metadata.get("extent", None),
+            "extent": extent,
             "links": links,
             "sci:doi": sci_doi or upstream_metadata.get("sci:doi") or None,
             "sci:citation": sci_citation or upstream_metadata.get("sci:citation") or None,
