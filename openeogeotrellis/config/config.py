@@ -476,7 +476,7 @@ class GpsBackendConfig(OpenEoBackendConfig):
 
     """
     Access token handling of requests to certain STAC APIs (e.g. for throttling purposes):
-    list of rules (dicts), see `openeogeotrellis.integrations.stac_auth.BearerTokenHeaders.from_config` for the format.
+    list of rules (dicts), see `openeogeotrellis.integrations.stac_auth.UrlBasedAccessTokenResolver.from_config` for the format.
     """
     stac_request_auth_handling: List[dict] = attrs.Factory(list)
 

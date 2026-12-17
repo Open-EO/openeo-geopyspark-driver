@@ -2138,7 +2138,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 mount_tmp=mount_tmp,
                 use_pvc=use_pvc,
                 access_token=user.internal_auth_data["access_token"],
-                stac_api_access_tokens=stac_api_auth.get_batch_job_access_tokens_snapshot(),
+                stac_api_access_tokens=stac_api_auth.build_batch_job_access_tokens_snapshot(),
                 fuse_mount_batchjob_s3_bucket=get_backend_config().fuse_mount_batchjob_s3_bucket,
                 shared_results_pvc=get_backend_config().shared_results_pvc,
                 UDF_PYTHON_DEPENDENCIES_FOLDER_NAME=UDF_PYTHON_DEPENDENCIES_FOLDER_NAME,

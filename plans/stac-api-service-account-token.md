@@ -239,9 +239,12 @@ Deviations from the design above, to keep the (hot-patch) diff contained
   to avoid compatibility issues between configs and older images):
   `stac_request_auth_handling: List[dict]` with rules of `url_prefixes` and a fallback chain of `access_token_sources`
   (first source providing a token wins, without token: no auth).
-  Only source type `oidc_client_credentials` for now (client secret from env var only),
+  Only source type `oidc_client_credentials` for now (client credentials from a single env var,
+  as `{client_id}:{client_secret}@{oidc_issuer}` string, parsed with `ClientCredentials.from_credentials_string`),
   but extendable with e.g. `user_access_token` (first try user token, then service account, then no auth).
-  Parsed lazily by `BearerTokenHeaders.from_config`, invalid rules/sources are logged and skipped (fail open).
+  Parsed lazily by `UrlBasedAccessTokenResolver.from_config`, invalid rules/sources are logged and skipped (fail open).
+- `UrlBasedAccessTokenResolver` (renamed from `BearerTokenHeaders`) only resolves the access token for a URL
+  (`resolve_access_token(url)`); building the "Authorization: Bearer ..." header is done by the `requests` adapter.
 - No service account `id` or client key: each access token source gets its own provider (and token cache),
   so URL prefixes using the same service account should be put in a single rule.
 - `ClientCredentialsAccessTokenProvider` is a thin fail-open wrapper around
@@ -266,7 +269,7 @@ Deviations from the design above, to keep the (hot-patch) diff contained
 - Reusable: `UrlPrefixMatcher`, `auth_headers` plumbing and requests adapter, log redaction filter, tests.
 - To be replaced/dropped for the PoC: `UserAccessTokenHeaders.from_user`, the `stac_api_user_access_token_url_prefixes` config,
   plumbing `user` through call sites (step 5 of the user token plan).
-  Longer term, user access token support could come back as an additional `BearerTokenHeaders` entry.
+  Longer term, user access token support could come back as an additional access token source in `UrlBasedAccessTokenResolver`.
 - The `user_access_token` rename of the batch job token relay (step 1) is an independent cleanup:
   keep it, or split it off.
 
