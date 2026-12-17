@@ -131,6 +131,11 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
     def handle_rejected_token(self, access_token: str) -> None:
         if self._access_token and access_token == self._access_token:
             # Drop the token, and avoid immediate refresh (rejection might be systematic).
+            # Cooldown is a conservative choice: the rejected request itself is already retried without token,
+            # so the cost is just temporarily losing (throttling) priority, versus hammering the OIDC provider
+            # and STAC API with token request + rejection + retry for each request when rejection is systematic.
+            # TODO: allow one immediate refresh first (e.g. only cooldown if previous rejection was recent),
+            #       to recover faster from one-off rejections (e.g. key rotation at STAC API side).
             self._helper.invalidate_cache()
             self._start_refresh_cooldown()
 
@@ -286,7 +291,13 @@ class RequestsBearerTokenAuth(requests.auth.AuthBase):
         return request
 
     def _retry_without_token_if_rejected(self, response: requests.Response, **kwargs) -> requests.Response:
-        # Same approach as `requests.auth.HTTPDigestAuth.handle_401`.
+        # Retry from a response hook: same (de facto standard) approach as `requests.auth.HTTPDigestAuth.handle_401`
+        # (and e.g. requests-kerberos, requests-ntlm).
+        # `Session.send` still applies redirect handling, cookie extraction and remaining hooks to the returned response.
+        # Doing this in the auth handler (instead of at call sites or in a custom `Session`) covers
+        # all requests of the session, including those sent internally by pystac-client.
+        # Limitations: requires `response.connection` (set by `HTTPAdapter`)
+        # and a replayable request body (fine for STAC GET requests and JSON POST searches).
         if response.status_code not in self._REJECTED_STATUS_CODES:
             return response
         if "Authorization" not in response.request.headers:
