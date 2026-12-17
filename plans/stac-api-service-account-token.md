@@ -251,6 +251,7 @@ Deviations from the design above, to keep the (hot-patch) diff contained
   openeo-python-driver's `ClientCredentialsAccessTokenHelper` (caching and refresh,
   with `min_remaining_lifetime` as expiration buffer), adding a cooldown (`refresh_cooldown`)
   after failures or rejections. No openeo-python-driver change needed.
+  `min_remaining_lifetime` and `refresh_cooldown` are constructor defaults, not configurable through the config.
 - Process-wide state encapsulated in class `StacApiAuth` (single instance `stac_api_auth`).
 - No `auth_headers` parameters/plumbing: `ResilientStacIO` and `LoggingStacApiIO` set
   `session.auth` (`RequestsBearerTokenAuth`) from `stac_api_auth`, unless the session already has auth.

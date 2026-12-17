@@ -52,8 +52,8 @@ def oidc_mock(monkeypatch) -> list:
     return issued
 
 
-def _client_credentials_source(env_var="STAC_TEST_CREDENTIALS", **kwargs) -> dict:
-    return {"type": "oidc_client_credentials", "client_credentials_env_var": env_var, **kwargs}
+def _client_credentials_source(env_var="STAC_TEST_CREDENTIALS") -> dict:
+    return {"type": "oidc_client_credentials", "client_credentials_env_var": env_var}
 
 
 def _client_credentials_provider(**kwargs) -> ClientCredentialsAccessTokenProvider:

@@ -21,9 +21,8 @@ import json
 import logging
 import os
 import re
-import threading
 import time
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Iterable, List, Sequence, Tuple
 
 import requests
 import requests.auth
@@ -34,10 +33,12 @@ from openeogeotrellis.util.url import UrlPrefixMatcher
 
 _log = logging.getLogger(__name__)
 
+_NOT_INITIALIZED = object()
+
 
 class AccessTokenProvider(metaclass=abc.ABCMeta):
     @abc.abstractmethod
-    def get_access_token(self) -> Optional[str]:
+    def get_access_token(self) -> str | None:
         """Get access token, or `None` when not available (fail open: do the request without token)."""
         ...
 
@@ -60,9 +61,9 @@ class StaticAccessTokenProvider(AccessTokenProvider):
     """
 
     def __init__(self, access_token: str):
-        self._access_token: Optional[str] = access_token
+        self._access_token: str | None = access_token
 
-    def get_access_token(self) -> Optional[str]:
+    def get_access_token(self) -> str | None:
         return self._access_token
 
     def handle_rejected_token(self, access_token: str) -> None:
@@ -96,9 +97,9 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
         self._credentials = credentials
         self._min_remaining_lifetime = min_remaining_lifetime
         self._refresh_cooldown = refresh_cooldown
-        self._helper: Optional[ClientCredentialsAccessTokenHelper] = None
+        self._helper: ClientCredentialsAccessTokenHelper | None = None
         # Last provided access token (to recognize rejections).
-        self._access_token: Optional[str] = None
+        self._access_token: str | None = None
         self._refresh_cooldown_until: float = 0
 
     def __repr__(self) -> str:
@@ -117,7 +118,7 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
         self._access_token = None
         self._refresh_cooldown_until = time.time() + self._refresh_cooldown
 
-    def get_access_token(self) -> Optional[str]:
+    def get_access_token(self) -> str | None:
         if time.time() < self._refresh_cooldown_until:
             return None
         try:
@@ -166,9 +167,6 @@ class UrlBasedAccessTokenResolver:
                             # Env var with client credentials string "{client_id}:{client_secret}@{oidc_issuer}"
                             # (see `ClientCredentials.from_credentials_string`).
                             "client_credentials_env_var": "OPENEO_STAC_API_FOOBAR_CLIENT_CREDENTIALS",
-                            # Optional: see `ClientCredentialsAccessTokenProvider` for details
-                            "min_remaining_lifetime": 3600,
-                            "refresh_cooldown": 300,
                         },
                     ],
                 },
@@ -205,14 +203,12 @@ class UrlBasedAccessTokenResolver:
         return cls(rules)
 
     @staticmethod
-    def _build_client_credentials_provider(
-        *, client_credentials_env_var: str, **kwargs
-    ) -> ClientCredentialsAccessTokenProvider:
+    def _build_client_credentials_provider(*, client_credentials_env_var: str) -> ClientCredentialsAccessTokenProvider:
         credentials_string = os.environ.get(client_credentials_env_var)
         if not credentials_string:
             raise ValueError(f"Env var {client_credentials_env_var!r} not set.")
         credentials = ClientCredentials.from_credentials_string(credentials_string, strict=True)
-        return ClientCredentialsAccessTokenProvider(credentials=credentials, **kwargs)
+        return ClientCredentialsAccessTokenProvider(credentials=credentials)
 
     @classmethod
     def from_access_tokens_snapshot(cls, snapshot: Sequence[dict]) -> UrlBasedAccessTokenResolver:
@@ -246,14 +242,14 @@ class UrlBasedAccessTokenResolver:
         return []
 
     @staticmethod
-    def _first_access_token(providers: Sequence[AccessTokenProvider]) -> Optional[str]:
+    def _first_access_token(providers: Sequence[AccessTokenProvider]) -> str | None:
         for provider in providers:
             access_token = provider.get_access_token()
             if access_token:
                 return access_token
         return None
 
-    def resolve_access_token(self, url: str) -> Optional[str]:
+    def resolve_access_token(self, url: str) -> str | None:
         """Access token to use with the given URL, or `None` (no access token)."""
         return self._first_access_token(self._find_providers(url))
 
@@ -320,34 +316,28 @@ class StacApiAuth:
     """
     Process-wide STAC API auth state:
     `UrlBasedAccessTokenResolver` lazily built from the `stac_api_access_tokens` backend config
-    (or explicitly set up, e.g. in a batch job).
+    or explicitly set up, e.g. in a batch job.
     """
 
     def __init__(self):
-        self._lock = threading.Lock()
-        self._initialized = False
-        self._resolver: Optional[UrlBasedAccessTokenResolver] = None
+        self.reset()
 
     def reset(self) -> None:
         """Reset to (lazy) initialization from config."""
-        with self._lock:
-            self._initialized = False
-            self._resolver = None
+        self._resolver = _NOT_INITIALIZED
 
-    def set_access_token_resolver(self, resolver: Optional[UrlBasedAccessTokenResolver]) -> None:
-        with self._lock:
-            self._resolver = resolver
-            self._initialized = True
+    def set_access_token_resolver(self, resolver: UrlBasedAccessTokenResolver | None) -> None:
+        self._resolver = resolver
 
-    def get_access_token_resolver(self) -> Optional[UrlBasedAccessTokenResolver]:
-        with self._lock:
-            if not self._initialized:
-                config = get_backend_config().stac_api_access_tokens
-                self._resolver = UrlBasedAccessTokenResolver.from_config(config) if config else None
-                self._initialized = True
-            return self._resolver
+    def get_access_token_resolver(self) -> UrlBasedAccessTokenResolver | None:
+        if self._resolver is _NOT_INITIALIZED:
+            # Lazy init from config in general (webapp) case.
+            # Note in batch job context, the resolver is likely primed explicitly from setup_batch_job().
+            config = get_backend_config().stac_api_access_tokens
+            self.set_access_token_resolver(UrlBasedAccessTokenResolver.from_config(config) if config else None)
+        return self._resolver
 
-    def get_requests_auth(self) -> Optional[RequestsBearerTokenAuth]:
+    def get_requests_auth(self) -> RequestsBearerTokenAuth | None:
         """Get as `requests` auth (e.g. for `session.auth`), if any."""
         resolver = self.get_access_token_resolver()
         return RequestsBearerTokenAuth(resolver) if resolver else None
@@ -365,17 +355,18 @@ class StacApiAuth:
             snapshot = []
         return base64.b64encode(json.dumps(snapshot).encode("utf8")).decode("ascii")
 
-    def setup_batch_job(self, encoded_snapshot: Optional[str]) -> None:
+    def setup_batch_job(self, encoded_snapshot: str | None) -> None:
         """
         Set up in a batch job, from the (base64 encoded JSON) access token snapshot passed by the web app.
         Note: the batch job does not have the client credentials (or `stac_api_access_tokens` config), so no refresh attempts.
         """
         resolver = None
-        try:
-            snapshot = json.loads(base64.b64decode(encoded_snapshot)) if encoded_snapshot else []
-            resolver = UrlBasedAccessTokenResolver.from_access_tokens_snapshot(snapshot)
-        except Exception as e:
-            _log.warning(f"Failed to set up STAC API auth in batch job: {e!r}")
+        if encoded_snapshot:
+            try:
+                snapshot = json.loads(base64.b64decode(encoded_snapshot))
+                resolver = UrlBasedAccessTokenResolver.from_access_tokens_snapshot(snapshot)
+            except Exception as e:
+                _log.warning(f"Failed to set up STAC API auth in batch job: {e!r}")
         # Always explicitly set up (also without resolver): no attempts to use client credentials in batch job.
         self.set_access_token_resolver(resolver)
 
