@@ -38,7 +38,7 @@ class OidcMock:
     """
     Stand-in OIDC provider (with the default `responses` mock) for the client credentials flow.
     Inspired by `openeo.rest.auth.testing.OidcMock` (which is `requests_mock` based).
-    Issues predictable access tokens: "t0k3n-0", "t0k3n-1", ...
+    Issues predictable access tokens: "{client_id}:token-0", "{client_id}:token-1", ...
     """
 
     def __init__(
@@ -72,7 +72,7 @@ class OidcMock:
             return 400, {}, json.dumps({"error": "unsupported_grant_type"})
         if (params.get("client_id"), params.get("client_secret")) not in self.clients.items():
             return 401, {}, json.dumps({"error": "invalid_client"})
-        access_token = f"t0k3n-{len(self.issued_tokens)}"
+        access_token = f"{params['client_id']}:token-{len(self.issued_tokens)}"
         self.issued_tokens.append(access_token)
         body = {"access_token": access_token, "token_type": "Bearer", "expires_in": self.access_token_expires_in}
         return (200, {}, json.dumps(body))
@@ -83,10 +83,6 @@ def oidc_mock() -> OidcMock:
     # Activate the default `responses` mock (no need for `@responses.activate`).
     with responses.mock:
         yield OidcMock()
-
-
-def _client_credentials_source(env_var="STAC_TEST_CREDENTIALS") -> dict:
-    return {"type": "oidc_client_credentials", "client_credentials_env_var": env_var}
 
 
 class TestStaticAccessTokenProvider:
@@ -118,9 +114,9 @@ def client_credentials(oidc_mock) -> ClientCredentials:
 class TestClientCredentialsAccessTokenProvider:
     def test_basic(self, oidc_mock, client_credentials):
         provider = ClientCredentialsAccessTokenProvider(credentials=client_credentials)
-        assert provider.get_access_token() == "t0k3n-0"
+        assert provider.get_access_token() == "client-123:token-0"
         # check basic caching
-        assert provider.get_access_token() == "t0k3n-0"
+        assert provider.get_access_token() == "client-123:token-0"
 
         assert len(oidc_mock.token_requests) == 1
 
@@ -131,16 +127,36 @@ class TestClientCredentialsAccessTokenProvider:
                 3600,
                 1800,
                 [
-                    (0, "t0k3n-0"),
-                    (1000, "t0k3n-0"),
-                    (1799, "t0k3n-0"),
-                    (1801, "t0k3n-1"),
-                    (3599, "t0k3n-1"),
-                    (3610, "t0k3n-2"),
+                    (0, "client-123:token-0"),
+                    (1000, "client-123:token-0"),
+                    (1799, "client-123:token-0"),
+                    (1801, "client-123:token-1"),
+                    (3599, "client-123:token-1"),
+                    (3610, "client-123:token-2"),
                 ],
             ),
-            (3600, 60, [(0, "t0k3n-0"), (3500, "t0k3n-0"), (3590, "t0k3n-1"), (7000, "t0k3n-1"), (7300, "t0k3n-2")]),
-            (300, 60, [(0, "t0k3n-0"), (200, "t0k3n-0"), (250, "t0k3n-1"), (1000, "t0k3n-2"), (2000, "t0k3n-3")]),
+            (
+                3600,
+                60,
+                [
+                    (0, "client-123:token-0"),
+                    (3500, "client-123:token-0"),
+                    (3590, "client-123:token-1"),
+                    (7000, "client-123:token-1"),
+                    (7300, "client-123:token-2"),
+                ],
+            ),
+            (
+                300,
+                60,
+                [
+                    (0, "client-123:token-0"),
+                    (200, "client-123:token-0"),
+                    (250, "client-123:token-1"),
+                    (1000, "client-123:token-2"),
+                    (2000, "client-123:token-3"),
+                ],
+            ),
         ],
     )
     def test_caching_and_refresh(
@@ -199,24 +215,24 @@ class TestClientCredentialsAccessTokenProvider:
 
             # Wait long enough for an actual retry
             traveller.shift(100)
-            assert provider.get_access_token() == "t0k3n-0"
+            assert provider.get_access_token() == "client-666:token-0"
             assert len(oidc_mock.token_requests) == 3
 
     def test_handle_rejected_token(self, oidc_mock, client_credentials):
         provider = ClientCredentialsAccessTokenProvider(credentials=client_credentials, refresh_cooldown=60)
         with time_machine.travel(1000, tick=False) as traveller:
-            assert provider.get_access_token() == "t0k3n-0"
+            assert provider.get_access_token() == "client-123:token-0"
             assert len(oidc_mock.token_requests) == 1
 
             # Rejection of an unknown token does nothing
             traveller.shift(10)
             provider.handle_rejected_token("old-t0k3n")
-            assert provider.get_access_token() == "t0k3n-0"
+            assert provider.get_access_token() == "client-123:token-0"
             assert len(oidc_mock.token_requests) == 1
 
             # Rejection of a known token: invalidates token and triggers a refresh cooldown
             traveller.shift(10)
-            provider.handle_rejected_token("t0k3n-0")
+            provider.handle_rejected_token("client-123:token-0")
             assert provider.get_access_token() is None
             assert len(oidc_mock.token_requests) == 1
 
@@ -226,19 +242,20 @@ class TestClientCredentialsAccessTokenProvider:
 
             # Try again after cooldown
             traveller.shift(70)
-            assert provider.get_access_token() == "t0k3n-1"
+            assert provider.get_access_token() == "client-123:token-1"
             assert len(oidc_mock.token_requests) == 2
 
 
 class TestUrlBasedAccessTokenResolver:
     def test_resolve_access_token(self):
         resolver = UrlBasedAccessTokenResolver(
-            [
+            rules=[
                 (UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n-1")]),
                 (UrlPrefixMatcher(["https://stac2.test/v1/"]), [StaticAccessTokenProvider("t0k3n-2")]),
             ]
         )
         assert resolver.resolve_access_token("https://stac.test/collections") == "t0k3n-1"
+        assert resolver.resolve_access_token("https://stac.test/v2/collections") == "t0k3n-1"
         assert resolver.resolve_access_token("https://stac2.test/v1/search") == "t0k3n-2"
         assert resolver.resolve_access_token("https://stac2.test/v2/search") is None
         assert resolver.resolve_access_token("https://stac.test.evil.test/") is None
@@ -246,7 +263,7 @@ class TestUrlBasedAccessTokenResolver:
     def test_fallback_chain(self):
         first = StaticAccessTokenProvider("t0k3n-1")
         second = StaticAccessTokenProvider("t0k3n-2")
-        resolver = UrlBasedAccessTokenResolver([(UrlPrefixMatcher(["https://stac.test/"]), [first, second])])
+        resolver = UrlBasedAccessTokenResolver(rules=[(UrlPrefixMatcher(["https://stac.test/"]), [first, second])])
         assert resolver.resolve_access_token("https://stac.test/") == "t0k3n-1"
         resolver.handle_rejected_token("https://stac.test/", "t0k3n-1")
         assert resolver.resolve_access_token("https://stac.test/") == "t0k3n-2"
@@ -255,28 +272,41 @@ class TestUrlBasedAccessTokenResolver:
 
     def test_from_config(self, oidc_mock, monkeypatch):
         monkeypatch.setenv("STAC_TEST_CREDENTIALS", f"client123:s3cr3t@{oidc_mock.oidc_issuer}")
-        oidc_mock.register_client(ClientCredentials.from_credentials_string(os.environ["STAC_TEST_CREDENTIALS"]))
         monkeypatch.setenv("STAC_TEST_CREDENTIALS_OTHER", f"other:s3cr3t@{oidc_mock.oidc_issuer}")
+        oidc_mock.register_client(ClientCredentials.from_credentials_string(os.environ["STAC_TEST_CREDENTIALS"]))
         oidc_mock.register_client(ClientCredentials.from_credentials_string(os.environ["STAC_TEST_CREDENTIALS_OTHER"]))
+
         resolver = UrlBasedAccessTokenResolver.from_config(
             [
-                {"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]},
-                {"url_prefixes": ["https://stac2.test/"], "access_token_sources": [_client_credentials_source()]},
+                {
+                    "url_prefixes": ["https://stac.test/"],
+                    "access_token_sources": [
+                        {"type": "oidc_client_credentials", "client_credentials_env_var": "STAC_TEST_CREDENTIALS"}
+                    ],
+                },
+                {
+                    "url_prefixes": ["https://stac2.test/"],
+                    "access_token_sources": [
+                        {"type": "oidc_client_credentials", "client_credentials_env_var": "STAC_TEST_CREDENTIALS"}
+                    ],
+                },
                 {
                     "url_prefixes": ["https://stac3.test/"],
-                    "access_token_sources": [_client_credentials_source(env_var="STAC_TEST_CREDENTIALS_OTHER")],
+                    "access_token_sources": [
+                        {"type": "oidc_client_credentials", "client_credentials_env_var": "STAC_TEST_CREDENTIALS_OTHER"}
+                    ],
                 },
             ]
         )
-        assert resolver.resolve_access_token("https://stac.test/search") == "t0k3n-0"
+        assert resolver.resolve_access_token("https://stac.test/search") == "client123:token-0"
         # Separate provider (token cache) per source, even for the same client
-        assert resolver.resolve_access_token("https://stac2.test/search") == "t0k3n-1"
-        assert resolver.resolve_access_token("https://stac3.test/search") == "t0k3n-2"
+        assert resolver.resolve_access_token("https://stac2.test/search") == "client123:token-1"
+        assert resolver.resolve_access_token("https://stac3.test/search") == "other:token-2"
         assert resolver.resolve_access_token("https://other.test/search") is None
 
     def test_access_tokens_snapshot(self):
         resolver = UrlBasedAccessTokenResolver(
-            [
+            rules=[
                 (UrlPrefixMatcher(["https://stac.test/special/"]), []),
                 (UrlPrefixMatcher(["https://stac.test/", "https://stac2.test/"]), [StaticAccessTokenProvider("t0k3n")]),
             ]
@@ -304,9 +334,12 @@ class TestUrlBasedAccessTokenResolver:
                     "access_token_sources": [
                         {"type": "user_access_token"},
                         {"type": "oidc_client_credentials", "client_id": "client123"},
-                        _client_credentials_source(env_var="STAC_TEST_CREDENTIALS_NOPE"),
-                        _client_credentials_source(env_var="STAC_TEST_CREDENTIALS_MALFORMED"),
-                        _client_credentials_source(),
+                        {"type": "oidc_client_credentials", "client_credentials_env_var": "STAC_TEST_CREDENTIALS_NOPE"},
+                        {
+                            "type": "oidc_client_credentials",
+                            "client_credentials_env_var": "STAC_TEST_CREDENTIALS_MALFORMED",
+                        },
+                        {"type": "oidc_client_credentials", "client_credentials_env_var": "STAC_TEST_CREDENTIALS"},
                     ],
                 },
             ]
@@ -337,7 +370,7 @@ class TestRequestsBearerTokenAuth:
     def access_token_resolver(self):
         stac_api_auth_state.set_access_token_resolver(
             UrlBasedAccessTokenResolver(
-                [(UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n")])]
+                rules=[(UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n")])]
             )
         )
 
@@ -431,10 +464,17 @@ class TestStacApiAuthState:
     def test_from_config(self, oidc_mock, monkeypatch):
         monkeypatch.setenv("STAC_TEST_CREDENTIALS", f"client123:s3cr3t@{oidc_mock.oidc_issuer}")
         oidc_mock.register_client(ClientCredentials.from_credentials_string(os.environ["STAC_TEST_CREDENTIALS"]))
-        config = [{"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]}]
+        config = [
+            {
+                "url_prefixes": ["https://stac.test/"],
+                "access_token_sources": [
+                    {"type": "oidc_client_credentials", "client_credentials_env_var": "STAC_TEST_CREDENTIALS"}
+                ],
+            }
+        ]
         with gps_config_overrides(stac_api_access_tokens=config):
             resolver = stac_api_auth_state.get_access_token_resolver()
-            assert resolver.resolve_access_token("https://stac.test/search") == "t0k3n-0"
+            assert resolver.resolve_access_token("https://stac.test/search") == "client123:token-0"
             assert stac_api_auth_state.get_access_token_resolver() is resolver
 
     def test_batch_job_relay(self, oidc_mock, monkeypatch):
@@ -443,18 +483,25 @@ class TestStacApiAuthState:
         monkeypatch.setenv("STAC_TEST_CREDENTIALS_OTHER", f"other:s3cr3t@{oidc_mock.oidc_issuer}")
         oidc_mock.register_client(ClientCredentials.from_credentials_string(os.environ["STAC_TEST_CREDENTIALS_OTHER"]))
         config = [
-            {"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]},
+            {
+                "url_prefixes": ["https://stac.test/"],
+                "access_token_sources": [
+                    {"type": "oidc_client_credentials", "client_credentials_env_var": "STAC_TEST_CREDENTIALS"}
+                ],
+            },
             {
                 "url_prefixes": ["https://stac2.test/"],
-                "access_token_sources": [_client_credentials_source(env_var="STAC_TEST_CREDENTIALS_OTHER")],
+                "access_token_sources": [
+                    {"type": "oidc_client_credentials", "client_credentials_env_var": "STAC_TEST_CREDENTIALS_OTHER"}
+                ],
             },
         ]
         with gps_config_overrides(stac_api_access_tokens=config):
             # Web app side
             snapshot = stac_api_auth_state.build_batch_job_access_tokens_snapshot()
             assert json.loads(base64.b64decode(snapshot)) == [
-                {"url_prefixes": ["https://stac.test/"], "access_token": "t0k3n-0"},
-                {"url_prefixes": ["https://stac2.test/"], "access_token": "t0k3n-1"},
+                {"url_prefixes": ["https://stac.test/"], "access_token": "client123:token-0"},
+                {"url_prefixes": ["https://stac2.test/"], "access_token": "other:token-1"},
             ]
 
         # Batch job side: no access to client secret or `stac_api_access_tokens` config
@@ -463,13 +510,20 @@ class TestStacApiAuthState:
         stac_api_auth_state.reset()
         stac_api_auth_state.setup_batch_job(snapshot)
         resolver = stac_api_auth_state.get_access_token_resolver()
-        assert resolver.resolve_access_token("https://stac.test/search") == "t0k3n-0"
-        assert resolver.resolve_access_token("https://stac2.test/search") == "t0k3n-1"
+        assert resolver.resolve_access_token("https://stac.test/search") == "client123:token-0"
+        assert resolver.resolve_access_token("https://stac2.test/search") == "other:token-1"
         assert len(oidc_mock.issued_tokens) == 2
 
     @pytest.mark.parametrize("encoded", [None, "", "W10=", "e30=", "nonsense"])
     def test_batch_job_relay_missing(self, encoded):
-        config = [{"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]}]
+        config = [
+            {
+                "url_prefixes": ["https://stac.test/"],
+                "access_token_sources": [
+                    {"type": "oidc_client_credentials", "client_credentials_env_var": "STAC_TEST_CREDENTIALS"}
+                ],
+            }
+        ]
         with gps_config_overrides(stac_api_access_tokens=config):
             stac_api_auth_state.setup_batch_job(encoded)
             # Explicitly set up without tokens (no attempt to use client credentials in batch job)
@@ -502,7 +556,7 @@ class TestRedactAuthorizationLogFilter:
     def test_pystac_client_stac_api_io(self, caplog, stac_io_factory):
         stac_api_auth_state.set_access_token_resolver(
             UrlBasedAccessTokenResolver(
-                [(UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n")])]
+                rules=[(UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n")])]
             )
         )
         caplog.set_level(logging.DEBUG)
