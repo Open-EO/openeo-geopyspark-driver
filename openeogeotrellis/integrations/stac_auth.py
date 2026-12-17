@@ -10,7 +10,7 @@ Overview:
   (through a chain of access token providers: first one providing a token wins).
 - `RequestsBearerTokenAuth`: adapter to hook `UrlBasedAccessTokenResolver` into `requests` (as `session.auth`),
   building the "Authorization" header.
-- `StacApiAuth`: process-wide state (`stac_api_auth`), built from the `stac_request_auth_handling` backend config.
+- `StacApiAuth`: process-wide state (`stac_api_auth`), built from the `stac_api_access_tokens` backend config.
 """
 
 from __future__ import annotations
@@ -134,7 +134,7 @@ class ClientCredentialsAccessTokenProvider(AccessTokenProvider):
             self._start_refresh_cooldown()
 
 
-# Supported `type`s of access token sources in the `stac_request_auth_handling` config.
+# Supported `type`s of access token sources in the `stac_api_access_tokens` config.
 # TODO: "user_access_token" (access token of the user, as first entry in a fallback chain)
 ACCESS_TOKEN_SOURCE_OIDC_CLIENT_CREDENTIALS = "oidc_client_credentials"
 
@@ -153,7 +153,7 @@ class UrlBasedAccessTokenResolver:
     @classmethod
     def from_config(cls, config: Sequence[dict]) -> UrlBasedAccessTokenResolver:
         """
-        Build from `stac_request_auth_handling` backend config (list of dicts), e.g.:
+        Build from `stac_api_access_tokens` backend config (list of dicts), e.g.:
 
             [
                 {
@@ -186,7 +186,7 @@ class UrlBasedAccessTokenResolver:
                 matcher = UrlPrefixMatcher(rule["url_prefixes"])
                 sources = list(rule.get("access_token_sources", []))
             except Exception as e:
-                _log.error(f"Skipping invalid `stac_request_auth_handling` rule {rule_index}: {e!r}")
+                _log.error(f"Skipping invalid `stac_api_access_tokens` rule {rule_index}: {e!r}")
                 continue
             providers = []
             for source_index, source in enumerate(sources):
@@ -199,7 +199,7 @@ class UrlBasedAccessTokenResolver:
                         raise ValueError(f"Unsupported type {source_type!r}")
                 except Exception as e:
                     _log.error(
-                        f"Skipping invalid `stac_request_auth_handling` rule {rule_index} source {source_index}: {e!r}"
+                        f"Skipping invalid `stac_api_access_tokens` rule {rule_index} source {source_index}: {e!r}"
                     )
             rules.append((matcher, providers))
         return cls(rules)
@@ -319,7 +319,7 @@ class RequestsBearerTokenAuth(requests.auth.AuthBase):
 class StacApiAuth:
     """
     Process-wide STAC API auth state:
-    `UrlBasedAccessTokenResolver` lazily built from the `stac_request_auth_handling` backend config
+    `UrlBasedAccessTokenResolver` lazily built from the `stac_api_access_tokens` backend config
     (or explicitly set up, e.g. in a batch job).
     """
 
@@ -342,7 +342,7 @@ class StacApiAuth:
     def get_access_token_resolver(self) -> Optional[UrlBasedAccessTokenResolver]:
         with self._lock:
             if not self._initialized:
-                config = get_backend_config().stac_request_auth_handling
+                config = get_backend_config().stac_api_access_tokens
                 self._resolver = UrlBasedAccessTokenResolver.from_config(config) if config else None
                 self._initialized = True
             return self._resolver
@@ -368,7 +368,7 @@ class StacApiAuth:
     def setup_batch_job(self, encoded_snapshot: Optional[str]) -> None:
         """
         Set up in a batch job, from the (base64 encoded JSON) access token snapshot passed by the web app.
-        Note: the batch job does not have the client credentials (or `stac_request_auth_handling` config), so no refresh attempts.
+        Note: the batch job does not have the client credentials (or `stac_api_access_tokens` config), so no refresh attempts.
         """
         resolver = None
         try:

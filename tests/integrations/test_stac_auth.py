@@ -196,19 +196,19 @@ class TestUrlBasedAccessTokenResolver:
                 },
             ]
         )
-        assert "Skipping invalid `stac_request_auth_handling` rule 0: ValueError(" in caplog.text
-        assert "Skipping invalid `stac_request_auth_handling` rule 1: KeyError('url_prefixes')" in caplog.text
+        assert "Skipping invalid `stac_api_access_tokens` rule 0: ValueError(" in caplog.text
+        assert "Skipping invalid `stac_api_access_tokens` rule 1: KeyError('url_prefixes')" in caplog.text
         assert (
-            "Skipping invalid `stac_request_auth_handling` rule 2 source 0: ValueError(\"Unsupported type 'user_access_token'\")"
+            "Skipping invalid `stac_api_access_tokens` rule 2 source 0: ValueError(\"Unsupported type 'user_access_token'\")"
             in caplog.text
         )
-        assert "Skipping invalid `stac_request_auth_handling` rule 2 source 1: TypeError(" in caplog.text
+        assert "Skipping invalid `stac_api_access_tokens` rule 2 source 1: TypeError(" in caplog.text
         assert (
-            "Skipping invalid `stac_request_auth_handling` rule 2 source 2: ValueError(\"Env var 'STAC_TEST_CREDENTIALS_NOPE' not set.\")"
+            "Skipping invalid `stac_api_access_tokens` rule 2 source 2: ValueError(\"Env var 'STAC_TEST_CREDENTIALS_NOPE' not set.\")"
             in caplog.text
         )
         assert (
-            "Skipping invalid `stac_request_auth_handling` rule 2 source 3: ValueError('Failed parsing ClientCredentials"
+            "Skipping invalid `stac_api_access_tokens` rule 2 source 3: ValueError('Failed parsing ClientCredentials"
             in caplog.text
         )
         assert "source 4" not in caplog.text
@@ -316,7 +316,7 @@ class TestStacApiAuth:
     @responses.activate
     def test_from_config(self, oidc_mock):
         config = [{"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]}]
-        with gps_config_overrides(stac_request_auth_handling=config):
+        with gps_config_overrides(stac_api_access_tokens=config):
             resolver = stac_api_auth.get_access_token_resolver()
             assert resolver.resolve_access_token("https://stac.test/search") == "t0k3n0"
             assert stac_api_auth.get_access_token_resolver() is resolver
@@ -330,7 +330,7 @@ class TestStacApiAuth:
                 "access_token_sources": [_client_credentials_source(env_var="STAC_TEST_CREDENTIALS_OTHER")],
             },
         ]
-        with gps_config_overrides(stac_request_auth_handling=config):
+        with gps_config_overrides(stac_api_access_tokens=config):
             # Web app side
             snapshot = stac_api_auth.build_batch_job_access_tokens_snapshot()
             assert json.loads(base64.b64decode(snapshot)) == [
@@ -338,7 +338,7 @@ class TestStacApiAuth:
                 {"url_prefixes": ["https://stac2.test/"], "access_token": "t0k3n1"},
             ]
 
-        # Batch job side: no access to client secret or `stac_request_auth_handling` config
+        # Batch job side: no access to client secret or `stac_api_access_tokens` config
         monkeypatch.delenv("STAC_TEST_CREDENTIALS")
         monkeypatch.delenv("STAC_TEST_CREDENTIALS_OTHER")
         stac_api_auth.reset()
@@ -351,7 +351,7 @@ class TestStacApiAuth:
     @pytest.mark.parametrize("encoded", [None, "", "W10=", "e30=", "nonsense"])
     def test_batch_job_relay_missing(self, encoded):
         config = [{"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]}]
-        with gps_config_overrides(stac_request_auth_handling=config):
+        with gps_config_overrides(stac_api_access_tokens=config):
             stac_api_auth.setup_batch_job(encoded)
             # Explicitly set up without tokens (no attempt to use client credentials in batch job)
             resolver = stac_api_auth.get_access_token_resolver()

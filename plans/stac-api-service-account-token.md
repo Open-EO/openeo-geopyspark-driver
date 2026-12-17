@@ -237,7 +237,7 @@ Deviations from the design above, to keep the (hot-patch) diff contained
 - All logic in a single new module `openeogeotrellis/integrations/stac_auth.py`.
 - Config: generic data structure (no new classes/modules in `openeogeotrellis/config`,
   to avoid compatibility issues between configs and older images):
-  `stac_request_auth_handling: List[dict]` with rules of `url_prefixes` and a fallback chain of `access_token_sources`
+  `stac_api_access_tokens: List[dict]` with rules of `url_prefixes` and a fallback chain of `access_token_sources`
   (first source providing a token wins, without token: no auth).
   Only source type `oidc_client_credentials` for now (client credentials from a single env var,
   as `{client_id}:{client_secret}@{oidc_issuer}` string, parsed with `ClientCredentials.from_credentials_string`),
@@ -257,9 +257,9 @@ Deviations from the design above, to keep the (hot-patch) diff contained
   Requests that already have an `Authorization` header (e.g. `StacApiWorkspace`) are left alone.
 - Batch job relay: JSON list of resolved tokens per rule (`[{"url_prefixes": [...], "access_token": ...}, ...]`)
   through Spark conf
-  `spark.openeo.stac_api_access_tokens` (base64 encoded in Python, to embed as is in both SparkApplication templates);
+  `spark.openeo.stac_api_access_tokens_snapshot` (base64 encoded in Python, to embed as is in both SparkApplication templates);
   `deploy/batch_job.py` always sets up `stac_api_auth` with static tokens (or none),
-  so the batch job never attempts client credentials and does not need the `stac_request_auth_handling` config.
+  so the batch job never attempts client credentials and does not need the `stac_api_access_tokens` config.
   No expiry tracking in the batch job: rejected tokens are dropped after the first 401/403.
 - No user facing docs yet (until the design is settled).
 - Step 6 (`load_stac` end-to-end test) not done yet: covered by StacIO level tests in `tests/integrations/test_stac_auth.py`.

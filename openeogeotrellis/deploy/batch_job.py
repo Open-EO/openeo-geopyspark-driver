@@ -195,7 +195,7 @@ def main(argv: List[str]) -> None:
             default_sentinel_hub_credentials = _get_sentinel_hub_credentials_from_spark_conf(sc.getConf())
             vault_token = _get_vault_token(sc.getConf())
             access_token = _get_access_token(sc.getConf())
-            stac_api_auth.setup_batch_job(sc.getConf().get("spark.openeo.stac_api_access_tokens"))
+            stac_api_auth.setup_batch_job(sc.getConf().get("spark.openeo.stac_api_access_tokens_snapshot"))
 
             if get_backend_config().setup_kerberos_auth:
                 setup_kerberos_auth(principal, key_tab)

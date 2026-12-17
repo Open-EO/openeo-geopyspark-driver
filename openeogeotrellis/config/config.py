@@ -478,7 +478,7 @@ class GpsBackendConfig(OpenEoBackendConfig):
     Access token handling of requests to certain STAC APIs (e.g. for throttling purposes):
     list of rules (dicts), see `openeogeotrellis.integrations.stac_auth.UrlBasedAccessTokenResolver.from_config` for the format.
     """
-    stac_request_auth_handling: List[dict] = attrs.Factory(list)
+    stac_api_access_tokens: List[dict] = attrs.Factory(list)
 
     # Default sar_backscatter `implementation_version` option: "1", "2" or "3"
     sar_backscatter_default_implementation_version: str = attrs.field(
