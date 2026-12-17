@@ -106,7 +106,10 @@ def get_pixel_value_scaling_mode(*, feature_flags: dict, url: str) -> PixelValue
     # TODO: possible to eliminate the need for this ad-hoc URL-based guessing? E.g. discover from STAC metadata itself?
     if any(
         [
-            re.match(r"^https?://stac\.dataspace\.copernicus\.eu/v\d+/collections/sentinel-2-l[12][ac]", url),
+            re.match(
+                r"^https?://stac\.([a-z0-9]+\.)?dataspace\.copernicus\.eu/v\d+/collections/sentinel-2-l[12][ac]",
+                url,
+            ),
             re.match(r"^https?://stac\.terrascope\.be/collections/terrascope-s2-toc-v\d+", url),
             url == "https://stac.test/collections/sentinel-2-l2a",
         ]

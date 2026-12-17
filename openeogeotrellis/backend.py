@@ -705,7 +705,13 @@ Example usage:
                     "title":"Zarr",
                     "description": "chunked, compressed, N-dimensional arrays, designed for parallel computing (experimental)",
                     "gis_data_types": ["raster"],
-                    "parameters":{},
+                    "parameters": {
+                        "filename_prefix": {
+                            "type": "string",
+                            "description": "Specifies the filename prefix of the Zarr output.",
+                            "default": None,
+                        },
+                    },
                 },
             }
         }

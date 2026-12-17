@@ -26,7 +26,13 @@ without compromising stable operations.
 - `aggregate_spatial`: Parquet and in-memory results are no longer converted to CSV and read back again: JSON, GeoParquet, NetCDF, CovJSON and vector cube conversion use the data directly, and a CSV file is only written when the result is requested as CSV (or for `run_udf`). Recommended settings: [docs/aggregate_spatial_output.md](docs/aggregate_spatial_output.md) ([openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671))
 - `scripts/batch_job_log4j2.xml`: log `org.apache.parquet` at `warn`, as its per-row `debug` logging made writing Parquet 4–5x slower. ([openeo-geotrellis-extensions#1012](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1012))
 - `save_result`: by default, include process graph node ID in output file names of type `GTiff`, `netCDF` and `Zarr`. This breaking change only applies to STAC 1.1 job results and `filename_prefix` can still be used to override it. ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
+- `job_tracker_v2`: log the final Spark application error message at INFO instead of ERROR level.
+- Advertise the `filename_prefix` option for Zarr output. ([#2070](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2070))
+- Layer catalog management: preserve STAC 1.1 top-level band metadata (`eo:common_name`, wavelengths, `gsd`, etc.) when extracting collection band metadata. ([#2114](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2114))
+- `load_stac`: also infer Sentinel-2 reflectance offset mode from CDSE STAC URL variants like `stac.opensearch.dataspace.copernicus.eu` and `stac.old.dataspace.copernicus.eu`. ([#2118](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2118))
+- Layer catalog management: automatically convert "recent" temporal extents to half-open to avoid baking in the build time.
 - Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs). ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
+
 
 ## 0.74.0
 
