@@ -2581,13 +2581,13 @@ class GpsBatchJobs(backend.BatchJobs):
 
                 if "bands" in asset:
                     asset["bands"] = [Band.from_dict(b) for b in asset["bands"]]
-                results_dict[asset_key] = asset
 
-            asset.setdefault(
-                # older jobs don't specify "file:local_path" explicitly
-                BatchJobs.ASSET_LOCAL_PATH,
-                relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir),
-            )
+                asset.setdefault(
+                    # older jobs don't specify "file:local_path" explicitly
+                    BatchJobs.ASSET_LOCAL_PATH,
+                    relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir),
+                )
+                results_dict[asset_key] = asset
 
         return results_dict
 

@@ -2223,6 +2223,28 @@ class TestGpsBatchJobs:
             "B11": "custom/B11.tif",
         }
 
+    def test_get_result_metadata_legacy_out_asset_without_href(
+        self, kube_no_zk, backend_implementation, job_registry, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(backend_implementation.batch_jobs, "_batch_job_work_dir_root", tmp_path / "jobs")
+        job_metadata = self._create_dummy_batch_job(backend_implementation, self._dummy_user)
+        job_id = job_metadata.id
+        job_dir = backend_implementation.batch_jobs.get_job_output_dir(job_id)
+        job_dir.mkdir(parents=True)
+        (job_dir / "out").write_bytes(b"dummy")
+
+        job_metadata_json_path = tmp_path / "job_metadata.json"
+        with open(job_metadata_json_path, "w") as f:
+            # very old jobs: single "out" asset without href
+            json.dump({"assets": {"out": {"bands": [], "nodata": None, "media_type": "image/tiff"}}}, fp=f)
+        job_registry.set_status(job_id=job_id, status=JOB_STATUS.FINISHED)
+        job_registry.set_results_metadata_uri(job_id=job_id, results_metadata_uri=f"file://{job_metadata_json_path}")
+
+        result_metadata = backend_implementation.batch_jobs.get_result_metadata(
+            job_id=job_id, user_id=self._dummy_user.user_id
+        )
+        assert {key: asset["file:local_path"] for key, asset in result_metadata.assets.items()} == {"out": "out"}
+
     @staticmethod
     def _create_dummy_batch_job(backend_implementation, user) -> BatchJobMetadata:
         return backend_implementation.batch_jobs.create_job(
