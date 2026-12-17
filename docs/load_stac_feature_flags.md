@@ -140,6 +140,24 @@ Possible values:
 ### `deduplicate_items`
 Whether to deduplicate items retrieved from the STAC API.
 
+### `apply_sentinel2_reflectance_offset`
+
+Boolean toggle:
+whether to apply the (legacy) Sentinel-2 reflectance offset handling to pixel values:
+for Sentinel-2 reflectance assets (detected through `eo:center_wavelength` band metadata),
+the pixel values are offset with the ratio `raster:offset / raster:scale`
+(e.g. -1000 for processing baseline 04.00 and later),
+so that values stay in the original digital number range (without scaling).
+Other assets (e.g. classification or angle bands) are left untouched.
+
+
+Typically used in layer-catalog-based configuration,
+but can also be set directly in `load_stac` usage.
+Takes precedence over `apply_raster_scale_and_offset`.
+
+When not explicitly enabled, this mode is still automatically inferred
+for some well-known Sentinel-2 STAC collection URLs (e.g. on CDSE or Terrascope);
+otherwise no pixel value scaling is applied.
 
 ### `use_raw_asset_href`
 
