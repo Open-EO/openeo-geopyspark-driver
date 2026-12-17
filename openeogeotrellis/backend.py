@@ -124,7 +124,7 @@ from openeogeotrellis.integrations.kubernetes import (
 from openeogeotrellis.integrations.s3proxy.asset_urls import PresignedS3AssetUrls
 from openeogeotrellis.integrations.s3proxy.exceptions import ProxyException, S3ProxyUnsupportedBucketType
 from openeogeotrellis.integrations.s3proxy.s3_shared_context import presign_s3_urls_for_internal_usage
-from openeogeotrellis.integrations.stac_auth import stac_api_auth
+from openeogeotrellis.integrations.stac_auth import stac_api_auth_state
 from openeogeotrellis.integrations.job_storage import get_job_storage, get_results_metadata_key, JobStorage
 from openeogeotrellis.integrations.stac import ResilientStacIO
 from openeogeotrellis.integrations.traefik import Traefik
@@ -2138,7 +2138,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 mount_tmp=mount_tmp,
                 use_pvc=use_pvc,
                 access_token=user.internal_auth_data["access_token"],
-                stac_api_access_tokens_snapshot=stac_api_auth.build_batch_job_access_tokens_snapshot(),
+                stac_api_access_tokens_snapshot=stac_api_auth_state.build_batch_job_access_tokens_snapshot(),
                 fuse_mount_batchjob_s3_bucket=get_backend_config().fuse_mount_batchjob_s3_bucket,
                 shared_results_pvc=get_backend_config().shared_results_pvc,
                 UDF_PYTHON_DEPENDENCIES_FOLDER_NAME=UDF_PYTHON_DEPENDENCIES_FOLDER_NAME,

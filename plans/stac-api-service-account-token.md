@@ -252,14 +252,14 @@ Deviations from the design above, to keep the (hot-patch) diff contained
   with `min_remaining_lifetime` as expiration buffer), adding a cooldown (`refresh_cooldown`)
   after failures or rejections. No openeo-python-driver change needed.
   `min_remaining_lifetime` and `refresh_cooldown` are constructor defaults, not configurable through the config.
-- Process-wide state encapsulated in class `StacApiAuth` (single instance `stac_api_auth`).
+- Process-wide state encapsulated in class `StacApiAuthState` (single instance `stac_api_auth_state`).
 - No `auth_headers` parameters/plumbing: `ResilientStacIO` and `LoggingStacApiIO` set
-  `session.auth` (`RequestsBearerTokenAuth`) from `stac_api_auth`, unless the session already has auth.
+  `session.auth` (`RequestsBearerTokenAuth`) from `stac_api_auth_state`, unless the session already has auth.
   Requests that already have an `Authorization` header (e.g. `StacApiWorkspace`) are left alone.
 - Batch job relay: JSON list of resolved tokens per rule (`[{"url_prefixes": [...], "access_token": ...}, ...]`)
   through Spark conf
   `spark.openeo.stac_api_access_tokens_snapshot` (base64 encoded in Python, to embed as is in both SparkApplication templates);
-  `deploy/batch_job.py` always sets up `stac_api_auth` with static tokens (or none),
+  `deploy/batch_job.py` always sets up `stac_api_auth_state` with static tokens (or none),
   so the batch job never attempts client credentials and does not need the `stac_api_access_tokens` config.
   No expiry tracking in the batch job: rejected tokens are dropped after the first 401/403.
 - No user facing docs yet (until the design is settled).

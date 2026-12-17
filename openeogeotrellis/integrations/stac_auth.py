@@ -10,7 +10,7 @@ Overview:
   (through a chain of access token providers: first one providing a token wins).
 - `RequestsBearerTokenAuth`: adapter to hook `UrlBasedAccessTokenResolver` into `requests` (as `session.auth`),
   building the "Authorization" header.
-- `StacApiAuth`: process-wide state (`stac_api_auth`), built from the `stac_api_access_tokens` backend config.
+- `StacApiAuthState`: process-wide state (`stac_api_auth_state`), built from the `stac_api_access_tokens` backend config.
 """
 
 from __future__ import annotations
@@ -312,7 +312,7 @@ class RequestsBearerTokenAuth(requests.auth.AuthBase):
         return retry_response
 
 
-class StacApiAuth:
+class StacApiAuthState:
     """
     Process-wide STAC API auth state:
     `UrlBasedAccessTokenResolver` lazily built from the `stac_api_access_tokens` backend config
@@ -337,8 +337,11 @@ class StacApiAuth:
             self.set_access_token_resolver(UrlBasedAccessTokenResolver.from_config(config) if config else None)
         return self._resolver
 
-    def get_requests_auth(self) -> RequestsBearerTokenAuth | None:
-        """Get as `requests` auth (e.g. for `session.auth`), if any."""
+    def build_requests_auth_handler(self) -> RequestsBearerTokenAuth | None:
+        """
+        Build a `requests` auth handler (`requests.auth.AuthBase`, e.g. for `session.auth`)
+        that adds the access token header to requests, if any.
+        """
         resolver = self.get_access_token_resolver()
         return RequestsBearerTokenAuth(resolver) if resolver else None
 
@@ -371,7 +374,9 @@ class StacApiAuth:
         self.set_access_token_resolver(resolver)
 
 
-stac_api_auth = StacApiAuth()
+# Global state: not ideal, but no cheap alternative at the moment
+# (dependency injection would require plumbing through all `load_stac` code paths to the STAC IO constructors).
+stac_api_auth_state = StacApiAuthState()
 
 
 class _RedactAuthorizationLogFilter(logging.Filter):

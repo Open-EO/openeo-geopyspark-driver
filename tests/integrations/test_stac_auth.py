@@ -16,7 +16,7 @@ from openeogeotrellis.integrations.stac_auth import (
     UrlBasedAccessTokenResolver,
     ClientCredentialsAccessTokenProvider,
     StaticAccessTokenProvider,
-    stac_api_auth,
+    stac_api_auth_state,
 )
 from openeogeotrellis.testing import gps_config_overrides
 from openeogeotrellis.util.url import UrlPrefixMatcher
@@ -26,10 +26,10 @@ TOKEN_URL = "https://oidc.test/token"
 
 
 @pytest.fixture(autouse=True)
-def reset_stac_api_auth():
-    stac_api_auth.reset()
+def reset_stac_api_auth_state():
+    stac_api_auth_state.reset()
     yield
-    stac_api_auth.reset()
+    stac_api_auth_state.reset()
 
 
 @pytest.fixture
@@ -220,7 +220,7 @@ class TestUrlBasedAccessTokenResolver:
 class TestRequestsBearerTokenAuth:
     @pytest.fixture(autouse=True)
     def access_token_resolver(self):
-        stac_api_auth.set_access_token_resolver(
+        stac_api_auth_state.set_access_token_resolver(
             UrlBasedAccessTokenResolver(
                 [(UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n")])]
             )
@@ -282,7 +282,7 @@ class TestRequestsBearerTokenAuth:
         # `requests` strips the "Authorization" header on cross-host redirect: no retry without it.
         responses.get("https://stac.test/c1", status=302, headers={"Location": "https://other.test/c1"})
         responses.get("https://other.test/c1", status=403)
-        resp = requests.get("https://stac.test/c1", auth=stac_api_auth.get_requests_auth())
+        resp = requests.get("https://stac.test/c1", auth=stac_api_auth_state.build_requests_auth_handler())
         assert resp.status_code == 403
         assert [c.request.headers.get("Authorization") for c in responses.calls] == ["Bearer t0k3n", None]
 
@@ -307,19 +307,19 @@ class TestRequestsBearerTokenAuth:
         assert session.auth == ("john", "j0hn")
 
 
-class TestStacApiAuth:
+class TestStacApiAuthState:
     def test_default_none(self):
-        assert stac_api_auth.get_access_token_resolver() is None
-        assert stac_api_auth.get_requests_auth() is None
-        assert base64.b64decode(stac_api_auth.build_batch_job_access_tokens_snapshot()) == b"[]"
+        assert stac_api_auth_state.get_access_token_resolver() is None
+        assert stac_api_auth_state.build_requests_auth_handler() is None
+        assert base64.b64decode(stac_api_auth_state.build_batch_job_access_tokens_snapshot()) == b"[]"
 
     @responses.activate
     def test_from_config(self, oidc_mock):
         config = [{"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]}]
         with gps_config_overrides(stac_api_access_tokens=config):
-            resolver = stac_api_auth.get_access_token_resolver()
+            resolver = stac_api_auth_state.get_access_token_resolver()
             assert resolver.resolve_access_token("https://stac.test/search") == "t0k3n0"
-            assert stac_api_auth.get_access_token_resolver() is resolver
+            assert stac_api_auth_state.get_access_token_resolver() is resolver
 
     @responses.activate
     def test_batch_job_relay(self, oidc_mock, monkeypatch):
@@ -332,7 +332,7 @@ class TestStacApiAuth:
         ]
         with gps_config_overrides(stac_api_access_tokens=config):
             # Web app side
-            snapshot = stac_api_auth.build_batch_job_access_tokens_snapshot()
+            snapshot = stac_api_auth_state.build_batch_job_access_tokens_snapshot()
             assert json.loads(base64.b64decode(snapshot)) == [
                 {"url_prefixes": ["https://stac.test/"], "access_token": "t0k3n0"},
                 {"url_prefixes": ["https://stac2.test/"], "access_token": "t0k3n1"},
@@ -341,9 +341,9 @@ class TestStacApiAuth:
         # Batch job side: no access to client secret or `stac_api_access_tokens` config
         monkeypatch.delenv("STAC_TEST_CREDENTIALS")
         monkeypatch.delenv("STAC_TEST_CREDENTIALS_OTHER")
-        stac_api_auth.reset()
-        stac_api_auth.setup_batch_job(snapshot)
-        resolver = stac_api_auth.get_access_token_resolver()
+        stac_api_auth_state.reset()
+        stac_api_auth_state.setup_batch_job(snapshot)
+        resolver = stac_api_auth_state.get_access_token_resolver()
         assert resolver.resolve_access_token("https://stac.test/search") == "t0k3n0"
         assert resolver.resolve_access_token("https://stac2.test/search") == "t0k3n1"
         assert len(oidc_mock) == 2
@@ -352,9 +352,9 @@ class TestStacApiAuth:
     def test_batch_job_relay_missing(self, encoded):
         config = [{"url_prefixes": ["https://stac.test/"], "access_token_sources": [_client_credentials_source()]}]
         with gps_config_overrides(stac_api_access_tokens=config):
-            stac_api_auth.setup_batch_job(encoded)
+            stac_api_auth_state.setup_batch_job(encoded)
             # Explicitly set up without tokens (no attempt to use client credentials in batch job)
-            resolver = stac_api_auth.get_access_token_resolver()
+            resolver = stac_api_auth_state.get_access_token_resolver()
             assert resolver is None or resolver.resolve_access_token("https://stac.test/search") is None
 
 
@@ -381,7 +381,7 @@ class TestRedactAuthorizationLogFilter:
     )
     @responses.activate
     def test_pystac_client_stac_api_io(self, caplog, stac_io_factory):
-        stac_api_auth.set_access_token_resolver(
+        stac_api_auth_state.set_access_token_resolver(
             UrlBasedAccessTokenResolver(
                 [(UrlPrefixMatcher(["https://stac.test/"]), [StaticAccessTokenProvider("t0k3n")])]
             )
