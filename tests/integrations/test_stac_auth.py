@@ -492,6 +492,22 @@ class TestRequestsBearerTokenAuth:
         if status_on_auth >= 400:
             assert f"Access token rejected for 'https://stac.test/c1' (status {status_on_auth})" in caplog.text
 
+    @responses.activate
+    def test_retry_keeps_other_response_hooks(self, url_based_access_token_resolver):
+        responses.add_callback(
+            responses.GET,
+            "https://stac.test/c1",
+            callback=lambda request: (403 if "Authorization" in request.headers else 200, {}, "{}"),
+        )
+        seen = []
+        session = requests.Session()
+        session.auth = RequestsBearerTokenAuth(resolver=url_based_access_token_resolver)
+        session.hooks["response"].append(lambda response, **kwargs: seen.append(response.status_code))
+
+        resp = session.get("https://stac.test/c1")
+        assert resp.status_code == 200
+        assert seen == [200]
+
     @pytest.mark.parametrize("status_on_auth", [200, 403])
     @pytest.mark.parametrize(
         ["method", "expected_url", "expected_body"],

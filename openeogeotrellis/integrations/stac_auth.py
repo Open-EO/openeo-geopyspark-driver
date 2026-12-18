@@ -314,8 +314,6 @@ class RequestsBearerTokenAuth(requests.auth.AuthBase):
         response.close()
         retry = response.request.copy()
         del retry.headers["Authorization"]
-        # Avoid handling the response of the retry again.
-        retry.deregister_hook("response", self._retry_without_token_if_rejected)
 
         retry_response = response.connection.send(retry, **kwargs)
         retry_response.history.append(response)
