@@ -362,6 +362,13 @@ class GpsBackendConfig(OpenEoBackendConfig):
     default_shard_parallelism: int = 2
     max_shard_parallelism: int = 8
 
+    """
+    Default number of in-driver retries for a failed shard Spark job (see "sharding").
+    Can be overridden with the "shard-retries" job option, up to `max_shard_retries`.
+    """
+    default_shard_retries: int = 2
+    max_shard_retries: int = 5
+
     job_dependencies_poll_interval_seconds: float = 60  # poll every x seconds
     job_dependencies_max_poll_delay_seconds: float = 60 * 60 * 24 * 7  # for a maximum delay of y seconds
 

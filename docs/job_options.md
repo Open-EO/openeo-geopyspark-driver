@@ -60,6 +60,7 @@ With `sharding` (defaults to `false`), a batch job that exports a single data cu
 is computed in parts ("shards") instead of in one go: every shard (a spatial block of pixels matching a Zarr v3 shard)
 is computed and written by its own Spark job, with at most `shard-parallelism` (backend default 2, maximum 8) shards
 in flight at the same time.
+Failed shard Spark jobs are retried in-driver up to `shard-retries` times (backend default 2, maximum 5) before failing the batch job (no partial results are emitted on permanent failure).
 The result is the same as without sharding, only the work is split up.
 
 The size of a shard uses the `shard_size` format option of Zarr `save_result` (a mapping per dimension, e.g.
@@ -71,6 +72,7 @@ cube.save_result(format="Zarr", options={"shard_size": {"x": 4096, "y": 4096}})
 job_options={
     "sharding": True,
     "shard-parallelism": 2,
+    "shard-retries": 2,
 }
 ```
 

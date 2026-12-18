@@ -359,6 +359,7 @@ def run_job(
                 pg_copy,
                 evaluate=evaluate_for_shard,
                 parallelism=parsed_job_options.shard_parallelism,
+                retries=parsed_job_options.shard_retries,
             ):
                 result, tracer = sharded.result, sharded.tracer
         if result is None:
