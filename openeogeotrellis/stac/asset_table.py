@@ -134,29 +134,110 @@ def _is_sentinel2_reflectance_asset(asset: pystac.Asset) -> bool:
     return False
 
 
-def _get_raster_scale_and_offset(*, item: pystac.Item, asset: pystac.Asset) -> Tuple[float, float]:
+def _first_not_none(*values: Any, default: Any = None) -> Any:
+    for value in values:
+        if value is not None:
+            return value
+    return default
+
+
+def _get_asset_band_metadata(
+    asset: pystac.Asset, *, band_name: Optional[str] = None, band_index: Optional[int] = None
+) -> Dict[str, Any]:
     """
-    Get raster:scale and raster:offset metadata from asset or its parent item
+    Look up per-band metadata dict on an asset from STAC 1.1 `bands` or STAC 1.0 `raster:bands`.
+    """
+    for key in ("bands", "raster:bands"):
+        entries = asset.extra_fields.get(key)
+        if not isinstance(entries, list):
+            continue
+        if band_name is not None:
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("name") == band_name:
+                    return entry
+        if band_index is not None and 0 <= band_index < len(entries) and isinstance(entries[band_index], dict):
+            return entries[band_index]
+    return {}
+
+
+def _is_subdataset_by_name_asset(href: str) -> bool:
+    """
+    Subdataset-based containers (.hdf, .nc) resolve bands by band name (bandIndex=0) in the JVM reader,
+    so a single asset can safely be split into per-band `AssetLink` entries with distinct scale/offset.
+    """
+    path = urllib.parse.urlsplit(href).path.lower()
+    return path.endswith((".hdf", ".hdf4", ".nc"))
+
+
+def _get_raster_scale_and_offset(
+    *,
+    item: pystac.Item,
+    asset: pystac.Asset,
+    band_name: Optional[str] = None,
+    band_index: Optional[int] = None,
+    raster_scale_and_offset_fallback: Optional[Dict[str, Dict[str, float]]] = None,
+) -> Tuple[float, float]:
+    """
+    Get raster:scale and raster:offset metadata for a band (or asset), with precedence:
+    1. Per-band metadata on the asset (`bands[i].raster:scale` / `raster:bands[i].scale`)
+    2. Asset-level metadata (`asset.extra_fields["raster:scale"]`)
+    3. Item-level metadata (`item.properties["raster:scale"]`)
+    4. Collection-level fallback (`raster_scale_and_offset_fallback[band_name]`)
+    5. Default `(1.0, 0.0)`
     """
     # TODO: get parent item through asset.owner, instead of expecting caller to provide it
-    raster_scale = asset.extra_fields.get("raster:scale", item.properties.get("raster:scale", 1.0))
-    raster_offset = asset.extra_fields.get("raster:offset", item.properties.get("raster:offset", 0.0))
+    band_meta = (
+        _get_asset_band_metadata(asset=asset, band_name=band_name, band_index=band_index)
+        if (band_name is not None or band_index is not None)
+        else {}
+    )
+    band_fallback = (raster_scale_and_offset_fallback or {}).get(band_name, {}) if band_name else {}
+    raster_scale = _first_not_none(
+        band_meta.get("raster:scale"),
+        band_meta.get("scale"),
+        asset.extra_fields.get("raster:scale"),
+        item.properties.get("raster:scale"),
+        band_fallback.get("scale"),
+        default=1.0,
+    )
+    raster_offset = _first_not_none(
+        band_meta.get("raster:offset"),
+        band_meta.get("offset"),
+        asset.extra_fields.get("raster:offset"),
+        item.properties.get("raster:offset"),
+        band_fallback.get("offset"),
+        default=0.0,
+    )
     return raster_scale, raster_offset
 
 
 def _get_pixel_value_scale_and_offset(
-    *, asset: pystac.Asset, item: pystac.Item, pixel_value_scaling_mode: PixelValueScalingMode
+    *,
+    asset: pystac.Asset,
+    item: pystac.Item,
+    pixel_value_scaling_mode: PixelValueScalingMode,
+    band_name: Optional[str] = None,
+    band_index: Optional[int] = None,
+    raster_scale_and_offset_fallback: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Tuple[float, float]:
     """
     Get pixel value scale and offset based on:
     raster:scale, raster:offset metadata and pixel value scaling mode
     """
     if pixel_value_scaling_mode == PixelValueScalingMode.SCALE_AND_OFFSET:
-        raster_scale, raster_offset = _get_raster_scale_and_offset(item=item, asset=asset)
+        raster_scale, raster_offset = _get_raster_scale_and_offset(
+            item=item,
+            asset=asset,
+            band_name=band_name,
+            band_index=band_index,
+            raster_scale_and_offset_fallback=raster_scale_and_offset_fallback,
+        )
         pixel_value_scale, pixel_value_offset = raster_scale, raster_offset
     elif pixel_value_scaling_mode == PixelValueScalingMode.S2_REFLECTANCE_SCALED_OFFSET:
         if _is_sentinel2_reflectance_asset(asset=asset):
-            raster_scale, raster_offset = _get_raster_scale_and_offset(item=item, asset=asset)
+            raster_scale, raster_offset = _get_raster_scale_and_offset(
+                item=item, asset=asset, band_name=band_name, band_index=band_index
+            )
             pixel_value_scale, pixel_value_offset = 1.0, raster_offset / raster_scale
         else:
             pixel_value_scale, pixel_value_offset = 1.0, 0.0
@@ -169,7 +250,15 @@ def _get_pixel_value_scale_and_offset(
     return pixel_value_scale, pixel_value_offset
 
 
-def _get_data_type_and_no_data(asset: pystac.Asset) -> Tuple[Optional[str], Optional[float]]:
+def _get_data_type_and_no_data(
+    asset: pystac.Asset, *, band_name: Optional[str] = None, band_index: Optional[int] = None
+) -> Tuple[Optional[str], Optional[float]]:
+    if band_name is not None or band_index is not None:
+        band_meta = _get_asset_band_metadata(asset=asset, band_name=band_name, band_index=band_index)
+        data_type = _first_not_none(band_meta.get("data_type"), asset.extra_fields.get("data_type"))
+        nodata = band_meta["nodata"] if "nodata" in band_meta else asset.extra_fields.get("nodata")
+        return data_type, float("nan") if nodata == "nan" else nodata
+
     def get_asset_property(key: str):
         _MISSING = object()
 
@@ -366,6 +455,7 @@ def build_asset_table(
     fix_proj_transform = feature_flags.get("fix_proj_transform", False)
     skipped_assets = feature_flags.get("skipped_assets", [])
     preferred_url_prefix = feature_flags.get("preferred_url_prefix")
+    raster_scale_and_offset_fallback = feature_flags.get("raster_scale_and_offset_fallback")
 
     logger.info(f"Building asset table for {len(item_collection.items)} items (band_selection={band_selection})")
     for itm, band_assets in item_collection.iter_items_with_band_assets():
@@ -440,37 +530,85 @@ def build_asset_table(
                     overall_resolution_tracker.track(key=asset_band_name, epsg=proj_epsg, res=asset_cell_size)
                     item_resolution_tracker.track(epsg=proj_epsg, res=asset_cell_size)
 
-            pixel_value_scale, pixel_value_offset = _get_pixel_value_scale_and_offset(
-                asset=asset, item=itm, pixel_value_scaling_mode=pixel_value_scaling_mode
-            )
             asset_href = get_best_url(
                 asset=asset,
                 preferred_url_prefix=preferred_url_prefix,
                 use_raw_asset_href=use_raw_asset_href,
             )
-            logger.debug(
-                f"AssetLink {itm.id=} {asset_id=} {asset_href=} {asset_band_names_from_metadata=} {asset_band_names=}"
-                f" {pixel_value_scale=} {pixel_value_offset=}"
-            )
-
-            opensearch_stats["links"] += 1
-            data_type, nodata = _get_data_type_and_no_data(asset=asset)
-            if data_type is not None and data_type == "uint32":
-                data_type = "float64"
-
-            links.append(
-                AssetLink(
-                    href=asset_href,
-                    asset_id=asset_id,
-                    pixel_value_scale=float(pixel_value_scale),
-                    pixel_value_offset=float(pixel_value_offset),
-                    band_names=asset_band_names,
-                    data_type=data_type,
-                    nodata=float(nodata) if data_type is not None and nodata is not None else None,
+            per_band_scaling = [
+                _get_pixel_value_scale_and_offset(
+                    asset=asset,
+                    item=itm,
+                    pixel_value_scaling_mode=pixel_value_scaling_mode,
+                    band_name=band_name,
+                    band_index=band_index,
+                    raster_scale_and_offset_fallback=raster_scale_and_offset_fallback,
                 )
-            )
+                for band_index, band_name in enumerate(asset_band_names)
+            ]
 
-            collected_link_band_names.update(asset_band_names)
+            if len(set(per_band_scaling)) > 1 and _is_subdataset_by_name_asset(asset_href):
+                for (band_index, band_name), (band_scale, band_offset) in zip(
+                    enumerate(asset_band_names), per_band_scaling
+                ):
+                    if band_selection and band_name not in band_selection:
+                        continue
+                    logger.debug(
+                        f"AssetLink {itm.id=} {asset_id=} {asset_href=} {band_name=}" f" {band_scale=} {band_offset=}"
+                    )
+                    opensearch_stats["links"] += 1
+                    data_type, nodata = _get_data_type_and_no_data(
+                        asset=asset, band_name=band_name, band_index=band_index
+                    )
+                    if data_type is not None and data_type == "uint32":
+                        data_type = "float64"
+                    links.append(
+                        AssetLink(
+                            href=asset_href,
+                            asset_id=asset_id,
+                            pixel_value_scale=float(band_scale),
+                            pixel_value_offset=float(band_offset),
+                            band_names=[band_name],
+                            data_type=data_type,
+                            nodata=float(nodata) if data_type is not None and nodata is not None else None,
+                        )
+                    )
+                    collected_link_band_names.add(band_name)
+            else:
+                if len(set(per_band_scaling)) > 1:
+                    logger.warning(
+                        f"Asset {asset_id!r} ({asset_href}) has differing per-band raster scale/offset "
+                        f"{dict(zip(asset_band_names, per_band_scaling))}, which is only supported for "
+                        f"subdataset-based assets (.hdf, .nc); falling back to asset-level scaling."
+                    )
+                    pixel_value_scale, pixel_value_offset = _get_pixel_value_scale_and_offset(
+                        asset=asset, item=itm, pixel_value_scaling_mode=pixel_value_scaling_mode
+                    )
+                else:
+                    pixel_value_scale, pixel_value_offset = per_band_scaling[0]
+                logger.debug(
+                    f"AssetLink {itm.id=} {asset_id=} {asset_href=} {asset_band_names_from_metadata=} {asset_band_names=}"
+                    f" {pixel_value_scale=} {pixel_value_offset=}"
+                )
+
+                opensearch_stats["links"] += 1
+                data_type, nodata = _get_data_type_and_no_data(asset=asset)
+                if data_type is not None and data_type == "uint32":
+                    data_type = "float64"
+
+                links.append(
+                    AssetLink(
+                        href=asset_href,
+                        asset_id=asset_id,
+                        pixel_value_scale=float(pixel_value_scale),
+                        pixel_value_offset=float(pixel_value_offset),
+                        band_names=asset_band_names,
+                        data_type=data_type,
+                        nodata=float(nodata) if data_type is not None and nodata is not None else None,
+                    )
+                )
+
+                collected_link_band_names.update(asset_band_names)
 
         # Optionally include additional special assets
         for asset_id, asset in itm.assets.items():
