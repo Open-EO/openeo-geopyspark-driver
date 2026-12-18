@@ -10,6 +10,7 @@ import botocore.exceptions
 from boto3.s3.transfer import TransferConfig
 
 from openeo_driver.errors import InternalException
+from openeo_driver.util.logging import DeveloperLogger
 from openeo_driver.utils import remove_slash_prefix
 from openeo_driver.workspace import MergeOptions, Workspace, _merge_collection_metadata
 import pystac
@@ -19,7 +20,6 @@ from pystac.layout import HrefLayoutStrategy, CustomLayoutStrategy
 from .custom_stac_io import CustomStacIO
 from openeogeotrellis.integrations.s3proxy.exceptions import S3ProxyClientUnavailable
 from openeogeotrellis.job_results.util import md5_checksum
-from openeogeotrellis.util.audience_logging import DeveloperLogger
 from openeogeotrellis.utils import S3ClientBuilder
 
 if TYPE_CHECKING:

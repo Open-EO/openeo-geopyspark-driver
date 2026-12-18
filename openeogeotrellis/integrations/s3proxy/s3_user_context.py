@@ -11,7 +11,7 @@ from botocore.session import get_session
 from botocore.exceptions import BotoCoreError, ClientError
 from typing import TYPE_CHECKING, Optional
 
-from openeogeotrellis.util.audience_logging import DeveloperLogger
+from openeo_driver.util.logging import DeveloperLogger
 
 if TYPE_CHECKING:
     from mypy_boto3_s3.client import S3Client
