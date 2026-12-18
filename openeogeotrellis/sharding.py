@@ -58,10 +58,11 @@ class Shard:
     count: int = 1
     bbox: Optional[Tuple[float, float, float, float]] = None  # west, south, east, north
     epsg: Optional[int] = None  # CRS of the bounding box
+    feature_cache: Any = dataclasses.field(default=None, compare=False, hash=False, repr=False)
 
     @classmethod
-    def whole_output(cls) -> "Shard":
-        return cls()
+    def whole_output(cls, feature_cache: Any = None) -> "Shard":
+        return cls(feature_cache=feature_cache)
 
     def restrict_load_params(self, load_params: LoadParameters) -> LoadParameters:
         if self.bbox is None:
@@ -249,6 +250,7 @@ class ShardedSaveResult(RasterCubeResult):
 
     _evaluate_shard: Callable[[Shard], Any]
     _parallelism: int
+    _feature_cache: Any = None
 
     @classmethod
     def from_result(
@@ -257,11 +259,13 @@ class ShardedSaveResult(RasterCubeResult):
         *,
         evaluate_shard: Callable[[Shard], Any],
         parallelism: int,
+        feature_cache: Any = None,
     ) -> "ShardedSaveResult":
         sharded = cls.__new__(cls)
         sharded.__dict__.update(result.__dict__)  # also the state that is set on the result later (options, exports)
         sharded._evaluate_shard = evaluate_shard
         sharded._parallelism = parallelism
+        sharded._feature_cache = feature_cache
         return sharded
 
     def write_assets(self, directory: Union[str, Path]) -> Dict[str, dict]:
@@ -270,7 +274,7 @@ class ShardedSaveResult(RasterCubeResult):
             self.format, self.options, has_temporal_dimension=cube.metadata.has_temporal_dimension()
         )
 
-        if format_opts.batch_mode and writes_to_job_bucket(self.options):
+        if format_opts.batch_mode and writes_to_job_bucket(self.options) and not self._supports_job_bucket(format_opts):
             return self._write_unsharded(directory, "writing to the S3 job bucket is not supported")
         default_shard_size = get_backend_config().default_shard_size
         configured_shard_size = format_opts.shard_size or {}
@@ -359,6 +363,10 @@ class ShardedSaveResult(RasterCubeResult):
             f"save_result {self.format}: {len(shards)} shards, {tiles} tiles written in {time.time() - start:.1f}s"
         )
         return items
+
+    def _supports_job_bucket(self, format_opts: SaveResultFormatOptions) -> bool:
+        """Whether this sharded writer can write straight to the S3 job bucket."""
+        return False
 
     def _init_output(
         self,
@@ -450,6 +458,7 @@ class ShardedSaveResult(RasterCubeResult):
                 count=count,
                 bbox=(shard_info.xmin(), shard_info.ymin(), shard_info.xmax(), shard_info.ymax()),
                 epsg=plan.epsg(),
+                feature_cache=self._feature_cache,
             )
             if request_id is not None:
                 mdc_include(sc, get_jvm(), request_id_key, request_id)
@@ -479,6 +488,16 @@ class ShardedEvaluation:
     tracer: DryRunDataTracer
 
 
+def _new_feature_cache() -> Any:
+    """Create a per-job JVM ``OpenSearchFeatureCache`` if a SparkContext/JVM is active, else None."""
+    try:
+        if gps.get_spark_context() is None:
+            return None
+        return get_jvm().org.openeo.opensearch.OpenSearchFeatureCache()
+    except Exception:
+        return None
+
+
 def evaluate_sharded(
     process_graph: dict,
     *,
@@ -498,9 +517,10 @@ def evaluate_sharded(
         _log.warning(f"save_result: not computing shard by shard, because {reason}")
         return None
 
+    feature_cache = _new_feature_cache()
     tracer = DryRunDataTracer()
     try:
-        result = evaluate(Shard.whole_output(), tracer)
+        result = evaluate(Shard.whole_output(feature_cache=feature_cache), tracer)
     except ShardingNotPossible as e:
         _log.warning(f"save_result: not computing shard by shard: {e.message}")
         return None
@@ -515,5 +535,7 @@ def evaluate_sharded(
     def evaluate_shard(shard: Shard) -> Any:
         return evaluate(shard, DryRunDataTracer())
 
-    sharded = sharded_type.from_result(result, evaluate_shard=evaluate_shard, parallelism=parallelism)
+    sharded = sharded_type.from_result(
+        result, evaluate_shard=evaluate_shard, parallelism=parallelism, feature_cache=feature_cache
+    )
     return ShardedEvaluation(sharded, tracer)

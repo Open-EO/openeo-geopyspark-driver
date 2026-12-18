@@ -138,6 +138,12 @@ def writes_to_job_bucket(format_options: dict) -> bool:
     )
 
 
+def s3_job_bucket_path(filename: str, format_options: dict) -> str:
+    """Convert a local job output path to its ``s3://<bucket>/<key>`` URI in the job bucket."""
+    bucket = format_options.get("s3_bucket") or str(get_backend_config().s3_bucket_name)
+    return f"s3://{bucket}/{filename.lstrip('/')}"
+
+
 class GeopysparkDataCube(DriverDataCube):
 
     metadata: GeopysparkCubeMetadata = None
@@ -3063,9 +3069,15 @@ class GeopysparkDataCube(DriverDataCube):
         if not zarr_file.endswith(".zarr"):
             zarr_file = zarr_file + ".zarr"
         if filename_prefix is not None:
-            p = pathlib.Path(zarr_file)
-            ext = p.name[p.name.index(".") :]
-            zarr_file = str(p.parent / (filename_prefix + ext))
+            if zarr_file.lower().startswith("s3://"):
+                scheme, _, key = zarr_file.partition("://")
+                parent, sep, name = key.rpartition("/")
+                ext = name[name.index(".") :]
+                zarr_file = f"{scheme}://{parent}{sep}{filename_prefix}{ext}"
+            else:
+                p = pathlib.Path(zarr_file)
+                ext = p.name[p.name.index(".") :]
+                zarr_file = str(p.parent / (filename_prefix + ext))
         return zarr_file
 
     def _temporal_extent_for_stac(self) -> Tuple[Optional[str], Optional[str]]:

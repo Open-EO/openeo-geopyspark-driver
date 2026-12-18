@@ -788,3 +788,68 @@ def test_sharded_derived_from_links_are_deduplicated(tmp_path, monkeypatch):
         "https://catalogue/SHARD_2_PROD",
         "https://catalogue/SHARD_3_PROD",
     }
+
+
+def test_zarr_path_preserves_s3_scheme_with_filename_prefix():
+    assert (
+        GeopysparkDataCube.zarr_path("s3://my-bucket/jobs/j1/out.zarr", filename_prefix="openEO_save")
+        == "s3://my-bucket/jobs/j1/openEO_save.zarr"
+    )
+    assert (
+        GeopysparkDataCube.zarr_path("s3://my-bucket/jobs/j1/out", filename_prefix="openEO_save")
+        == "s3://my-bucket/jobs/j1/openEO_save.zarr"
+    )
+
+
+def test_sharded_zarr_s3_job_bucket_path_and_zip_fallback():
+    from openeogeotrellis.job_results.items import SaveResultFormatOptions
+
+    cube = GeopysparkDataCube.__new__(GeopysparkDataCube)
+    plain = RasterCubeResult(
+        cube,
+        format="Zarr",
+        options={
+            "batch_mode": True,
+            "use_s3proxy": True,
+            "s3_bucket": "job-bucket",
+            "prefix_filename_with_node_id": True,
+            "to_zip": False,
+        },
+        pg_node_id="save1",
+    )
+    sharded = ShardedZarrSaveResult.from_result(plain, evaluate_shard=lambda s: plain, parallelism=2)
+    format_opts = SaveResultFormatOptions.parse("Zarr", sharded.options, has_temporal_dimension=True)
+    assert sharded._supports_job_bucket(format_opts) is True
+    assert sharded._zarr_file("/jobs/j1/out.zarr", format_opts) == "s3://job-bucket/jobs/j1/openEO_save1.zarr"
+
+    zip_opts = SaveResultFormatOptions.parse(
+        "Zarr", {**sharded.options, "to_zip": True}, has_temporal_dimension=True
+    )
+    assert sharded._supports_job_bucket(zip_opts) is False
+
+
+def test_evaluate_sharded_shares_feature_cache_across_whole_output_and_shards():
+    from openeogeotrellis.utils import get_jvm
+
+    seen_shards = []
+
+    def evaluate(shard, tracer):
+        seen_shards.append(shard)
+        cube = GeopysparkDataCube.__new__(GeopysparkDataCube)
+        return RasterCubeResult(cube, format="Zarr", options={"to_zip": False})
+
+    evaluation = evaluate_sharded(_graph(), evaluate=evaluate, parallelism=2)
+    sharded = evaluation.result
+    assert isinstance(sharded, ShardedZarrSaveResult)
+    assert sharded._feature_cache is not None
+    assert len(seen_shards) == 1
+    assert seen_shards[0].feature_cache is sharded._feature_cache
+
+    # Feature cache does not affect Shard equality/hashing (used by _load_collection_cached)
+    other_cache = get_jvm().org.openeo.opensearch.OpenSearchFeatureCache()
+    assert Shard(0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=sharded._feature_cache) == Shard(
+        0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=other_cache
+    )
+    assert hash(Shard(0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=sharded._feature_cache)) == hash(
+        Shard(0, 4, (0.0, 0.0, 2.0, 2.0), 4326, feature_cache=other_cache)
+    )

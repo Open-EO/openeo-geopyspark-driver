@@ -346,6 +346,14 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                 return pyramidFactory.pyramid_seq(accumulo_layer_name, extent, srs, from_date, to_date)
 
 
+        shard = env.get(EVAL_ENV_KEY.SHARD)
+        feature_cache = shard.feature_cache if shard is not None else None
+
+        def maybe_cached_opensearch_client(client, source_key: str):
+            if feature_cache is not None:
+                return jvm.org.openeo.opensearch.CachingOpenSearchClient(client, feature_cache, source_key)
+            return client
+
         def file_s2_pyramid():
             def pyramid_factory(
                 opensearch_endpoint: str,
@@ -361,6 +369,10 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                     catalog_type,
                     metadata.parallel_query(),
                     metadata.select_one_orbit_per_day(),
+                )
+                opensearch_client = maybe_cached_opensearch_client(
+                    opensearch_client,
+                    f"s2|{opensearch_endpoint}|{catalog_type}|{is_utm}|{metadata.select_one_orbit_per_day()}",
                 )
 
                 return jvm.org.openeo.geotrellis.file.PyramidFactory(
@@ -649,6 +661,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
             opensearch_client = jvm.org.openeo.opensearch.OpenSearchClient.apply(
                 data_glob, False, None, band_names, client_type
             )
+            opensearch_client = maybe_cached_opensearch_client(
+                opensearch_client, f"globspatialonly|{data_glob}|{client_type}|{','.join(band_names)}"
+            )
             factory = jvm.org.openeo.geotrellis.file.PyramidFactory(
                 opensearch_client,
                 "",
@@ -669,6 +684,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
             opensearch_client = jvm.org.openeo.opensearch.OpenSearchClient.apply(
                 data_glob, False, date_regex, band_names, client_type
             )
+            opensearch_client = maybe_cached_opensearch_client(
+                opensearch_client, f"cgls|{data_glob}|{date_regex}|{client_type}|{','.join(band_names)}"
+            )
             factory = jvm.org.openeo.geotrellis.file.PyramidFactory(
                 opensearch_client,
                 "",
@@ -688,6 +706,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
 
             opensearch_client = jvm.org.openeo.opensearch.backends.Agera5SearchClient.apply(
                 data_glob, False, date_regex, band_names, band_marker
+            )
+            opensearch_client = maybe_cached_opensearch_client(
+                opensearch_client, f"agera5|{data_glob}|{date_regex}|{band_marker}|{','.join(band_names)}"
             )
             factory = jvm.org.openeo.geotrellis.file.PyramidFactory(
                 opensearch_client,
