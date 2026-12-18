@@ -360,13 +360,14 @@ class StacApiAuthState:
         """
         Snapshot of the current access tokens (in the web app)
         to pass to a batch job (as base64 encoded JSON, e.g. to safely embed in templates).
+        Explicit JSON `null` if there is no resolver (feature not enabled).
         """
         try:
             resolver = self.get_access_token_resolver()
-            snapshot = resolver.build_access_tokens_snapshot() if resolver else []
+            snapshot = resolver.build_access_tokens_snapshot() if resolver else None
         except Exception as e:
             _log.warning(f"Failed to get STAC API access tokens for batch job: {e!r}")
-            snapshot = []
+            snapshot = None
         return base64.b64encode(json.dumps(snapshot).encode("utf8")).decode("ascii")
 
     def setup_batch_job(self, encoded_snapshot: str | None) -> None:
@@ -378,7 +379,8 @@ class StacApiAuthState:
         if encoded_snapshot:
             try:
                 snapshot = json.loads(base64.b64decode(encoded_snapshot))
-                resolver = UrlBasedAccessTokenResolver.from_access_tokens_snapshot(snapshot)
+                if snapshot:
+                    resolver = UrlBasedAccessTokenResolver.from_access_tokens_snapshot(snapshot)
             except Exception as e:
                 _log.warning(f"Failed to set up STAC API auth in batch job: {e!r}")
         # Always explicitly set up (also without resolver): no attempts to use client credentials in batch job.

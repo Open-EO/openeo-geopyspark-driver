@@ -184,13 +184,13 @@ class ResilientStacIO(DefaultStacIO):
     def __init__(
         self,
         session: Optional[requests.Session] = None,
-     ):
+    ):
         super().__init__()
         self._session = session or requests.Session()
         # TODO: we possibly manipulate (hooks, auth) a session that we don't own. Only do it if we created it?
         self._session.hooks["response"].append(_log_stac_response)
-        if self._session.auth is None:
-            self._session.auth = stac_api_auth_state.build_requests_auth_handler()
+        if self._session.auth is None and (stac_api_auth := stac_api_auth_state.build_requests_auth_handler()):
+            self._session.auth = stac_api_auth
 
     def read_text_from_href(self, href: str) -> str:
         """Reads file as a UTF-8 string, with retry and timeout support.
@@ -231,8 +231,8 @@ class LoggingStacApiIO(StacApiIO):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.session.hooks["response"].append(_log_stac_response)
-        if self.session.auth is None:
-            self.session.auth = stac_api_auth_state.build_requests_auth_handler()
+        if self.session.auth is None and (stac_api_auth := stac_api_auth_state.build_requests_auth_handler()):
+            self.session.auth = stac_api_auth
 
     def read_text_from_href(self, href: str) -> str:
         cached = _stac_response_cache.get(href)

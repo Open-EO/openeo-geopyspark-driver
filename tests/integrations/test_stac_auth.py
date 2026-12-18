@@ -629,7 +629,7 @@ class TestStacApiAuthState:
     def test_empty(self):
         assert stac_api_auth_state.get_access_token_resolver() is None
         assert stac_api_auth_state.build_requests_auth_handler() is None
-        assert base64.b64decode(stac_api_auth_state.build_batch_job_access_tokens_snapshot()) == b"[]"
+        assert base64.b64decode(stac_api_auth_state.build_batch_job_access_tokens_snapshot()) == b"null"
 
     def test_from_config(self, oidc_mock, monkeypatch, client_credentials):
         monkeypatch.setenv("STAC_TEST_CREDENTIALS", _env_var_encode_client_credentials(client_credentials))
@@ -691,7 +691,14 @@ class TestStacApiAuthState:
 
     @pytest.mark.parametrize(
         "encoded_snapshot",
-        [None, "", "garbage!", base64.b64encode(b"[]").decode("utf-8"), base64.b64encode(b"{}").decode("utf-8")],
+        [
+            None,
+            "",
+            "garbage!",
+            base64.b64encode(b"null").decode("utf-8"),
+            base64.b64encode(b"[]").decode("utf-8"),
+            base64.b64encode(b"{}").decode("utf-8"),
+        ],
     )
     def test_batch_job_relay_missing(self, encoded_snapshot):
         """Web app oriented config does not leak into batch job side of the setup, even if the snapshot is missing or invalid."""
@@ -713,8 +720,8 @@ class TestStacApiAuthState:
             # Batch job style setup
             stac_api_auth_state.setup_batch_job(encoded_snapshot)
             resolver = stac_api_auth_state.get_access_token_resolver()
-            # should result in no resolver or an empty one
-            assert (resolver is None) or (resolver.build_access_tokens_snapshot() == [])
+            # No resolver at all: new auth code is fully bypassed
+            assert resolver is None
 
 
 class TestRedactAuthorizationLogFilter:
