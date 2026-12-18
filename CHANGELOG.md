@@ -32,6 +32,7 @@ without compromising stable operations.
 - `load_stac`: also infer Sentinel-2 reflectance offset mode from CDSE STAC URL variants like `stac.opensearch.dataspace.copernicus.eu` and `stac.old.dataspace.copernicus.eu`. ([#2118](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2118))
 - Layer catalog management: automatically convert "recent" temporal extents to half-open to avoid baking in the build time.
 - STAC API requests: send a service account access token (OIDC client credentials) to configured STAC API URLs (new backend config `stac_api_access_tokens`), e.g. for throttling purposes ([#2101](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2101))
+- Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs). ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 
 
 ## 0.74.0
