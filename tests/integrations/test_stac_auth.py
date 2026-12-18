@@ -492,6 +492,42 @@ class TestRequestsBearerTokenAuth:
         if status_on_auth >= 400:
             assert f"Access token rejected for 'https://stac.test/c1' (status {status_on_auth})" in caplog.text
 
+    @pytest.mark.parametrize("status_on_auth", [200, 403])
+    @pytest.mark.parametrize(
+        ["method", "expected_url", "expected_body"],
+        [
+            ("GET", "https://stac.test/search?collections=c1", None),
+            ("POST", "https://stac.test/search", {"collections": ["c1"]}),
+        ],
+    )
+    @responses.activate
+    def test_stac_api_io_search_retry_with_parameters(
+        self, setup_stac_api_auth_state, method, expected_url, expected_body, status_on_auth
+    ):
+        """Retry without token should replay the original request (method, query params, JSON body)."""
+
+        def callback(request):
+            auth = request.headers.get("Authorization")
+            status = status_on_auth if auth else 200
+            body = json.loads(request.body) if request.body else None
+            return status, {}, json.dumps({"method": request.method, "url": request.url, "auth": auth, "body": body})
+
+        responses.add_callback(responses.GET, "https://stac.test/search", callback=callback)
+        responses.add_callback(responses.POST, "https://stac.test/search", callback=callback)
+
+        stac_io = LoggingStacApiIO()
+        response = stac_io.request("https://stac.test/search", method=method, parameters={"collections": ["c1"]})
+
+        assert json.loads(response) == {
+            "method": method,
+            "url": expected_url,
+            "auth": "Bearer t0k3n" if status_on_auth == 200 else None,
+            "body": expected_body,
+        }
+        assert [c.request.headers.get("Authorization") for c in responses.calls] == (
+            ["Bearer t0k3n"] if status_on_auth == 200 else ["Bearer t0k3n", None]
+        )
+
     @pytest.mark.parametrize(
         ["stac_io_factory", "raises"],
         [
