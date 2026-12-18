@@ -187,6 +187,7 @@ class ResilientStacIO(DefaultStacIO):
      ):
         super().__init__()
         self._session = session or requests.Session()
+        # TODO: we possibly manipulate (hooks, auth) a session that we don't own. Only do it if we created it?
         self._session.hooks["response"].append(_log_stac_response)
         if self._session.auth is None:
             self._session.auth = stac_api_auth_state.build_requests_auth_handler()
