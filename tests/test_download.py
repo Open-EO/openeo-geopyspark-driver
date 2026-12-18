@@ -510,6 +510,7 @@ class TestDownload:
         assert "band_one" in ds
         band1 = ds["band_one"]
         assert len(band1.shape) == 3
+        assert band1.shards is not None
         assert tuple(band1.metadata.dimension_names) == ("time", "y", "x")
         assert set(band1.attrs.keys()) == {"_CRS", "extent", "_FillValue"}
         assert band1.attrs["_FillValue"] == -1
@@ -579,6 +580,45 @@ class TestDownload:
         assert "band_one" in ds
         assert "band_two" in ds
         assert tuple(ds["band_one"].metadata.dimension_names) == ("time", "y", "x")
+
+    def test_zarr_shard_and_chunk_options(self, tmp_path):
+        imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
+
+        # Reference output with default sharding
+        default_path = str(tmp_path / "default.zarr")
+        imagecollection.write_assets(
+            default_path,
+            format="ZARR",
+            format_options={"to_zip": False, "batch_mode": True},
+        )
+        ds_default = zarr.open_group(default_path, mode="r")
+        assert ds_default["band_one"].shards is not None
+
+        # Custom sharded output with explicit shard_size and chunk_size
+        sharded_path = str(tmp_path / "sharded.zarr")
+        imagecollection.write_assets(
+            sharded_path,
+            format="ZARR",
+            format_options={
+                "to_zip": False,
+                "batch_mode": True,
+                "shard_size": {"t": 1, "x": 4, "y": 4},
+                "chunk_size": {"t": 1, "x": 2, "y": 2},
+            },
+        )
+        ds_sharded = zarr.open_group(sharded_path, mode="r")
+        band1 = ds_sharded["band_one"]
+        assert ds_sharded.metadata.zarr_format == 3
+        assert band1.shards == (1, 4, 4)
+        assert band1.chunks == (1, 2, 2)
+        assert (band1[:] == ds_default["band_one"][:]).all()
+        assert (ds_sharded["band_two"][:] == ds_default["band_two"][:]).all()
+
+        # Verify Python zarr can read the sharded Zarr v3 store via consolidated metadata
+        ds_consolidated = zarr.open_consolidated(sharded_path, mode="r")
+        assert ds_consolidated["band_one"].shards == (1, 4, 4)
+        assert ds_consolidated["band_one"].chunks == (1, 2, 2)
+        assert (ds_consolidated["band_one"][:] == ds_default["band_one"][:]).all()
 
     def test_write_assets_png(self, tmp_path):
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")

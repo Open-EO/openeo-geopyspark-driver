@@ -2808,6 +2808,10 @@ class GeopysparkDataCube(DriverDataCube):
                 zarr_options.setBands(1)
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
+            if format_opts.shard_size:
+                zarr_options.setShardSize(format_opts.shard_size)
+            if format_opts.chunk_size:
+                zarr_options.setChunkSize(format_opts.chunk_size)
 
             to_zip = format_opts.to_zip or not batch_mode
             if batch_mode:
