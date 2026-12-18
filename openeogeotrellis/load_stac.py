@@ -40,6 +40,7 @@ from openeogeotrellis.stac.property_filter import PropertyFilterPGMap
 
 # Per-item/per-asset analysis (projection metadata, band/pixel decisions)
 from openeogeotrellis.stac.asset_table import (
+    SAR_COMPUTED_BAND_NAMES,
     AssetTable,
     get_pixel_value_scaling_mode,
     build_asset_table,
@@ -205,6 +206,15 @@ def build_pyramid_factory(
         )
 
 
+def _sar_backscatter_computed_band_names(load_params: LoadParameters) -> List[str]:
+    """Bands computed by the JVM sar_backscatter (v3) implementation rather than loaded from an asset."""
+    args = load_params.sar_backscatter
+    if args is None:
+        return []
+    # TODO: `contributing_area` is not supported by the JVM implementation
+    return [band for band in SAR_COMPUTED_BAND_NAMES if getattr(args, band, False)]
+
+
 def _prepare_context(
     url: str,
     *,
@@ -273,6 +283,10 @@ def _prepare_context(
     # Prefer `normalized_band_selection` (if available) over raw `load_params.bands`
     # as the former is result of resolving aliases/common_name to standard/expected band names.
     band_selection: Union[List[str], None] = normalized_band_selection or load_params.bands
+    # Computed `sar_backscatter` bands are requested like normal bands; the asset table attaches them to an annotation asset.
+    sar_computed_band_names = _sar_backscatter_computed_band_names(load_params)
+    if sar_computed_band_names:
+        band_selection = (band_selection or []) + [b for b in sar_computed_band_names if b not in (band_selection or [])]
     logger.debug(f"{band_selection=} (from {normalized_band_selection=} and {load_params.bands=})")
 
     collected_link_band_names = set()
@@ -376,6 +390,9 @@ def _prepare_context(
     source_band_names: List[str] = normalized_band_selection or load_params.bands or fallback_band_names
     # Target band names: possibly contains user-picked aliases, expected as band names in resulting cube
     target_band_names: List[str] = load_params.bands or normalized_band_selection or fallback_band_names
+    if missing_computed := [b for b in sar_computed_band_names if b not in source_band_names]:
+        source_band_names = source_band_names + missing_computed
+        target_band_names = target_band_names + missing_computed
     logger.debug(
         f"{source_band_names=} {target_band_names=} from {load_params.bands=} {normalized_band_selection=} {fallback_band_names=}"
     )

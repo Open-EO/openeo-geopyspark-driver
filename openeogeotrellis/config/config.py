@@ -474,6 +474,12 @@ class GpsBackendConfig(OpenEoBackendConfig):
 
     load_stac_deduplicate_items_default: Union[bool, dict] = False
 
+    """
+    Access token handling of requests to certain STAC APIs (e.g. for throttling purposes):
+    list of rules (dicts), see `openeogeotrellis.integrations.stac_auth.UrlBasedAccessTokenResolver.from_config` for the format.
+    """
+    stac_api_access_tokens: List[dict] = attrs.Factory(list)
+
     # Default sar_backscatter `implementation_version` option: "1", "2" or "3"
     sar_backscatter_default_implementation_version: str = attrs.field(
         default="2", validator=attrs.validators.in_(["1", "2", "3"])
