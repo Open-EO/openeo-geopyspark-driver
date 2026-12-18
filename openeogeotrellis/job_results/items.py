@@ -11,7 +11,7 @@ import os
 import pathlib
 import uuid
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Union
+from typing import Dict, Iterable, List, Optional
 
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.utils import smart_bool
@@ -22,17 +22,12 @@ _SUPPORTED_FORMATS = ("GTIFF", "PNG", "NETCDF", "JSON", "ZARR", "DEBUG_GENERAL")
 _VALID_ZARR_BLOCK_DIMS = ("t", "y", "x")
 
 
-def _parse_zarr_block_sizes(
-    raw, option_name: str, *, allow_false: bool = False
-) -> Optional[Union[Dict[str, int], bool]]:
+def _parse_zarr_block_sizes(raw, option_name: str) -> Optional[Dict[str, int]]:
     if raw is None:
         return None
-    if allow_false and raw is False:
-        return False
     if not isinstance(raw, dict):
-        extra = " (or false to disable sharding)" if allow_false else ""
         raise OpenEOApiException(
-            message=f"{option_name} must be a mapping of dimension names ('t', 'x', 'y') to positive integers{extra}. Got: {raw!r}",
+            message=f"{option_name} must be a mapping of dimension names ('t', 'x', 'y') to positive integers. Got: {raw!r}",
             status_code=400,
         )
     parsed: Dict[str, int] = {}
@@ -93,7 +88,7 @@ class SaveResultFormatOptions:
     add_bands_statistics: bool = False
     to_zip: bool = True
     prefix_filename_with_node_id: bool = False
-    shard_size: Optional[Union[Dict[str, int], bool]] = None
+    shard_size: Optional[Dict[str, int]] = None
     chunk_size: Optional[Dict[str, int]] = None
 
     @staticmethod
@@ -136,9 +131,9 @@ class SaveResultFormatOptions:
                 message=f"chunk_size is only supported with format ZARR. Was: {format}", status_code=400
             )
 
-        shard_size = _parse_zarr_block_sizes(raw_shard_size, "shard_size", allow_false=True)
-        chunk_size = _parse_zarr_block_sizes(raw_chunk_size, "chunk_size", allow_false=False)
-        if isinstance(shard_size, dict) and isinstance(chunk_size, dict):
+        shard_size = _parse_zarr_block_sizes(raw_shard_size, "shard_size")
+        chunk_size = _parse_zarr_block_sizes(raw_chunk_size, "chunk_size")
+        if shard_size and chunk_size:
             for dim, s_val in shard_size.items():
                 if dim in chunk_size and s_val % chunk_size[dim] != 0:
                     raise OpenEOApiException(

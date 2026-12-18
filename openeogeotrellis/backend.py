@@ -712,12 +712,11 @@ Example usage:
                             "default": None,
                         },
                         "shard_size": {
-                            "type": ["object", "boolean", "null"],
+                            "type": ["object", "null"],
                             "description": (
                                 "Zarr v3 shard dimensions as a mapping of dimension names (`t`, `x`, `y`) to positive "
                                 "integers (each must be a multiple of the corresponding `chunk_size`). "
-                                'Defaults to `{"t": 1, "x": 4096, "y": 4096}` (clamped to the array size). '
-                                "Set to `false` to disable sharding."
+                                'Defaults to `{"t": 1, "x": 4096, "y": 4096}` (clamped to the array size).'
                             ),
                             "default": {"t": 1, "x": 4096, "y": 4096},
                             "properties": {

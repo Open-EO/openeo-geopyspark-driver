@@ -91,11 +91,6 @@ class TestSaveResultFormatOptionsParse:
         assert options.shard_size == {"t": 2, "x": 1024, "y": 1024}
         assert options.chunk_size == {"t": 1, "x": 256, "y": 256}
 
-    def test_zarr_sharding_disabled(self):
-        options = SaveResultFormatOptions.parse("zarr", {"shard_size": False}, has_temporal_dimension=False)
-        assert options.shard_size is False
-        assert options.chunk_size is None
-
     @pytest.mark.parametrize("option_name", ["shard_size", "chunk_size"])
     def test_zarr_block_options_require_zarr_format(self, option_name):
         with pytest.raises(OpenEOApiException, match=f"{option_name} is only supported with format ZARR"):
@@ -104,6 +99,7 @@ class TestSaveResultFormatOptionsParse:
     @pytest.mark.parametrize(
         "format_options",
         [
+            {"shard_size": False},
             {"shard_size": True},
             {"shard_size": 4096},
             {"shard_size": {"z": 256}},
