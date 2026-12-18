@@ -707,3 +707,84 @@ def test_sharded_zarr_all_empty_shards_raises_no_data_and_cleans_up(tmp_path, mo
         )
     assert exc_info.value.code == "NoDataAvailable"
     assert not (tmp_path / "all_empty" / "out.zarr").exists()
+
+
+def test_sharded_zarr_stac11_and_zip_parity(tmp_path):
+    """Sharded Zarr output produces the same STAC 1.1 item metadata (bbox, geometry, datetimes, filename prefix, zip) as unsharded."""
+    graph = _graph(shard_size={"x": 32, "y": 32})
+    graph["save"]["arguments"]["options"]["to_zip"] = True
+
+    unsharded = _run_job(tmp_path, "unsharded_stac11", graph, job_options={"stac-version": "1.1"})
+    sharded = _run_job(
+        tmp_path,
+        "sharded_stac11",
+        graph,
+        job_options={"sharding": True, "shard-parallelism": 2, "stac-version": "1.1"},
+    )
+
+    assert sharded["bbox"] == unsharded["bbox"]
+    assert sharded["geometry"] == unsharded["geometry"]
+    assert sharded["start_datetime"] == unsharded["start_datetime"]
+    assert sharded["end_datetime"] == unsharded["end_datetime"]
+
+    assert len(sharded["items"]) == len(unsharded["items"]) == 1
+    sharded_item = sharded["items"][0]
+    unsharded_item = unsharded["items"][0]
+    assert sharded_item["geometry"] == unsharded_item["geometry"]
+    assert sharded_item["bbox"] == unsharded_item["bbox"]
+    assert sharded_item["properties"] == unsharded_item["properties"]
+
+    assert list(sharded_item["assets"].keys()) == list(unsharded_item["assets"].keys()) == ["openEO"]
+    sharded_asset = sharded_item["assets"]["openEO"]
+    unsharded_asset = unsharded_item["assets"]["openEO"]
+    assert Path(sharded_asset["href"]).name == Path(unsharded_asset["href"]).name == "openEO_save.zarr.zip"
+    assert Path(sharded_asset["href"]).exists()
+    assert {k: v for k, v in sharded_asset.items() if k != "href"} == {
+        k: v for k, v in unsharded_asset.items() if k != "href"
+    }
+    assert sharded_asset["type"] == "application/zip"
+
+
+def test_sharded_derived_from_links_are_deduplicated(tmp_path, monkeypatch):
+    """Input products registered across multiple shards appear only once in derived_from links."""
+    from openeogeotrellis.utils import get_jvm
+
+    jvm = get_jvm()
+    tracker_cls = jvm.org.openeo.geotrelliscommon.BatchJobMetadataTracker
+    tracker_cls.clearGlobalTracker()
+    tracker_cls.setGlobalTracking(True)
+    try:
+        original_save = GeopysparkDataCube.save_zarr_shard
+
+        def tracking_save(self, zarr_file, plan, shard, *, reference=None, format_opts=None):
+            tracker = tracker_cls.tracker("")
+            products = jvm.java.util.ArrayList()
+            products.add(tracker_cls.ProductIdAndUrl("SHARED_PROD", "https://catalogue/SHARED_PROD"))
+            products.add(
+                tracker_cls.ProductIdAndUrl(
+                    f"SHARD_{shard.index()}_PROD", f"https://catalogue/SHARD_{shard.index()}_PROD"
+                )
+            )
+            tracker.addInputProductsWithUrls("TestCollection-LonLat16x16", products)
+            return original_save(self, zarr_file, plan, shard, reference=reference, format_opts=format_opts)
+
+        monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", tracking_save)
+        metadata = _run_job(
+            tmp_path,
+            "dedupe",
+            _graph(shard_size={"x": 32, "y": 32}),
+            job_options={"sharding": True, "shard-parallelism": 2},
+        )
+    finally:
+        tracker_cls.clearGlobalTracker()
+        tracker_cls.setGlobalTracking(False)
+
+    derived_hrefs = [link["href"] for link in metadata.get("links", []) if link.get("rel") == "derived_from"]
+    assert derived_hrefs.count("https://catalogue/SHARED_PROD") == 1
+    assert set(derived_hrefs) == {
+        "https://catalogue/SHARED_PROD",
+        "https://catalogue/SHARD_0_PROD",
+        "https://catalogue/SHARD_1_PROD",
+        "https://catalogue/SHARD_2_PROD",
+        "https://catalogue/SHARD_3_PROD",
+    }
