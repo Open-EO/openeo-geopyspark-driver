@@ -31,6 +31,7 @@ without compromising stable operations.
 - Layer catalog management: preserve STAC 1.1 top-level band metadata (`eo:common_name`, wavelengths, `gsd`, etc.) when extracting collection band metadata. ([#2114](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2114))
 - `load_stac`: also infer Sentinel-2 reflectance offset mode from CDSE STAC URL variants like `stac.opensearch.dataspace.copernicus.eu` and `stac.old.dataspace.copernicus.eu`. ([#2118](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2118))
 - Layer catalog management: automatically convert "recent" temporal extents to half-open to avoid baking in the build time.
+- `load_stac` / `load_collection`: support per-band scale and offset metadata (including collection-level fallbacks) on multi-band HDF4/NetCDF assets so physical bands such as MODIS products can be scaled automatically to floating-point values. ([openeo-geotrellis-extensions#1064](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1064))
 
 
 ## 0.74.0

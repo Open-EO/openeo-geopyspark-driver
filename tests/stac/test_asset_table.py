@@ -612,3 +612,149 @@ class TestSarAnnotationAssets:
         assert _fix_sentinel1_rfi_product_href(href) == (
             "https://s.blob.core.windows.net/c/annotation/iw-vv.xml?se=2026&sig=abc/def%3D"
         )
+
+
+class TestPerBandScaling:
+    MODIS_ITEM_ASSETS = {
+        "data": {
+            "href": "s3://eodata/Terra/MODIS/MOD11A1.061/2026/04/06/MOD11A1.hdf",
+            "roles": ["data"],
+            "bands": [
+                {"name": "LST_Day_1km"},
+                {"name": "QC_Day"},
+                {"name": "Day_view_angl"},
+                {"name": "Emis_31"},
+            ],
+        }
+    }
+
+    FALLBACK = {
+        "LST_Day_1km": {"scale": 0.02},
+        "Day_view_angl": {"offset": -65.0},
+        "Emis_31": {"scale": 0.002, "offset": 0.49},
+    }
+
+    def test_modis_hdf_per_band_fallback_all_bands(self):
+        table = _build(
+            _item(assets=self.MODIS_ITEM_ASSETS),
+            pixel_value_scaling_mode=PixelValueScalingMode.SCALE_AND_OFFSET,
+            feature_flags={"raster_scale_and_offset_fallback": self.FALLBACK},
+            use_raw_asset_href=True,
+        )
+        links = table.items[0].links
+        assert [(l.band_names, l.pixel_value_scale, l.pixel_value_offset) for l in links] == [
+            (["LST_Day_1km"], 0.02, 0.0),
+            (["QC_Day"], 1.0, 0.0),
+            (["Day_view_angl"], 1.0, -65.0),
+            (["Emis_31"], 0.002, 0.49),
+        ]
+        assert all(l.href == self.MODIS_ITEM_ASSETS["data"]["href"] for l in links)
+        assert table.collected_link_band_names == {"LST_Day_1km", "QC_Day", "Day_view_angl", "Emis_31"}
+
+    def test_modis_hdf_per_band_fallback_band_selection(self):
+        table = _build(
+            _item(assets=self.MODIS_ITEM_ASSETS),
+            band_selection=["LST_Day_1km", "QC_Day"],
+            pixel_value_scaling_mode=PixelValueScalingMode.SCALE_AND_OFFSET,
+            feature_flags={"raster_scale_and_offset_fallback": self.FALLBACK},
+            use_raw_asset_href=True,
+        )
+        links = table.items[0].links
+        assert [(l.band_names, l.pixel_value_scale, l.pixel_value_offset) for l in links] == [
+            (["LST_Day_1km"], 0.02, 0.0),
+            (["QC_Day"], 1.0, 0.0),
+        ]
+        assert table.collected_link_band_names == {"LST_Day_1km", "QC_Day"}
+
+    def test_modis_hdf_no_scaling_mode_keeps_single_link(self):
+        table = _build(
+            _item(assets=self.MODIS_ITEM_ASSETS),
+            pixel_value_scaling_mode=PixelValueScalingMode.NO_SCALING,
+            feature_flags={"raster_scale_and_offset_fallback": self.FALLBACK},
+            use_raw_asset_href=True,
+        )
+        links = table.items[0].links
+        assert len(links) == 1
+        assert links[0].band_names == ["LST_Day_1km", "QC_Day", "Day_view_angl", "Emis_31"]
+        assert (links[0].pixel_value_scale, links[0].pixel_value_offset) == (1.0, 0.0)
+
+    def test_stac11_per_band_metadata_overrides_fallback_and_preserves_band_dtype(self):
+        item = _item(
+            assets={
+                "data": {
+                    "href": "https://stac.test/file.nc?sig=123",
+                    "roles": ["data"],
+                    "bands": [
+                        {
+                            "name": "LST_Day_1km",
+                            "raster:scale": 0.05,
+                            "raster:offset": 1.0,
+                            "data_type": "uint16",
+                            "nodata": 0,
+                        },
+                        {
+                            "name": "QC_Day",
+                            "data_type": "uint8",
+                            "nodata": 255,
+                        },
+                    ],
+                }
+            }
+        )
+        table = _build(
+            item,
+            pixel_value_scaling_mode=PixelValueScalingMode.SCALE_AND_OFFSET,
+            feature_flags={"raster_scale_and_offset_fallback": {"LST_Day_1km": {"scale": 0.02}}},
+            use_raw_asset_href=True,
+        )
+        links = table.items[0].links
+        assert [(l.band_names, l.pixel_value_scale, l.pixel_value_offset, l.data_type, l.nodata) for l in links] == [
+            (["LST_Day_1km"], 0.05, 1.0, "uint16", 0.0),
+            (["QC_Day"], 1.0, 0.0, "uint8", 255.0),
+        ]
+
+    def test_stac10_raster_bands_per_band_scaling(self):
+        item = _item(
+            assets={
+                "data": {
+                    "href": "https://stac.test/modis.hdf",
+                    "roles": ["data"],
+                    "eo:bands": [{"name": "NDVI"}, {"name": "QA"}],
+                    "raster:bands": [{"scale": 0.0001, "offset": 0.0}, {"scale": 1.0, "offset": 0.0}],
+                }
+            }
+        )
+        table = _build(
+            item,
+            pixel_value_scaling_mode=PixelValueScalingMode.SCALE_AND_OFFSET,
+            use_raw_asset_href=True,
+        )
+        links = table.items[0].links
+        assert [(l.band_names, l.pixel_value_scale, l.pixel_value_offset) for l in links] == [
+            (["NDVI"], 0.0001, 0.0),
+            (["QA"], 1.0, 0.0),
+        ]
+
+    def test_multiband_geotiff_with_differing_per_band_scaling_does_not_split(self, caplog):
+        item = _item(
+            assets={
+                "data": {
+                    "href": "https://stac.test/multiband.tif",
+                    "roles": ["data"],
+                    "bands": [
+                        {"name": "B1", "raster:scale": 0.01},
+                        {"name": "B2", "raster:scale": 0.02},
+                    ],
+                }
+            }
+        )
+        table = _build(
+            item,
+            pixel_value_scaling_mode=PixelValueScalingMode.SCALE_AND_OFFSET,
+            use_raw_asset_href=True,
+        )
+        links = table.items[0].links
+        assert len(links) == 1
+        assert links[0].band_names == ["B1", "B2"]
+        assert (links[0].pixel_value_scale, links[0].pixel_value_offset) == (1.0, 0.0)
+        assert "only supported for subdataset-based assets" in caplog.text
