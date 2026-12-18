@@ -414,11 +414,11 @@ def _assert_same_zarr_store(actual: Path, expected: Path):
         ({"west": 0.0, "south": 0.0, "east": 4.0, "north": 4.0}, None, {"x": 16, "y": 16}, None, 16),
         # shards at the border are smaller
         ({"west": 0.0, "south": 0.0, "east": 5.0, "north": 3.0}, None, {"x": 32, "y": 32}, None, 6),
-        # rectangular shards with custom inner chunks and temporal shard_size > 1
+        # rectangular shards with custom inner chunks
         (
             {"west": 0.0, "south": 0.0, "east": 4.0, "north": 4.0},
-            ["2021-01-05", "2021-01-25"],
-            {"t": 2, "x": 64, "y": 32},
+            None,
+            {"x": 64, "y": 32},
             {"t": 1, "x": 8, "y": 8},
             2,
         ),
@@ -587,3 +587,123 @@ def test_shard_failure_fails_the_job(tmp_path, monkeypatch):
             _graph(shard_size={"x": 16, "y": 16}),
             job_options={"sharding": True, "shard-parallelism": 1},
         )
+    assert not (tmp_path / "failing" / "out.zarr").exists()
+
+
+def test_sharded_zarr_with_disjoint_dates_across_shards(tmp_path, monkeypatch):
+    """Shards covering disjoint subsets of timestamps (plus an empty shard) assemble into one sorted global time axis."""
+    # TestCollection-LonLat16x16 generates days 5, 15, 25 -> 3 dates across 4 shards (2x2 of 32 px on 64x64)
+    graph = _graph(
+        bbox={"west": 0.0, "south": 0.0, "east": 4.0, "north": 4.0},
+        shard_size={"x": 32, "y": 32},
+    )
+    graph["lc"]["arguments"]["temporal_extent"] = ["2021-01-01", "2021-01-28"]
+
+    # Shard 0: day 5 only; shard 1: day 15 & 25; shard 2: empty; shard 3: day 25 only
+    shard_temporal_filter = {
+        0: ("2021-01-01", "2021-01-10"),
+        1: ("2021-01-10", "2021-01-28"),
+        3: ("2021-01-20", "2021-01-28"),
+    }
+
+    original_save = GeopysparkDataCube.save_zarr_shard
+
+    def filtered_save(self, zarr_file, plan, shard, *, reference=None, format_opts=None):
+        idx = shard.index()
+        if idx == 2:
+            # Pass shard 2's cube against shard 0's bounds so ZarrWriter filters out all tiles (real empty shard)
+            other_shard = plan.shards().get(0)
+            return original_save(self, zarr_file, plan, other_shard, reference=reference, format_opts=format_opts)
+        cube = self.filter_temporal(*shard_temporal_filter[idx])
+        return original_save(cube, zarr_file, plan, shard, reference=reference, format_opts=format_opts)
+
+    monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", filtered_save)
+    sharded = _run_job(tmp_path, "disjoint", graph, job_options={"sharding": True, "shard-parallelism": 2})
+    sharded_path = _zarr_asset_path(sharded)
+    assert not (sharded_path / ".shard_staging").exists()
+
+    arrays = _zarr_arrays(sharded_path)
+    time_ms = arrays["time"]
+    assert list(time_ms) == sorted(set(time_ms))
+    assert len(time_ms) == 3
+
+    # Day band stores day-of-month (5, 15, 25). Check each shard quadrant got only its dates and NaN elsewhere:
+    # Spatial layout is 64x64: shard 0 = top-left (y 0..32, x 0..32), shard 1 = top-right (y 0..32, x 32..64),
+    # shard 2 = bottom-left (y 32..64, x 0..32), shard 3 = bottom-right (y 32..64, x 32..64)
+    day = arrays["Day"]
+    assert day.shape == (3, 64, 64)
+    # Shard 0: only t=0 (day 5) populated
+    assert np.all(day[0, :32, :32] == 5)
+    assert np.isnan(day[1, :32, :32]).all()
+    assert np.isnan(day[2, :32, :32]).all()
+    # Shard 1: t=1 (day 15) and t=2 (day 25) populated
+    assert np.isnan(day[0, :32, 32:]).all()
+    assert np.all(day[1, :32, 32:] == 15)
+    assert np.all(day[2, :32, 32:] == 25)
+    # Shard 2: empty
+    assert np.isnan(day[:, 32:, :32]).all()
+    # Shard 3: only t=2 (day 25) populated
+    assert np.isnan(day[0, 32:, 32:]).all()
+    assert np.isnan(day[1, 32:, 32:]).all()
+    assert np.all(day[2, 32:, 32:] == 25)
+
+
+def test_sharded_zarr_staged_temporal_shard_size_falls_back(tmp_path, caplog):
+    caplog.set_level("WARNING")
+    graph = _graph(
+        temporal_extent=["2021-01-05", "2021-01-25"],
+        shard_size={"t": 2, "x": 32, "y": 32},
+    )
+    metadata = _run_job(tmp_path, "temporal_fallback", graph, job_options={"sharding": True, "shard-parallelism": 2})
+    assert "requires a known global time axis" in caplog.text
+    zarr_path = _zarr_asset_path(metadata)
+    assert zarr_path.exists()
+    group = zarr.open_group(zarr_path, mode="r")
+    assert group["Longitude"].shards == (2, 32, 32)
+
+
+def test_sharded_zarr_spatial_cube_equals_unsharded(tmp_path):
+    reduce_t = {
+        "process_id": "reduce_dimension",
+        "arguments": {
+            "data": {"from_node": "lc"},
+            "dimension": "t",
+            "reducer": {
+                "process_graph": {
+                    "max": {
+                        "process_id": "max",
+                        "arguments": {"data": {"from_parameter": "data"}},
+                        "result": True,
+                    }
+                }
+            },
+        },
+    }
+    graph = _graph(extra_nodes={"red": reduce_t}, data_node="red", shard_size={"x": 32, "y": 32})
+    unsharded = _run_job(tmp_path, "unsharded_spatial", graph)
+    sharded = _run_job(tmp_path, "sharded_spatial", graph, job_options={"sharding": True, "shard-parallelism": 2})
+
+    sharded_path = _zarr_asset_path(sharded)
+    unsharded_path = _zarr_asset_path(unsharded)
+    assert "time" not in _zarr_arrays(sharded_path)
+    _assert_same_zarr_store(sharded_path, unsharded_path)
+
+
+def test_sharded_zarr_all_empty_shards_raises_no_data_and_cleans_up(tmp_path, monkeypatch):
+    original_save = GeopysparkDataCube.save_zarr_shard
+
+    def empty_save(self, zarr_file, plan, shard, *, reference=None, format_opts=None):
+        # Pass each shard's cube against a disjoint shard's bounds so every shard writes 0 tiles
+        disjoint_shard = plan.shards().get((shard.index() + 1) % plan.shardCount())
+        return original_save(self, zarr_file, plan, disjoint_shard, reference=reference, format_opts=format_opts)
+
+    monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", empty_save)
+    with pytest.raises(OpenEOApiException) as exc_info:
+        _run_job(
+            tmp_path,
+            "all_empty",
+            _graph(shard_size={"x": 32, "y": 32}),
+            job_options={"sharding": True, "shard-parallelism": 2},
+        )
+    assert exc_info.value.code == "NoDataAvailable"
+    assert not (tmp_path / "all_empty" / "out.zarr").exists()
