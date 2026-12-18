@@ -11,7 +11,7 @@ import os
 import pathlib
 import uuid
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Union
 
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.utils import smart_bool
@@ -19,6 +19,47 @@ from openeo_driver.utils import smart_bool
 from .util import GDALINFO_SUFFIX
 
 _SUPPORTED_FORMATS = ("GTIFF", "PNG", "NETCDF", "JSON", "ZARR", "DEBUG_GENERAL")
+_VALID_ZARR_BLOCK_DIMS = ("t", "y", "x")
+
+
+def _parse_zarr_block_sizes(
+    raw, option_name: str, *, allow_false: bool = False
+) -> Optional[Union[Dict[str, int], bool]]:
+    if raw is None:
+        return None
+    if allow_false and raw is False:
+        return False
+    if not isinstance(raw, dict):
+        extra = " (or false to disable sharding)" if allow_false else ""
+        raise OpenEOApiException(
+            message=f"{option_name} must be a mapping of dimension names ('t', 'x', 'y') to positive integers{extra}. Got: {raw!r}",
+            status_code=400,
+        )
+    parsed: Dict[str, int] = {}
+    for raw_key, val in raw.items():
+        if not isinstance(raw_key, str):
+            raise OpenEOApiException(
+                message=f"{option_name} dimension names must be strings ('t', 'x', or 'y'). Got: {raw_key!r}",
+                status_code=400,
+            )
+        key = "t" if raw_key == "time" else raw_key
+        if key not in _VALID_ZARR_BLOCK_DIMS:
+            raise OpenEOApiException(
+                message=f"Unsupported dimension {raw_key!r} in {option_name} (expected 't', 'x', or 'y').",
+                status_code=400,
+            )
+        if key in parsed:
+            raise OpenEOApiException(
+                message=f"Duplicate dimension {key!r} in {option_name}.",
+                status_code=400,
+            )
+        if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+            raise OpenEOApiException(
+                message=f"{option_name} value for dimension {raw_key!r} must be a positive integer. Got: {val!r}",
+                status_code=400,
+            )
+        parsed[key] = val
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -52,6 +93,8 @@ class SaveResultFormatOptions:
     add_bands_statistics: bool = False
     to_zip: bool = True
     prefix_filename_with_node_id: bool = False
+    shard_size: Optional[Union[Dict[str, int], bool]] = None
+    chunk_size: Optional[Dict[str, int]] = None
 
     @staticmethod
     def parse(format: str, format_options: Optional[dict], *, has_temporal_dimension: bool) -> "SaveResultFormatOptions":
@@ -73,6 +116,8 @@ class SaveResultFormatOptions:
         file_metadata = format_options.get("file_metadata", {})
         attach_gdalinfo_assets = format_options.get("attach_gdalinfo_assets", False)
         separate_asset_per_band = smart_bool(format_options.get("separate_asset_per_band", False))
+        raw_shard_size = format_options.get("shard_size")
+        raw_chunk_size = format_options.get("chunk_size")
 
         if format not in _SUPPORTED_FORMATS:
             raise OpenEOApiException(
@@ -82,6 +127,24 @@ class SaveResultFormatOptions:
             raise OpenEOApiException(f"attach_gdalinfo_assets is only supported with format GTIFF. Was: {format}")
         if separate_asset_per_band and format != "GTIFF":
             raise OpenEOApiException(f"separate_asset_per_band is only supported with format GTIFF. Was: {format}")
+        if raw_shard_size is not None and format != "ZARR":
+            raise OpenEOApiException(
+                message=f"shard_size is only supported with format ZARR. Was: {format}", status_code=400
+            )
+        if raw_chunk_size is not None and format != "ZARR":
+            raise OpenEOApiException(
+                message=f"chunk_size is only supported with format ZARR. Was: {format}", status_code=400
+            )
+
+        shard_size = _parse_zarr_block_sizes(raw_shard_size, "shard_size", allow_false=True)
+        chunk_size = _parse_zarr_block_sizes(raw_chunk_size, "chunk_size", allow_false=False)
+        if isinstance(shard_size, dict) and isinstance(chunk_size, dict):
+            for dim, s_val in shard_size.items():
+                if dim in chunk_size and s_val % chunk_size[dim] != 0:
+                    raise OpenEOApiException(
+                        message=f"shard_size for dimension {dim!r} ({s_val}) must be a multiple of chunk_size ({chunk_size[dim]}).",
+                        status_code=400,
+                    )
 
         options = SaveResultFormatOptions(
             format=format,
@@ -111,6 +174,8 @@ class SaveResultFormatOptions:
             add_bands_statistics=format_options.get("add_bands_statistics", True),
             to_zip=format_options.get("to_zip", True),
             prefix_filename_with_node_id=format_options.get("prefix_filename_with_node_id", False),
+            shard_size=shard_size,
+            chunk_size=chunk_size,
         )
 
         if options.format == "GTIFF" and not options.stitch:

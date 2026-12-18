@@ -67,6 +67,12 @@ class TestCapabilities:
             "description": "Specifies the filename prefix of the Zarr output.",
             "default": None,
         }
+        assert deep_get(formats, "output", "Zarr", "parameters", "shard_size", "default") == {
+            "t": 1,
+            "x": 4096,
+            "y": 4096,
+        }
+        assert "description" in deep_get(formats, "output", "Zarr", "parameters", "chunk_size")
 
     @pytest.mark.parametrize(
         ["path", "expected"],
