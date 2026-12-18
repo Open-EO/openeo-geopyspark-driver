@@ -173,7 +173,11 @@ class TestIneligibilityReason:
             "process_graph": {
                 "udf": {
                     "process_id": "run_udf",
-                    "arguments": {"data": {"from_parameter": "data"}, "udf": "def apply_datacube(c, ctx): return c", "runtime": "Python"},
+                    "arguments": {
+                        "data": {"from_parameter": "data"},
+                        "udf": "def apply_datacube(c, ctx): return c",
+                        "runtime": "Python",
+                    },
                     "result": True,
                 }
             }
@@ -201,7 +205,10 @@ class TestIneligibilityReason:
                     "process_id": "apply_neighborhood",
                     "arguments": {
                         "data": {"from_node": "lc"},
-                        "size": [{"dimension": "x", "value": None, "unit": "px"}, {"dimension": "y", "value": 16, "unit": "px"}],
+                        "size": [
+                            {"dimension": "x", "value": None, "unit": "px"},
+                            {"dimension": "y", "value": 16, "unit": "px"},
+                        ],
                         "process": udf_cb,
                     },
                 }
@@ -216,7 +223,12 @@ class TestIneligibilityReason:
             extra_nodes={
                 "rs": {
                     "process_id": "resample_spatial",
-                    "arguments": {"data": {"from_node": "lc"}, "projection": 3857, "resolution": 100, "method": "bilinear"},
+                    "arguments": {
+                        "data": {"from_node": "lc"},
+                        "projection": 3857,
+                        "resolution": 100,
+                        "method": "bilinear",
+                    },
                 }
             },
             data_node="rs",
@@ -228,7 +240,12 @@ class TestIneligibilityReason:
             extra_nodes={
                 "rs": {
                     "process_id": "resample_spatial",
-                    "arguments": {"data": {"from_node": "lc"}, "projection": 3857, "resolution": 100, "method": "geocode"},
+                    "arguments": {
+                        "data": {"from_node": "lc"},
+                        "projection": 3857,
+                        "resolution": 100,
+                        "method": "geocode",
+                    },
                 }
             },
             data_node="rs",
@@ -244,7 +261,11 @@ class TestIneligibilityReason:
                         "data": {"from_node": "lc"},
                         "process": {
                             "process_graph": {
-                                "abs": {"process_id": "absolute", "arguments": {"x": {"from_parameter": "x"}}, "result": True}
+                                "abs": {
+                                    "process_id": "absolute",
+                                    "arguments": {"x": {"from_parameter": "x"}},
+                                    "result": True,
+                                }
                             }
                         },
                     },
@@ -964,9 +985,7 @@ def test_sharded_zarr_s3_job_bucket_path_and_zip_fallback():
     assert sharded._supports_job_bucket(format_opts) is True
     assert sharded._zarr_file("/jobs/j1/out.zarr", format_opts) == "s3://job-bucket/jobs/j1/openEO_save1.zarr"
 
-    zip_opts = SaveResultFormatOptions.parse(
-        "Zarr", {**sharded.options, "to_zip": True}, has_temporal_dimension=True
-    )
+    zip_opts = SaveResultFormatOptions.parse("Zarr", {**sharded.options, "to_zip": True}, has_temporal_dimension=True)
     assert sharded._supports_job_bucket(zip_opts) is False
 
 
@@ -1264,4 +1283,145 @@ def test_shard_retry_after_real_spark_job_failure_does_not_poison_listeners(tmp_
 
     assert attempts == 2
     assert log_listener.getStagesCompleted() > 0
+    _assert_same_zarr_store(_zarr_asset_path(sharded), _zarr_asset_path(unsharded))
+
+
+class TestSparkTaskBackpressure:
+    def _fake_sc(self, conf_values: dict, active_stages: dict):
+        class FakeConf:
+            def get(self, key, default=""):
+                return conf_values.get(key, default)
+
+        class FakeStageInfo:
+            def __init__(self, num_tasks, num_completed):
+                self.numTasks = num_tasks
+                self.numCompletedTasks = num_completed
+
+        class FakeTracker:
+            def getActiveStageIds(self):
+                return list(active_stages.keys())
+
+            def getStageInfo(self, sid):
+                pair = active_stages.get(sid)
+                return FakeStageInfo(*pair) if pair is not None else None
+
+        class FakeSC:
+            def getConf(self):
+                return FakeConf()
+
+            def statusTracker(self):
+                return FakeTracker()
+
+        return FakeSC()
+
+    def test_uses_configured_max_executors_and_never_deadlocks_when_zero_in_flight(self):
+        from openeogeotrellis.sharding import SparkTaskBackpressure
+
+        # maxExecutors=4, executor.cores=2 => 8 max cores, backlog_factor=2.0 => target=16 tasks
+        stages = {1: (20, 2)}  # 18 pending+active tasks (>= 16)
+        sc = self._fake_sc(
+            {"spark.dynamicAllocation.maxExecutors": "4", "spark.executor.cores": "2"},
+            stages,
+        )
+        bp = SparkTaskBackpressure(sc, backlog_factor=2.0)
+        assert bp.target_tasks == 16
+        # Must always allow submission when in_flight == 0 to avoid dynamic-allocation deadlock
+        assert bp.can_submit(in_flight=0) is True
+        # When already in flight and backlog >= target, pause submission
+        assert bp.can_submit(in_flight=1) is False
+        # Once tasks complete and backlog drops below target, allow submission again
+        stages[1] = (20, 10)  # 10 pending+active tasks (< 16)
+        assert bp.can_submit(in_flight=1) is True
+
+    def test_local_mode_without_max_executors_disables_task_cap(self):
+        from openeogeotrellis.sharding import SparkTaskBackpressure
+
+        sc = self._fake_sc({}, {1: (100, 0)})
+        bp = SparkTaskBackpressure(sc)
+        assert bp.target_tasks is None
+        assert bp.can_submit(in_flight=2) is True
+
+    def test_run_bounded_respects_can_submit_backpressure(self):
+        allow_second = threading.Event()
+        started = []
+        release_all = threading.Event()
+
+        def work(item):
+            started.append(item)
+            release_all.wait(timeout=5)
+            return item * 2
+
+        def can_submit(in_flight):
+            return in_flight == 0 or allow_second.is_set()
+
+        out = []
+        runner = threading.Thread(
+            target=lambda: out.extend(
+                run_bounded(
+                    [0, 1, 2],
+                    work,
+                    parallelism=2,
+                    can_submit=can_submit,
+                    poll_interval_seconds=0.05,
+                )
+            )
+        )
+        runner.start()
+        try:
+            time.sleep(0.2)
+            assert started == [0]
+            allow_second.set()
+            time.sleep(0.2)
+            assert sorted(started) == [0, 1]
+        finally:
+            release_all.set()
+            runner.join(timeout=10)
+        assert out == [0, 2, 4]
+
+
+def test_shard_active_timeout_retries_and_does_not_timeout_queued_shards(tmp_path, monkeypatch, caplog):
+    """Per-shard timeout measures active execution time only, cancels & retries timed-out shards, and logs progress."""
+    import openeogeotrellis.sharding as sharding_mod
+
+    caplog.set_level("INFO")
+    orig_eval_sharded = sharding_mod.evaluate_sharded
+    monkeypatch.setattr(
+        sharding_mod,
+        "evaluate_sharded",
+        lambda *args, **kwargs: orig_eval_sharded(*args, **{**kwargs, "retry_backoff_seconds": 0.0}),
+    )
+
+    attempts: Dict[int, int] = {}
+    original_save = GeopysparkDataCube.save_zarr_shard
+
+    def slow_once_on_shard0(self, zarr_file, plan, shard, **kwargs):
+        idx = shard.index()
+        attempts[idx] = attempts.get(idx, 0) + 1
+        if idx == 0 and attempts[idx] == 1:
+            # Exceed active timeout (0.3s) on shard 0 attempt 1; queued shards 1..3 wait > 0.3s but must not time out
+            time.sleep(0.5)
+        return original_save(self, zarr_file, plan, shard, **kwargs)
+
+    graph = _graph(shard_size={"x": 32, "y": 32})
+    unsharded = _run_job(tmp_path, "unsharded_timeout", graph)
+
+    monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", slow_once_on_shard0)
+    sharded = _run_job(
+        tmp_path,
+        "sharded_timeout",
+        graph,
+        job_options={
+            "sharding": True,
+            "shard-parallelism": 1,
+            "shard-retries": 1,
+            "shard-timeout-seconds": 0.3,
+        },
+    )
+
+    assert attempts[0] == 2
+    assert attempts[1] == 1
+    assert attempts[2] == 1
+    assert attempts[3] == 1
+    assert "exceeded active timeout" in caplog.text
+    assert "Sharded output progress: 4/4 shards completed (100%)." in caplog.text
     _assert_same_zarr_store(_zarr_asset_path(sharded), _zarr_asset_path(unsharded))
