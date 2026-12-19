@@ -724,3 +724,81 @@ def test_load_stac_metadata_only_uses_empty_datacube_seq(monkeypatch):
     assert plan.shardCount() == 4
     assert plan.rows() == 2000
     assert plan.cols() == 2000
+
+
+def test_empty_leader_and_follower_shards_are_skipped(tmp_path, caplog, monkeypatch):
+    from openeogeotrellis.layercatalog import GeoPySparkLayerCatalog
+    from openeogeotrellis.load_stac import NoDataAvailableException
+
+    orig_load = GeoPySparkLayerCatalog.load_collection
+
+    def load_with_empty_shards(self, collection_id, load_params, env, *args, **kwargs):
+        shard = env.get("shard")
+        if shard is not None and shard.bbox is not None and shard.index in (0, 2):
+            raise NoDataAvailableException(message=f"No data for shard {shard.index}")
+        return orig_load(self, collection_id, load_params, env, *args, **kwargs)
+
+    monkeypatch.setattr(GeoPySparkLayerCatalog, "load_collection", load_with_empty_shards)
+    caplog.set_level("INFO")
+
+    graph = _graph(shard_size={"x": 32, "y": 32})
+    sharded = _run_job(tmp_path, "sharded_empty", graph, job_options={"sharding": True, "shard-parallelism": 2})
+
+    assert "shard 1/4 has no data, skipping" in caplog.text
+    assert "shard 3/4 has no data, skipping" in caplog.text
+
+    arrays = _zarr_arrays(_zarr_asset_path(sharded))
+    lon = arrays["Longitude"]
+    # 4 shards of 32x32 over 64x64: shard 0 (top-left) and shard 2 (bottom-left) are skipped (all NaN),
+    # shard 1 (top-right) and shard 3 (bottom-right) have valid data.
+    assert np.isnan(lon[:, :32, :32]).all()
+    assert np.isnan(lon[:, 32:, :32]).all()
+    assert not np.isnan(lon[:, :32, 32:]).all()
+    assert not np.isnan(lon[:, 32:, 32:]).all()
+
+
+def test_all_shards_no_data_raises_no_data_available(tmp_path, monkeypatch):
+    from openeogeotrellis.layercatalog import GeoPySparkLayerCatalog
+    from openeogeotrellis.load_stac import NoDataAvailableException
+
+    orig_load = GeoPySparkLayerCatalog.load_collection
+
+    def load_all_empty(self, collection_id, load_params, env, *args, **kwargs):
+        shard = env.get("shard")
+        if shard is not None and shard.bbox is not None:
+            raise NoDataAvailableException(message=f"No data for shard {shard.index}")
+        return orig_load(self, collection_id, load_params, env, *args, **kwargs)
+
+    monkeypatch.setattr(GeoPySparkLayerCatalog, "load_collection", load_all_empty)
+
+    with pytest.raises(OpenEOApiException, match="the output has no data") as exc_info:
+        _run_job(
+            tmp_path,
+            "all_empty",
+            _graph(shard_size={"x": 32, "y": 32}),
+            job_options={"sharding": True, "shard-parallelism": 2},
+        )
+    assert exc_info.value.code == "NoDataAvailable"
+
+
+def test_non_no_data_api_exception_in_shard_fails_the_job(tmp_path, monkeypatch):
+    from openeogeotrellis.layercatalog import GeoPySparkLayerCatalog
+
+    orig_load = GeoPySparkLayerCatalog.load_collection
+
+    def load_failing_shard(self, collection_id, load_params, env, *args, **kwargs):
+        shard = env.get("shard")
+        if shard is not None and shard.bbox is not None and shard.index == 2:
+            raise OpenEOApiException(status_code=500, code="Internal", message="transient catalog failure")
+        return orig_load(self, collection_id, load_params, env, *args, **kwargs)
+
+    monkeypatch.setattr(GeoPySparkLayerCatalog, "load_collection", load_failing_shard)
+
+    with pytest.raises(OpenEOApiException, match="transient catalog failure") as exc_info:
+        _run_job(
+            tmp_path,
+            "failing_api",
+            _graph(shard_size={"x": 32, "y": 32}),
+            job_options={"sharding": True, "shard-parallelism": 2},
+        )
+    assert exc_info.value.code == "Internal"
