@@ -326,7 +326,7 @@ class ShardedSaveResult(RasterCubeResult):
         while leader is None and position < len(shards):
             shard_result = self._compute_shards(plan, [shards[position]], write(None), parallelism=1)[0]
             position += 1
-            if shard_result.initialisedOutput():
+            if shard_result is not None and shard_result.initialisedOutput():
                 leader = shard_result
         if leader is None:
             raise OpenEOApiException(
@@ -334,7 +334,7 @@ class ShardedSaveResult(RasterCubeResult):
             )
 
         followers = self._compute_shards(plan, shards[position:], write(leader), parallelism=self._parallelism)
-        tiles = leader.tilesWritten() + sum(f.tilesWritten() for f in followers)
+        tiles = leader.tilesWritten() + sum(f.tilesWritten() for f in followers if f is not None)
         items = self._finalize(directory, format_opts, leader)
         _log.info(
             f"save_result {self.format}: {len(shards)} shards, {tiles} tiles written in {time.time() - start:.1f}s"
@@ -382,13 +382,14 @@ class ShardedSaveResult(RasterCubeResult):
         write: Callable[[GeopysparkDataCube, Any], R],
         *,
         parallelism: int,
-    ) -> List[R]:
+    ) -> List[Optional[R]]:
         """
         Evaluate the process graph for each of the given shards (JVM ``ShardInfo``s) of the plan and call ``write``
         with the resulting cube and the shard, at most ``parallelism`` shards at the same time (see ``run_bounded``).
         Every shard is a separate Spark job group, which is cancelled if another shard fails.
+        Shards that raise ``NoDataAvailable`` during evaluation are skipped and return ``None``.
 
-        :return: the results of ``write``, in the order of the shards
+        :return: the results of ``write`` (or ``None`` for empty shards), in the order of the shards
         """
         sc = gps.get_spark_context()
         jvm = get_jvm()
@@ -413,7 +414,16 @@ class ShardedSaveResult(RasterCubeResult):
             sc.setJobGroup(job_group(shard_info), f"shard {index + 1}/{count}", interruptOnCancel=True)
             shard_start = time.time()
             _log.info(f"save_result {self.format}: shard {index + 1}/{count} started: {shard_info}")
-            result = self._evaluate_shard(shard)
+            try:
+                result = self._evaluate_shard(shard)
+            except OpenEOApiException as e:
+                if e.code == "NoDataAvailable":
+                    _log.info(
+                        f"save_result {self.format}: shard {index + 1}/{count} has no data, skipping "
+                        f"({time.time() - shard_start:.1f}s)"
+                    )
+                    return None
+                raise
             shard_cube = result.cube if isinstance(result, RasterCubeResult) else None
             if not isinstance(shard_cube, GeopysparkDataCube):
                 raise RuntimeError(f"Shard {index + 1}/{count} did not evaluate to a cube but to {result!r}")
