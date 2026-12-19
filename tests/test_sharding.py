@@ -802,3 +802,95 @@ def test_non_no_data_api_exception_in_shard_fails_the_job(tmp_path, monkeypatch)
             job_options={"sharding": True, "shard-parallelism": 2},
         )
     assert exc_info.value.code == "Internal"
+
+
+@pytest.mark.parametrize(
+    ["sampled_epsg", "global_crs", "expected_epsg"],
+    [
+        # Truncated sample of a multi-UTM collection all from one eastern orbit strip (32635)
+        # must still plan in global_extent's UTM CRS (32632), not lock onto 32635.
+        (32635, "EPSG:32632", 32632),
+        # Truncated sample of a non-UTM collection (EPSG:4326) must preserve EPSG:4326.
+        (4326, "EPSG:4326", 4326),
+    ],
+)
+def test_load_stac_planning_bounds_max_items_and_preserves_target_epsg(
+    monkeypatch, sampled_epsg, global_crs, expected_epsg
+):
+    import datetime as dt
+    from unittest.mock import MagicMock
+    import pystac
+    from openeo_driver.backend import LoadParameters
+    from openeo_driver.utils import EvalEnv
+    from openeogeotrellis import load_stac as load_stac_mod
+    from openeogeotrellis.constants import EVAL_ENV_KEY
+    from openeogeotrellis.stac.asset_table import AssetTable, ResolutionTracker
+    from openeogeotrellis.stac.item_collection import ItemCollection, StacSource
+
+    captured_max_items = []
+    dummy_item = pystac.Item(
+        id="item-1",
+        geometry={
+            "type": "Polygon",
+            "coordinates": [[[24.0, 50.0], [25.0, 50.0], [25.0, 51.0], [24.0, 51.0], [24.0, 50.0]]],
+        },
+        bbox=[24.0, 50.0, 25.0, 51.0],
+        datetime=dt.datetime(2024, 6, 25, tzinfo=dt.timezone.utc),
+        properties={},
+    )
+
+    def fake_construct(**kwargs):
+        captured_max_items.append(kwargs.get("max_items"))
+        return StacSource(
+            item_collection=ItemCollection([dummy_item], truncated=True),
+            collection_summary={},
+            band_names=["B04"],
+            netcdf_with_time_dimension=False,
+        )
+
+    monkeypatch.setattr(load_stac_mod, "construct_item_collection", fake_construct)
+    res = (10.0, 10.0) if sampled_epsg != 4326 else (0.01, 0.01)
+    tracker = ResolutionTracker()
+    tracker.track(key="B04", epsg=sampled_epsg, res=res)
+    monkeypatch.setattr(
+        load_stac_mod,
+        "build_asset_table",
+        lambda **kwargs: AssetTable(
+            items=[],
+            resolution_tracker=tracker,
+            observed_epsgs={sampled_epsg},
+            stac_bbox=None,
+            opensearch_link_titles_map={"B04": "B04"},
+            asset_band_names=["B04"],
+            collected_link_band_names={"B04"},
+        ),
+    )
+    monkeypatch.setattr(
+        load_stac_mod,
+        "build_opensearch_features",
+        MagicMock(side_effect=AssertionError("build_opensearch_features must not be called in planning")),
+    )
+
+    global_extent = (
+        load_stac_mod.BoundingBox(west=468000.0, south=5483280.0, east=500000.0, north=5515280.0, crs=global_crs)
+        if global_crs != "EPSG:4326"
+        else load_stac_mod.BoundingBox(west=-10.0, south=36.0, east=30.0, north=70.0, crs="EPSG:4326")
+    )
+    env = EvalEnv(
+        {
+            EVAL_ENV_KEY.PYRAMID_LEVELS: "highest",
+            EVAL_ENV_KEY.SHARD: Shard.planning(),
+            EVAL_ENV_KEY.GLOBAL_EXTENT: global_extent,
+        }
+    )
+    load_params = LoadParameters(
+        spatial_extent={"west": -10.0, "south": 36.0, "east": 30.0, "north": 70.0, "crs": "EPSG:4326"},
+        temporal_extent=("2024-06-20", "2024-07-05"),
+        bands=["B04"],
+    )
+
+    cube = load_stac_mod.load_stac(url="https://example.test/stac", load_params=load_params, env=env)
+    assert captured_max_items == [load_stac_mod.SHARD_PLANNING_STAC_MAX_ITEMS]
+    assert cube.get_max_level().srdd.rdd().isEmpty()
+    plan = cube.plan_shards(1024, 1024, strict_cropping=True)
+    assert plan.epsg() == expected_epsg

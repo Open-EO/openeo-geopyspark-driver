@@ -133,8 +133,9 @@ class ItemCollection:
 
     # TODO: leverage pystac.ItemCollection in some way ?
 
-    def __init__(self, items: List[pystac.Item]):
+    def __init__(self, items: List[pystac.Item], *, truncated: bool = False):
         self.items = items
+        self.truncated = truncated
 
     @staticmethod
     def from_stac_item(item: pystac.Item, *, spatiotemporal_extent: SpatioTemporalExtent) -> "ItemCollection":
@@ -227,6 +228,7 @@ class ItemCollection:
         original_url: str = "n/a",
         per_page_limit: int = STAC_API_PER_PAGE_LIMIT_DEFAULT,
         max_items: Union[int, None] = STAC_API_MAX_ITEMS_DEFAULT,
+        warn_on_max_items: bool = True,
         filter_by_geometry: bool = False,
         spatial_filtering_geometries: Union[SpatialFilteringGeometries, None] = None,
         post_query_property_filtering: bool = POST_QUERY_PROPERTY_FILTERING_DEFAULT,
@@ -331,6 +333,7 @@ class ItemCollection:
             seen_item_ids = set()
 
             items = []
+            truncated = False
             for query_bbox in query_bboxes:
                 search_request = client.search(
                     method=method,
@@ -365,9 +368,11 @@ class ItemCollection:
                 )
                 _dev_log.info(f"ItemCollection.from_stac_api: {tracking_iter_raw=!s} {tracking_iter_filtered=!s}")
                 if max_items and tracking_iter_raw.count >= max_items:
-                    logger.warning(
-                        f"load_stac:  {collection.id} reached {max_items=}: {tracking_iter_raw!s}, item collection is probably incomplete"
-                    )
+                    truncated = True
+                    if warn_on_max_items:
+                        logger.warning(
+                            f"load_stac:  {collection.id} reached {max_items=}: {tracking_iter_raw!s}, item collection is probably incomplete"
+                        )
 
                 if len(query_bboxes) > 1:
                     # Only track seen items when we're going to check for duplicates (multiple query bboxes)
@@ -379,7 +384,7 @@ class ItemCollection:
                 url=original_url, info=f"failed to construct ItemCollection from STAC API. {query_info=} {e=}"
             ) from e
 
-        return ItemCollection(items)
+        return ItemCollection(items, truncated=truncated)
 
     def get_temporal_extent(self) -> Tuple[Union[datetime.datetime, None], Union[datetime.datetime, None]]:
         """Get overall temporal extent of all items in the collection."""
@@ -399,7 +404,7 @@ class ItemCollection:
         _dev_log.info(f"ItemCollection.deduplicated: deduplicating {orig_count} items using {deduplicator=}")
         items = deduplicator.deduplicate(items=self.items)
         _dev_log.info(f"ItemCollection.deduplicated: from {orig_count} to {len(items)} items")
-        return ItemCollection(items=items)
+        return ItemCollection(items=items, truncated=self.truncated)
 
     def iter_items_with_band_assets(self) -> Iterator[Tuple[pystac.Item, Dict[str, pystac.Asset]]]:
         """Iterate over items along with their band assets only."""
@@ -559,6 +564,7 @@ def construct_item_collection(
     user: Optional[User] = None,
     spatial_filtering_geometries: Union[SpatialFilteringGeometries, None] = None,
     source_resolvers: Optional[Sequence[StacSourceResolver]] = None,
+    max_items: Optional[int] = None,
 ) -> StacSource:
     """
     Construct a `StacSource` (an `ItemCollection` plus its collection-level metadata)
@@ -646,6 +652,21 @@ def construct_item_collection(
                 EVAL_ENV_KEY.STAC_API_FILTER_BY_GEOMETRY, default=STAC_API_FILTER_BY_GEOMETRY_DEFAULT
             )
 
+            configured_max_items = feature_flags.get("stac_api_max_items", STAC_API_MAX_ITEMS_DEFAULT)
+            configured_per_page_limit = feature_flags.get("stac_api_per_page_limit", STAC_API_PER_PAGE_LIMIT_DEFAULT)
+            if max_items is not None and not netcdf_with_time_dimension:
+                effective_max_items = min(configured_max_items, max_items) if configured_max_items else max_items
+                effective_per_page_limit = (
+                    min(configured_per_page_limit, effective_max_items)
+                    if effective_max_items
+                    else configured_per_page_limit
+                )
+                warn_on_max_items = False
+            else:
+                effective_max_items = configured_max_items
+                effective_per_page_limit = configured_per_page_limit
+                warn_on_max_items = True
+
             with TimingLogger(title=f"ItemCollection.from_stac_api from {url=}", logger=_dev_log.info):
                 item_collection = ItemCollection.from_stac_api(
                     collection=stac_object,
@@ -655,8 +676,9 @@ def construct_item_collection(
                     use_filter_extension=feature_flags.get("use-filter-extension", True),
                     # TODO #1312 why skipping datetime filter especially for netcdf with time dimension?
                     skip_datetime_filter=netcdf_with_time_dimension,
-                    per_page_limit=feature_flags.get("stac_api_per_page_limit", STAC_API_PER_PAGE_LIMIT_DEFAULT),
-                    max_items=feature_flags.get("stac_api_max_items", STAC_API_MAX_ITEMS_DEFAULT),
+                    per_page_limit=effective_per_page_limit,
+                    max_items=effective_max_items,
+                    warn_on_max_items=warn_on_max_items,
                     filter_by_geometry=feature_flags.get(
                         "stac_api_filter_by_geometry", stac_api_filter_by_geometry_default
                     ),

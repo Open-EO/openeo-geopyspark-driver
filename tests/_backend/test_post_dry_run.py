@@ -1469,6 +1469,252 @@ class TestPostDryRun:
             },
         )
 
+    @pytest.mark.parametrize(
+        ["cube_step", "cellsize_override", "expected_res"],
+        [
+            (None, [10.0, 10.0], (10.0, 10.0)),
+            (20, None, (20.0, 20.0)),
+        ],
+    )
+    def test_extract_spatial_extent_load_collection_stac_auto_utm_skips_stac_api(
+        self,
+        dummy_catalog,
+        extract_source_constraints,
+        monkeypatch,
+        cube_step,
+        cellsize_override,
+        expected_res,
+    ):
+        """
+        STAC-backed Auto-UTM collections with known native resolution (step or cellsize_override)
+        align `spatial_extent` without querying the STAC API.
+        """
+        import openeogeotrellis.load_stac
+
+        def fail_stac(*args, **kwargs):
+            raise AssertionError("construct_item_collection must not be called for Auto-UTM STAC collection")
+
+        monkeypatch.setattr(openeogeotrellis.load_stac, "construct_item_collection", fail_stac)
+
+        x_dim = {"reference_system": REFERENCE_SYSTEM_AUTO_UTM_PROJJSON}
+        y_dim = {"reference_system": REFERENCE_SYSTEM_AUTO_UTM_PROJJSON}
+        if cube_step is not None:
+            x_dim["step"] = cube_step
+            y_dim["step"] = cube_step
+        feature_flags = {"cellsize_override": cellsize_override} if cellsize_override else {}
+        dummy_catalog.define_collection_metadata(
+            collection_id="S2_STAC",
+            cube_dimensions={"x": x_dim, "y": y_dim},
+            metadata={
+                "_vito": {
+                    "data_source": {
+                        "type": "stac",
+                        "url": "https://stac.test/collections/sentinel-2-l2a",
+                        "load_stac_feature_flags": feature_flags,
+                    }
+                }
+            },
+        )
+        pg = {
+            "load_collection": {
+                "process_id": "load_collection",
+                "arguments": {
+                    "id": "S2_STAC",
+                    "spatial_extent": {"west": -10.0, "south": 36.0, "east": 30.0, "north": 70.0, "crs": "EPSG:4326"},
+                    "temporal_extent": ["2024-06-20", "2024-07-05"],
+                },
+                "result": True,
+            },
+        }
+        [source_constraint] = extract_source_constraints(pg)
+        result = _extract_spatial_extent_from_constraint(source_constraint=source_constraint, catalog=dummy_catalog)
+
+        expected = (
+            BoundingBox(-10.0, 36.0, 30.0, 70.0, crs="EPSG:4326")
+            .reproject_to_best_utm()
+            .round_to_resolution(*expected_res)
+        )
+        assert result == AlignedExtentResult(
+            extent=expected,
+            variants={
+                "original": BoundingBox(-10.0, 36.0, 30.0, 70.0, crs="EPSG:4326"),
+                "target_aligned": expected,
+            },
+        )
+        assert result.extent.crs == "EPSG:32632"
+
+    def test_extract_spatial_extent_load_stac_truncated_sample_aligns_extent_orig_utm(
+        self,
+        dummy_catalog,
+        extract_source_constraints,
+        dummy_stac_api_server,
+        dummy_stac_api,
+        monkeypatch,
+    ):
+        """
+        When a raw load_stac query hits POST_DRY_RUN_STAC_MAX_ITEMS, post_dry_run stops after
+        the sample and aligns `extent_orig` to best_utm rather than truncating to sampled footprints.
+        """
+        import openeogeotrellis._backend.post_dry_run as pdr_mod
+
+        monkeypatch.setattr(pdr_mod, "POST_DRY_RUN_STAC_MAX_ITEMS", 2)
+        col_id = "many-utm-items"
+        dummy_stac_api_server.define_collection(col_id)
+        for i in range(5):
+            # All items in UTM 32635 (eastern strip), while extent_orig spans Europe (best_utm=32632)
+            dummy_stac_api_server.define_item(
+                collection_id=col_id,
+                item_id=f"item-{i}",
+                bbox=[24.0, 50.0, 25.0, 51.0],
+                assets={
+                    "B04": {
+                        "href": f"https://stac.test/item-{i}.tif",
+                        "type": "image/tiff; application=geotiff",
+                        "roles": ["data"],
+                        "proj:code": "EPSG:32635",
+                        "proj:bbox": [300000.0, 5500000.0, 400000.0, 5600000.0],
+                        "proj:shape": [10000, 10000],
+                    }
+                },
+            )
+        pg = {
+            "load_stac": {
+                "process_id": "load_stac",
+                "arguments": {
+                    "url": f"{dummy_stac_api}/collections/{col_id}",
+                    "spatial_extent": {"west": -10.0, "south": 36.0, "east": 30.0, "north": 70.0},
+                },
+                "result": True,
+            },
+        }
+        [source_constraint] = extract_source_constraints(pg)
+        result = _extract_spatial_extent_from_constraint(source_constraint=source_constraint, catalog=dummy_catalog)
+
+        expected = (
+            BoundingBox(-10.0, 36.0, 30.0, 70.0, crs="EPSG:4326")
+            .reproject_to_best_utm()
+            .round_to_resolution(10.0, 10.0)
+        )
+        assert result.extent == expected
+        assert result.extent.crs == "EPSG:32632"
+        search_reqs = [r for r in dummy_stac_api_server.request_history if r["path"] == "/search"]
+        assert len(search_reqs) == 1
+        assert search_reqs[0]["url_params"]["limit"] == "2"
+
+    def test_extract_spatial_extent_load_stac_truncated_sample_preserves_non_utm_grid_offset(
+        self,
+        dummy_catalog,
+        extract_source_constraints,
+        dummy_stac_api_server,
+        dummy_stac_api,
+        monkeypatch,
+    ):
+        """
+        Truncated sampling on a non-UTM collection (e.g. EPSG:4326 with half-pixel offset)
+        snaps `extent_orig` preserving the exact pixel grid phase.
+        """
+        import openeogeotrellis._backend.post_dry_run as pdr_mod
+
+        monkeypatch.setattr(pdr_mod, "POST_DRY_RUN_STAC_MAX_ITEMS", 2)
+        col_id = "many-4326-offset-items"
+        dummy_stac_api_server.define_collection(col_id)
+        for i in range(4):
+            dummy_stac_api_server.define_item(
+                collection_id=col_id,
+                item_id=f"item-{i}",
+                bbox=[2.05, 50.05, 3.05, 51.05],
+                assets={
+                    "DEM": {
+                        "href": f"https://stac.test/dem-{i}.tif",
+                        "type": "image/tiff; application=geotiff",
+                        "roles": ["data"],
+                        "proj:code": "EPSG:4326",
+                        "proj:bbox": [2.05, 50.05, 3.05, 51.05],
+                        "proj:shape": [10, 10],  # resolution = 0.1, origin offset = 0.05
+                    }
+                },
+            )
+        pg = {
+            "load_stac": {
+                "process_id": "load_stac",
+                "arguments": {
+                    "url": f"{dummy_stac_api}/collections/{col_id}",
+                    "spatial_extent": {"west": 1.12, "south": 49.12, "east": 4.88, "north": 51.88},
+                },
+                "result": True,
+            },
+        }
+        [source_constraint] = extract_source_constraints(pg)
+        result = _extract_spatial_extent_from_constraint(source_constraint=source_constraint, catalog=dummy_catalog)
+        assert result.extent == BoundingBox(1.05, 49.05, 4.95, 51.95, crs="EPSG:4326").approx(abs=1e-6)
+
+    def test_extract_spatial_extent_load_collection_stac_auto_utm_with_resample_and_buffer(
+        self,
+        dummy_catalog,
+        extract_source_constraints,
+        monkeypatch,
+    ):
+        import openeogeotrellis.load_stac
+
+        def fail_stac(*args, **kwargs):
+            raise AssertionError("construct_item_collection must not be called")
+
+        monkeypatch.setattr(openeogeotrellis.load_stac, "construct_item_collection", fail_stac)
+
+        dummy_catalog.define_collection_metadata(
+            collection_id="S2_STAC",
+            cube_dimensions={
+                "x": {"reference_system": REFERENCE_SYSTEM_AUTO_UTM_PROJJSON},
+                "y": {"reference_system": REFERENCE_SYSTEM_AUTO_UTM_PROJJSON},
+            },
+            metadata={
+                "_vito": {
+                    "data_source": {
+                        "type": "stac",
+                        "url": "https://stac.test/collections/sentinel-2-l2a",
+                        "load_stac_feature_flags": {"cellsize_override": [10.0, 10.0]},
+                    }
+                }
+            },
+        )
+        pg = {
+            "load_collection": {
+                "process_id": "load_collection",
+                "arguments": {
+                    "id": "S2_STAC",
+                    "spatial_extent": {"west": 3.0, "south": 51.0, "east": 3.1, "north": 51.1, "crs": "EPSG:4326"},
+                },
+            },
+            "resample": {
+                "process_id": "resample_spatial",
+                "arguments": {
+                    "data": {"from_node": "load_collection"},
+                    "projection": 3035,
+                    "resolution": 100,
+                },
+            },
+            "kernel": {
+                "process_id": "apply_kernel",
+                "arguments": {
+                    "data": {"from_node": "resample"},
+                    "kernel": [[1] * 3] * 3,
+                },
+                "result": True,
+            },
+        }
+        [source_constraint] = extract_source_constraints(pg)
+        result = _extract_spatial_extent_from_constraint(source_constraint=source_constraint, catalog=dummy_catalog)
+        expected_resampled = _resample_extent(
+            BoundingBox(3.0, 51.0, 3.1, 51.1, crs="EPSG:4326"),
+            crs=3035,
+            resolution=(100, 100),
+            align=RESAMPLE_SPATIAL_ALIGN.UPPER_LEFT,
+        )
+        expected_buffered = expected_resampled.buffer(dx=200, dy=200)
+        assert result.extent == expected_buffered
+        assert result.variants["resampled"] == expected_resampled
+        assert result.variants["pixel_buffered"] == expected_buffered
+
 
 class TestDetermineBestGridFromProjMetadata:
     def test_empty(self):
