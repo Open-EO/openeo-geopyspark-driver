@@ -58,10 +58,15 @@ class Shard:
     count: int = 1
     bbox: Optional[Tuple[float, float, float, float]] = None  # west, south, east, north
     epsg: Optional[int] = None  # CRS of the bounding box
+    metadata_only: bool = False  # True during shard planning: only cube metadata/layout is needed
 
     @classmethod
     def whole_output(cls) -> "Shard":
         return cls()
+
+    @classmethod
+    def planning(cls) -> "Shard":
+        return cls(metadata_only=True)
 
     def restrict_load_params(self, load_params: LoadParameters) -> LoadParameters:
         if self.bbox is None:
@@ -365,6 +370,9 @@ class ShardedSaveResult(RasterCubeResult):
 
     def _write_unsharded(self, directory, reason: str) -> Dict[str, dict]:
         _log.warning(f"save_result {self.format}: not computing shard by shard, because {reason}")
+        unsharded = self._evaluate_shard(Shard.whole_output())
+        if isinstance(unsharded, RasterCubeResult):
+            self.cube = unsharded.cube
         return super().write_assets(directory)
 
     def _compute_shards(
@@ -449,7 +457,7 @@ def evaluate_sharded(
 
     tracer = DryRunDataTracer()
     try:
-        result = evaluate(Shard.whole_output(), tracer)
+        result = evaluate(Shard.planning(), tracer)
     except ShardingNotPossible as e:
         _log.warning(f"save_result: not computing shard by shard: {e.message}")
         return None
@@ -459,6 +467,8 @@ def evaluate_sharded(
         sharded_type = next((t for f, t in _sharded_save_result_types().items() if result.is_format(f)), None)
     if sharded_type is None:
         _log.warning(f"save_result: not computing shard by shard, because the result is {result!r}")
+        if isinstance(result, RasterCubeResult):
+            result = evaluate(Shard.whole_output(), tracer)
         return ShardedEvaluation(result, tracer)
 
     def evaluate_shard(shard: Shard) -> Any:

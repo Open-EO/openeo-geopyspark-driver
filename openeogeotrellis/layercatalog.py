@@ -403,6 +403,11 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
         def create_pyramid(factory):
             try:
                 if single_level:
+                    if shard is not None and shard.metadata_only:
+                        logger.debug("create_pyramid: calling PyramidFactory.empty_datacube_seq for shard planning")
+                        return factory.empty_datacube_seq(
+                            projected_polygons_native_crs, from_date, to_date, datacubeParams
+                        )
                     # TODO EP-3561 UTM is not always the native projection of a layer (PROBA-V), need to determine optimal projection
                     return factory.datacube_seq(
                         projected_polygons_native_crs, from_date, to_date,

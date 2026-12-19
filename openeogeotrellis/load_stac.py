@@ -86,6 +86,7 @@ class _LoadStacContext:
     target_grid: TargetGrid
     url: str
     jvm: Any
+    metadata_only: bool = False
 
 
 def get_stac_item_collection_filename(*, pg_node_id: str) -> str:
@@ -291,6 +292,10 @@ def _prepare_context(
 
     collected_link_band_names = set()
 
+    shard = env.get(EVAL_ENV_KEY.SHARD)
+    metadata_only = bool(shard and shard.metadata_only)
+    single_level = env.get(EVAL_ENV_KEY.PYRAMID_LEVELS, "all") != "all"
+
     try:
         # `available_band_names`: all bands that were detected in STAC metadata,
         #       mainly to be used as fallback band listing when no user-specified band selection was made,
@@ -344,7 +349,10 @@ def _prepare_context(
         collected_link_band_names = asset_table.collected_link_band_names
 
         jvm = get_jvm()
-        opensearch_client = build_opensearch_features(asset_table=asset_table, jvm=jvm)
+        if metadata_only and single_level and not netcdf_with_time_dimension:
+            opensearch_client = None
+        else:
+            opensearch_client = build_opensearch_features(asset_table=asset_table, jvm=jvm)
     except OpenEOApiException:
         raise
     except Exception as e:
@@ -408,7 +416,6 @@ def _prepare_context(
     #       Just reuse "target_band_names" here directly?
     requested_band_names = metadata.band_names
 
-    shard = env.get(EVAL_ENV_KEY.SHARD)
     target_grid = select_target_grid(
         resolution_tracker=resolution_tracker,
         observed_epsgs=observed_epsgs,
@@ -483,6 +490,7 @@ def _prepare_context(
         target_grid=target_grid,
         url=url,
         jvm=jvm,
+        metadata_only=metadata_only,
     )
 
 
@@ -529,7 +537,7 @@ def _build_datacube(context: _LoadStacContext) -> "GeopysparkDataCube":
                 opensearch_client,
             )
         elif single_level:
-            if not items_found and allow_empty_cubes:
+            if context.metadata_only or (not items_found and allow_empty_cubes):
                 logger.debug("_build_datacube: calling PyramidFactory.empty_datacube_seq")
                 pyramid = pyramid_factory.empty_datacube_seq(
                     projected_polygons,
