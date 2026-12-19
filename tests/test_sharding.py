@@ -330,7 +330,7 @@ class TestEvaluateSharded:
 
         evaluation = evaluate_sharded(_graph(), evaluate=evaluate, parallelism=2)
         assert evaluation.result == {"a": "json result"}
-        assert calls == [(Shard.whole_output(), evaluation.tracer)]
+        assert calls == [(Shard.planning(), evaluation.tracer)]
         assert isinstance(evaluation.tracer, DryRunDataTracer)
 
     def test_cube_result_is_wrapped(self):
@@ -587,3 +587,140 @@ def test_shard_failure_fails_the_job(tmp_path, monkeypatch):
             _graph(shard_size={"x": 16, "y": 16}),
             job_options={"sharding": True, "shard-parallelism": 1},
         )
+
+
+def test_post_dry_run_called_once_across_shards(tmp_path, monkeypatch):
+    from openeogeotrellis.backend import GeoPySparkBackendImplementation
+
+    post_dry_run_calls = []
+    original = GeoPySparkBackendImplementation.post_dry_run
+
+    def spy_post_dry_run(self, *args, **kwargs):
+        post_dry_run_calls.append(kwargs.get("source_constraints"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(GeoPySparkBackendImplementation, "post_dry_run", spy_post_dry_run)
+
+    graph = _graph(shard_size={"x": 32, "y": 32})
+    unsharded = _run_job(tmp_path, "unsharded", graph)
+    post_dry_run_calls.clear()
+
+    sharded = _run_job(tmp_path, "sharded", graph, job_options={"sharding": True, "shard-parallelism": 2})
+    assert len(post_dry_run_calls) == 1
+    _assert_same_zarr_store(_zarr_asset_path(sharded), _zarr_asset_path(unsharded))
+
+
+def test_fallback_re_evaluates_whole_output_and_reuses_post_dry_run(tmp_path, monkeypatch):
+    from openeogeotrellis.backend import GeoPySparkBackendImplementation
+    from openeogeotrellis.layercatalog import GeoPySparkLayerCatalog
+
+    seen_shards = []
+    orig_load = GeoPySparkLayerCatalog.load_collection
+
+    def spy_load(self, collection_id, load_params, env, *args, **kwargs):
+        seen_shards.append(env.get("shard"))
+        return orig_load(self, collection_id, load_params, env, *args, **kwargs)
+
+    post_dry_run_calls = 0
+    orig_post_dry_run = GeoPySparkBackendImplementation.post_dry_run
+
+    def spy_post_dry_run(self, *args, **kwargs):
+        nonlocal post_dry_run_calls
+        post_dry_run_calls += 1
+        return orig_post_dry_run(self, *args, **kwargs)
+
+    monkeypatch.setattr(GeoPySparkLayerCatalog, "load_collection", spy_load)
+    monkeypatch.setattr(GeoPySparkBackendImplementation, "post_dry_run", spy_post_dry_run)
+
+    # shard_size=64x64 fits in 1 shard -> triggers _write_unsharded fallback
+    graph = _graph(shard_size={"x": 64, "y": 64})
+    unsharded = _run_job(tmp_path, "unsharded", graph)
+    seen_shards.clear()
+    post_dry_run_calls = 0
+
+    fallback = _run_job(tmp_path, "fallback", graph, job_options={"sharding": True, "shard-parallelism": 2})
+    assert post_dry_run_calls == 1
+    assert seen_shards == [Shard.planning(), Shard.whole_output()]
+    _assert_same_zarr_store(_zarr_asset_path(fallback), _zarr_asset_path(unsharded))
+
+
+def test_load_stac_metadata_only_uses_empty_datacube_seq(monkeypatch):
+    import datetime as dt
+    from unittest.mock import MagicMock
+    import pystac
+    from openeo_driver.backend import LoadParameters
+    from openeo_driver.utils import EvalEnv
+    from openeogeotrellis import load_stac as load_stac_mod
+    from openeogeotrellis.constants import EVAL_ENV_KEY
+    from openeogeotrellis.stac.asset_table import AssetTable, ResolutionTracker
+    from openeogeotrellis.stac.item_collection import ItemCollection, StacSource
+
+    dummy_item = pystac.Item(
+        id="item-1",
+        geometry={
+            "type": "Polygon",
+            "coordinates": [[[2.5, 49.5], [3.0, 49.5], [3.0, 50.0], [2.5, 50.0], [2.5, 49.5]]],
+        },
+        bbox=[2.5, 49.5, 3.0, 50.0],
+        datetime=dt.datetime(2024, 6, 25, tzinfo=dt.timezone.utc),
+        properties={},
+    )
+    monkeypatch.setattr(
+        load_stac_mod,
+        "construct_item_collection",
+        lambda **kwargs: StacSource(
+            item_collection=ItemCollection([dummy_item]),
+            collection_summary={},
+            band_names=["B04"],
+            netcdf_with_time_dimension=False,
+        ),
+    )
+    tracker = ResolutionTracker()
+    tracker.track(key="B04", epsg=32631, res=(10.0, 10.0))
+    monkeypatch.setattr(
+        load_stac_mod,
+        "build_asset_table",
+        lambda **kwargs: AssetTable(
+            items=[],
+            resolution_tracker=tracker,
+            observed_epsgs={32631},
+            stac_bbox=None,
+            opensearch_link_titles_map={"B04": "B04"},
+            asset_band_names=["B04"],
+            collected_link_band_names={"B04"},
+        ),
+    )
+    opensearch_spy = MagicMock(side_effect=AssertionError("build_opensearch_features must not be called in planning"))
+    monkeypatch.setattr(load_stac_mod, "build_opensearch_features", opensearch_spy)
+
+    env = EvalEnv(
+        {
+            EVAL_ENV_KEY.PYRAMID_LEVELS: "highest",
+            EVAL_ENV_KEY.SHARD: Shard.planning(),
+            EVAL_ENV_KEY.GLOBAL_EXTENT: load_stac_mod.BoundingBox(
+                west=468000.0, south=5483280.0, east=500000.0, north=5515280.0, crs="EPSG:32631"
+            ),
+        }
+    )
+    load_params = LoadParameters(
+        spatial_extent={
+            "west": 470000.0,
+            "south": 5484000.0,
+            "east": 490000.0,
+            "north": 5504000.0,
+            "crs": "EPSG:32631",
+        },
+        temporal_extent=("2024-06-20", "2024-07-05"),
+        bands=["B04"],
+    )
+
+    cube = load_stac_mod.load_stac(url="https://example.test/stac", load_params=load_params, env=env)
+    assert opensearch_spy.call_count == 0
+    assert cube.get_max_level().srdd.rdd().isEmpty()
+
+    plan = cube.plan_shards(1024, 1024, strict_cropping=True)
+    assert plan.epsg() == 32631
+    assert plan.aligned()
+    assert plan.shardCount() == 4
+    assert plan.rows() == 2000
+    assert plan.cols() == 2000

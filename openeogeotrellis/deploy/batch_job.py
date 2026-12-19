@@ -8,7 +8,7 @@ import sys
 import time
 from copy import deepcopy
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 from openeo.util import TimingLogger, dict_no_none, ensure_dir
@@ -349,11 +349,42 @@ def run_job(
         )
         result = None
         if parsed_job_options.sharding:
+            dry_run_cache: Dict[str, Any] = {}
 
             def evaluate_for_shard(shard: sharding.Shard, shard_tracer: DryRunDataTracer):
                 # evaluation modifies the process graph and the dependencies
                 shard_env = env.push({EVAL_ENV_KEY.SHARD: shard, "dependencies": dependencies.copy()})
-                return ProcessGraphDeserializer.evaluate(deepcopy(pg_copy), env=shard_env, do_dry_run=shard_tracer)
+                if dry_run_cache:
+                    shard_env = shard_env.push(
+                        {
+                            ProcessGraphDeserializer.ENV_SOURCE_CONSTRAINTS: deepcopy(
+                                dry_run_cache["source_constraints"]
+                            ),
+                            **dry_run_cache["post_dry_run_data"],
+                        }
+                    )
+                    return ProcessGraphDeserializer.evaluate(deepcopy(pg_copy), env=shard_env, do_dry_run=False)
+
+                captured_post_dry_run: Dict[str, Any] = {}
+                orig_post_dry_run = backend_implementation.post_dry_run
+
+                def capturing_post_dry_run(*args, **kwargs):
+                    data = orig_post_dry_run(*args, **kwargs)
+                    if data:
+                        captured_post_dry_run.update(data)
+                    return data
+
+                backend_implementation.post_dry_run = capturing_post_dry_run
+                try:
+                    evaluated = ProcessGraphDeserializer.evaluate(
+                        deepcopy(pg_copy), env=shard_env, do_dry_run=shard_tracer
+                    )
+                finally:
+                    backend_implementation.post_dry_run = orig_post_dry_run
+
+                dry_run_cache["source_constraints"] = shard_tracer.get_source_constraints()
+                dry_run_cache["post_dry_run_data"] = captured_post_dry_run
+                return evaluated
 
             if sharded := sharding.evaluate_sharded(
                 pg_copy,
