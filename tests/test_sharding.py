@@ -546,8 +546,8 @@ def test_shard_size_format_option():
     [
         # whole chunks (of 1 degree): shards are computed from a bbox that is intersected with the extent of the shard
         ({"west": 1.0, "south": 1.0, "east": 5.0, "north": 4.0}, "in 4 shards"),
-        # chunks at the border are partial: the output grid can not be shared by shards
-        ({"west": 0.5, "south": 0.7, "east": 4.4, "north": 4.3}, "output grid can not be shared by shards"),
+        # chunks at the border are partial (pixel-aligned, not tile-aligned): still computed shard by shard
+        ({"west": 0.5, "south": 0.7, "east": 4.4, "north": 4.3}, "in 4 shards"),
     ],
 )
 def test_filter_bbox(tmp_path, caplog, extent, expected_log):

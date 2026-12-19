@@ -44,6 +44,7 @@ from openeogeotrellis.configparams import ConfigParams
 from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, GeopysparkCubeMetadata
 from openeogeotrellis.load_stac import load_stac
+from openeogeotrellis.util.projection import is_utm_epsg_code
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor
 from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.utils import (
@@ -261,8 +262,14 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                 jvm, geometries, crs=srs, buffer_points=True
             )
 
+        shard = env.get(EVAL_ENV_KEY.SHARD)
+        shard_epsg = shard.epsg if shard is not None else None
+
         if native_crs == 'UTM':
-            target_epsg_code = auto_utm_epsg_for_geometry(box(west, south, east, north), srs)
+            if shard_epsg is not None and is_utm_epsg_code(shard_epsg):
+                target_epsg_code = shard_epsg
+            else:
+                target_epsg_code = auto_utm_epsg_for_geometry(box(west, south, east, north), srs)
         else:
             target_epsg_code = int(native_crs.split(":")[-1])
 
@@ -278,7 +285,11 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                 if isinstance(load_params.target_crs,int):
                     target_epsg_code = load_params.target_crs
                 elif isinstance(load_params.target_crs,dict) and load_params.target_crs.get("id",{}).get("code") == 'Auto42001':
-                    target_epsg_code = auto_utm_epsg_for_geometry(box(west, south, east, north), srs)
+                    target_epsg_code = (
+                        shard_epsg
+                        if shard_epsg is not None
+                        else auto_utm_epsg_for_geometry(box(west, south, east, north), srs)
+                    )
                 else:
                     target_epsg_code = pyproj.CRS.from_user_input(load_params.target_crs).to_epsg()
 

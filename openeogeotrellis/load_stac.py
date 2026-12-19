@@ -408,6 +408,7 @@ def _prepare_context(
     #       Just reuse "target_band_names" here directly?
     requested_band_names = metadata.band_names
 
+    shard = env.get(EVAL_ENV_KEY.SHARD)
     target_grid = select_target_grid(
         resolution_tracker=resolution_tracker,
         observed_epsgs=observed_epsgs,
@@ -415,6 +416,7 @@ def _prepare_context(
         target_bbox=target_bbox,
         feature_flags=feature_flags,
         load_params=load_params,
+        shard_epsg=shard.epsg if shard is not None else None,
     )
 
     pyramid_factory = build_pyramid_factory(

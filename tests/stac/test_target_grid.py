@@ -201,3 +201,52 @@ class TestSelectTargetGrid:
             load_params=load_params,
         )
         assert result == TargetGrid(epsg=4326, cell_width=0.01, cell_height=0.01)
+
+    def test_shard_epsg_pins_adjacent_utm_zone(self):
+        # Eastern Belgium shard only intersects UTM 32N assets, but the planned shard output is UTM 31N
+        east_belgium_shard = BoundingBox(
+            west=713760.0, south=5667080.0, east=740040.0, north=5708040.0, crs="EPSG:32631"
+        )
+        tracker = _tracker(epsg=32632, res=(10.0, 10.0))
+        load_params = SimpleNamespace(target_resolution=None, target_crs=None)
+        result = select_target_grid(
+            resolution_tracker=tracker,
+            observed_epsgs={32632},
+            source_band_names=["band1"],
+            target_bbox=east_belgium_shard,
+            feature_flags={},
+            load_params=load_params,
+            shard_epsg=32631,
+        )
+        assert result == TargetGrid(epsg=32631, cell_width=10.0, cell_height=10.0)
+
+    def test_shard_epsg_does_not_override_non_utm_collection(self):
+        tracker = _tracker(epsg=4326, res=(0.001, 0.001))
+        load_params = SimpleNamespace(target_resolution=None, target_crs=None)
+        result = select_target_grid(
+            resolution_tracker=tracker,
+            observed_epsgs={4326},
+            source_band_names=["band1"],
+            target_bbox=BBOX,
+            feature_flags={},
+            load_params=load_params,
+            shard_epsg=32631,
+        )
+        assert result == TargetGrid(epsg=4326, cell_width=0.001, cell_height=0.001)
+
+    def test_shard_epsg_pins_auto42001_override(self):
+        east_belgium_shard = BoundingBox(
+            west=713760.0, south=5667080.0, east=740040.0, north=5708040.0, crs="EPSG:32631"
+        )
+        tracker = _tracker(epsg=32632, res=(10.0, 10.0))
+        load_params = SimpleNamespace(target_resolution=(10.0, 10.0), target_crs={"id": {"code": "Auto42001"}})
+        result = select_target_grid(
+            resolution_tracker=tracker,
+            observed_epsgs={32632},
+            source_band_names=["band1"],
+            target_bbox=east_belgium_shard,
+            feature_flags={},
+            load_params=load_params,
+            shard_epsg=32631,
+        )
+        assert result == TargetGrid(epsg=32631, cell_width=10.0, cell_height=10.0)
