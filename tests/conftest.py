@@ -173,7 +173,7 @@ def _setup_local_spark(out: TerminalReporter, verbosity=0):
     # Make sure geopyspark can find the custom jars (e.g. geotrellis-extension)
     # even if test suite is not run from project root (e.g. "run this test" functionality in an IDE like PyCharm)
     additional_jar_dirs = [
-        Path(__file__).parent / "../jars",
+        Path(__file__).resolve().parent.parent / "jars",
     ]
 
     conf = geopyspark.geopyspark_conf(
