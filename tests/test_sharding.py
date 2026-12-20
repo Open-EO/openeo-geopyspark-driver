@@ -920,3 +920,86 @@ def test_raster_metadata_skips_s3_zarr_prefix(tmp_path):
         localize_asset=fail_localize,
     )
     assert res is None
+
+
+def test_zarr_to_zip_on_non_fuse_kube_uploads_zip_to_s3_and_cleans_staging(tmp_path, monkeypatch):
+    import zipfile
+    from openeogeotrellis.deploy.batch_job import GeoPySparkJobResultsHooks
+    from openeogeotrellis.testing import gps_config_overrides
+
+    s3_objects = {}
+    seen_write_paths = []
+
+    class _FakePaginator:
+        def paginate(self, Bucket, Prefix):
+            keys = sorted(k for (b, k) in s3_objects if b == Bucket and k.startswith(Prefix))
+            yield {"Contents": [{"Key": k} for k in keys]} if keys else {}
+
+    class _FakeS3Client:
+        def get_paginator(self, name):
+            assert name == "list_objects_v2"
+            return _FakePaginator()
+
+        def download_file(self, bucket, key, filename):
+            Path(filename).write_bytes(s3_objects[(bucket, key)])
+
+        def upload_file(self, filename, bucket, key):
+            s3_objects[(bucket, key)] = Path(filename).read_bytes()
+
+        def delete_objects(self, Bucket, Delete):
+            for entry in Delete["Objects"]:
+                s3_objects.pop((Bucket, entry["Key"]), None)
+
+    fake_s3 = _FakeS3Client()
+    orig_save_executors = GeopysparkDataCube._save_zarr_executors
+
+    def spy_save_executors(self, layer, path, zarr_options):
+        seen_write_paths.append(path)
+        bucket, prefix = GeopysparkDataCube._split_s3_uri(path)
+        local_stage = tmp_path / "exec_stage" / "store.zarr"
+        local_stage.parent.mkdir(parents=True, exist_ok=True)
+        java_item = orig_save_executors(self, layer, str(local_stage), zarr_options)
+        for f in local_stage.rglob("*"):
+            if f.is_file():
+                rel = f.relative_to(local_stage).as_posix()
+                s3_objects[(bucket, f"{prefix.rstrip('/')}/{rel}")] = f.read_bytes()
+        return java_item
+
+    orig_prepare = GeoPySparkJobResultsHooks.prepare_result_options
+
+    def fake_prepare(self, result):
+        orig_prepare(self, result)
+        result.options["use_s3proxy"] = True
+        result.options["s3_bucket"] = "test-bucket"
+        result.options["s3_client"] = fake_s3
+
+    monkeypatch.setattr(GeopysparkDataCube, "_save_zarr_executors", spy_save_executors)
+    monkeypatch.setattr(GeoPySparkJobResultsHooks, "prepare_result_options", fake_prepare)
+    monkeypatch.setenv("KUBE", "true")
+    monkeypatch.setattr(GeoPySparkJobResultsHooks, "publish_metadata_file", lambda self, metadata_file: None)
+
+    graph = _graph(shard_size={"x": 32, "y": 32})
+    graph["save"]["arguments"]["options"]["to_zip"] = True
+    graph["save"]["arguments"]["options"]["filename_prefix"] = "my_zarr"
+    with gps_config_overrides(fuse_mount_batchjob_s3_bucket=False):
+        metadata = _run_job(tmp_path, "non_fuse_zip", graph, job_options={"sharding": False})
+
+    assert len(seen_write_paths) == 1
+    assert seen_write_paths[0].startswith("s3://test-bucket/")
+    assert "_tmp_" in seen_write_paths[0]
+
+    expected_key = f"{str(tmp_path / 'non_fuse_zip').lstrip('/')}/my_zarr.zarr.zip"
+    expected_href = f"s3://test-bucket/{expected_key}"
+    assets = list(metadata["assets"].values())
+    assert len(assets) == 1
+    assert assets[0]["href"] == expected_href
+    assert assets[0]["type"] == "application/zip"
+
+    # Staging objects must be cleaned up, leaving only the uploaded zip
+    assert list(s3_objects.keys()) == [("test-bucket", expected_key)]
+    zip_path = tmp_path / "downloaded.zip"
+    zip_path.write_bytes(s3_objects[("test-bucket", expected_key)])
+    with zipfile.ZipFile(zip_path) as zf:
+        names = set(zf.namelist())
+        assert "zarr.json" in names
+        assert "Longitude/zarr.json" in names
