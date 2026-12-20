@@ -19,12 +19,13 @@ from openeo_driver.errors import (
     ProcessParameterInvalidException,
 )
 from openeo_driver.users import User
-from openeo_driver.util.geometry import BoundingBox
+from openeo_driver.util.geometry import BoundingBox, epsg_code_or_none
 from openeo_driver.utils import EvalEnv
 
 from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.geopysparkcubemetadata import GeopysparkCubeMetadata
+from openeogeotrellis.util.projection import is_utm_epsg_code, spans_multiple_utm_zones
 from openeogeotrellis.utils import get_jvm, map_optional, normalize_temporal_extent, to_projected_polygons
 
 # STAC source resolution / item collection construction
@@ -55,6 +56,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _dev_log = DeveloperLogger(logger)
+
+# Max STAC items sampled during metadata-only shard planning when a spatial extent is provided.
+SHARD_PLANNING_STAC_MAX_ITEMS = 10
 
 
 class NoDataAvailableException(OpenEOApiException):
@@ -301,6 +305,9 @@ def _prepare_context(
         #       mainly to be used as fallback band listing when no user-specified band selection was made,
         #       and bit of validation too where appropriate.
         stac_start = time.perf_counter()
+        planning_max_items = (
+            SHARD_PLANNING_STAC_MAX_ITEMS if (metadata_only and single_level and requested_bbox is not None) else None
+        )
         with TimingLogger(title=f"construct_item_collection({url=})", logger=_dev_log.info):
             stac_source = construct_item_collection(
                 url=url,
@@ -312,8 +319,31 @@ def _prepare_context(
                 stac_io=stac_io,
                 user=user,
                 spatial_filtering_geometries=spatial_filtering_geometries,
+                max_items=planning_max_items,
             )
             item_collection = stac_source.item_collection
+            if (
+                planning_max_items is not None
+                and item_collection.truncated
+                and not item_collection.items
+                and property_filter_pg_map
+            ):
+                _dev_log.info(
+                    f"Shard planning sample of {planning_max_items} items for {url=} yielded 0 items "
+                    "after property filtering; retrying without sample cap"
+                )
+                stac_source = construct_item_collection(
+                    url=url,
+                    spatiotemporal_extent=spatiotemporal_extent,
+                    property_filter_pg_map=property_filter_pg_map,
+                    batch_jobs=batch_jobs,
+                    env=env,
+                    feature_flags=feature_flags,
+                    stac_io=stac_io,
+                    user=user,
+                    spatial_filtering_geometries=spatial_filtering_geometries,
+                )
+                item_collection = stac_source.item_collection
             collection_summary = stac_source.collection_summary
             available_band_names = stac_source.band_names
             netcdf_with_time_dimension = stac_source.netcdf_with_time_dimension
@@ -324,7 +354,12 @@ def _prepare_context(
         if not allow_empty_cubes and not items_found:
             raise NoDataAvailableException(message=f"No data available with load_stac of {url=} ({pg_node_id})")
 
-        if serialize_item_collection and pg_node_id and (job_dir := env.get(EVAL_ENV_KEY.JOB_DIR)):
+        if (
+            not metadata_only
+            and serialize_item_collection
+            and pg_node_id
+            and (job_dir := env.get(EVAL_ENV_KEY.JOB_DIR))
+        ):
             item_collection_path = Path(job_dir) / get_stac_item_collection_filename(pg_node_id=pg_node_id)
             item_collection.to_file(path=item_collection_path)
 
@@ -416,6 +451,12 @@ def _prepare_context(
     #       Just reuse "target_band_names" here directly?
     requested_band_names = metadata.band_names
 
+    shard_epsg = shard.epsg if shard is not None else None
+    if shard_epsg is None and metadata_only and item_collection.truncated and spans_multiple_utm_zones(target_bbox):
+        global_extent = env.get(EVAL_ENV_KEY.GLOBAL_EXTENT)
+        global_epsg = epsg_code_or_none(global_extent.crs) if global_extent is not None else None
+        shard_epsg = global_epsg if is_utm_epsg_code(global_epsg) else target_bbox.best_utm()
+
     target_grid = select_target_grid(
         resolution_tracker=resolution_tracker,
         observed_epsgs=observed_epsgs,
@@ -423,7 +464,7 @@ def _prepare_context(
         target_bbox=target_bbox,
         feature_flags=feature_flags,
         load_params=load_params,
-        shard_epsg=shard.epsg if shard is not None else None,
+        shard_epsg=shard_epsg,
     )
 
     pyramid_factory = build_pyramid_factory(

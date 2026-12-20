@@ -509,14 +509,14 @@ class TestItemCollection:
         ]
 
     @pytest.mark.parametrize(
-        ["max_items", "expected_items"],
+        ["max_items", "expected_items", "expected_truncated"],
         [
-            (1, ["item-1"]),
-            (2, ["item-1", "item-2"]),
-            (10, ["item-1", "item-2", "item-3"]),
+            (1, ["item-1"], True),
+            (2, ["item-1", "item-2"], True),
+            (10, ["item-1", "item-2", "item-3"], False),
         ],
     )
-    def test_from_stac_api_bounded_iteration(self, dummy_stac_api, max_items, expected_items):
+    def test_from_stac_api_bounded_iteration(self, dummy_stac_api, max_items, expected_items, expected_truncated):
         given_url = f"{dummy_stac_api}/collections/collection-123"
         collection: pystac.Collection = pystac.read_file(given_url)
         item_collection = ItemCollection.from_stac_api(
@@ -527,6 +527,24 @@ class TestItemCollection:
             max_items=max_items,
         )
         assert [item.id for item in item_collection.items] == expected_items
+        assert item_collection.truncated is expected_truncated
+
+    def test_construct_item_collection_max_items_caps_page_limit_without_warning(
+        self, dummy_stac_api, dummy_stac_api_server, caplog
+    ):
+        given_url = f"{dummy_stac_api}/collections/collection-123"
+        caplog.set_level("WARNING")
+        stac_source = construct_item_collection(
+            url=given_url,
+            feature_flags={"stac_api_per_page_limit": 200},
+            max_items=2,
+        )
+        assert [item.id for item in stac_source.item_collection.items] == ["item-1", "item-2"]
+        assert stac_source.item_collection.truncated is True
+        assert "item collection is probably incomplete" not in caplog.text
+        search_reqs = [r for r in dummy_stac_api_server.request_history if r["path"] == "/search"]
+        assert len(search_reqs) == 1
+        assert search_reqs[0]["url_params"]["limit"] == "2"
 
     def test_from_stac_api_asset_missing_href_is_skipped(self, requests_mock, caplog):
         """

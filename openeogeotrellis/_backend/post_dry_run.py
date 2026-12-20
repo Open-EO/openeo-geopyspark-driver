@@ -24,9 +24,14 @@ from openeogeotrellis.util.geometry import BoundingBoxMerger
 from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.util.logging import TrackingIter
 from openeogeotrellis.util.math import logarithmic_round
+from openeogeotrellis.util.projection import is_utm_epsg_code, spans_multiple_utm_zones
 
 _log = logging.getLogger(__name__)
 _dev_log = DeveloperLogger(_log)
+
+# Max STAC items sampled in post_dry_run when a spatial extent is already provided.
+# When more items exist, grid CRS/resolution/origin are derived from this sample and applied to extent_orig.
+POST_DRY_RUN_STAC_MAX_ITEMS = 20
 
 
 def two_float_tuple(value) -> Tuple[float, float]:
@@ -227,6 +232,139 @@ def _extract_spatial_extent_from_constraint(
         return None
 
 
+def _apply_resample_and_buffer(
+    *,
+    extent_aligned: Union[BoundingBox, None],
+    extent_orig: Union[BoundingBox, None],
+    extent_variants: Dict[str, Union[BoundingBox, None]],
+    constraint: dict,
+    target_grid: Optional[_GridInfo],
+) -> Tuple[Union[BoundingBox, None], Optional[_GridInfo]]:
+    if (
+        "resample" in constraint
+        and (resample_crs := constraint["resample"].get("target_crs"))
+        and (resample_resolution := constraint["resample"].get("resolution"))
+    ):
+        to_resample = extent_orig or extent_aligned
+        target_grid = _GridInfo(crs=resample_crs, resolution=resample_resolution)
+
+        resample_align = constraint["resample"].get("align")
+        extent_resampled = _resample_extent(
+            to_resample, crs=resample_crs, resolution=resample_resolution, align=resample_align
+        )
+        _dev_log.debug(f"Resampled {to_resample=} to {extent_resampled=} (using {target_grid=} and {resample_align=})")
+        extent_variants["resampled"] = extent_resampled
+        extent_aligned = extent_resampled
+
+    if target_grid and (pixel_buffer_size := deep_get(constraint, "pixel_buffer", "buffer_size", default=None)):
+        extent_pixel_buffered = _buffer_extent(extent_aligned, buffer=pixel_buffer_size, sampling=target_grid)
+        extent_variants["pixel_buffered"] = extent_pixel_buffered
+        extent_aligned = extent_pixel_buffered
+
+    return extent_aligned, target_grid
+
+
+def _align_extent_for_stac_auto_utm_collection(
+    *,
+    metadata: dict,
+    constraint: dict,
+    feature_flags: Optional[dict],
+) -> Optional[AlignedExtentResult]:
+    """
+    Fast path for STAC-backed collections whose catalog metadata defines an auto-UTM grid
+    with known native resolution (via `cube:dimensions` step or `cellsize_override`).
+    Avoids querying the STAC API when the process graph already supplies a spatial extent.
+    """
+    if not deep_get(metadata, "_vito", "data_source", "realign", default=True):
+        return None
+    extent_from_pg = constraint.get("spatial_extent") or constraint.get("weak_spatial_extent")
+    if not extent_from_pg or "cube:dimensions" not in metadata:
+        return None
+    try:
+        source_grid = _GridInfo.from_datacube_metadata(metadata=metadata)
+    except (KeyError, ValueError):
+        return None
+
+    cellsize_override = (feature_flags or {}).get("cellsize_override")
+    native_res_raw = cellsize_override or source_grid.resolution
+    if not (is_auto_utm_crs(source_grid.crs_raw) and native_res_raw):
+        return None
+
+    native_res = two_float_tuple(native_res_raw)
+    if native_res[0] > 20 or native_res[1] > 20:
+        return None
+    extent_orig = BoundingBox.from_dict(extent_from_pg, default_crs=4326)
+    extent_variants: Dict[str, Union[BoundingBox, None]] = {"original": extent_orig}
+
+    resample_resolution = deep_get(constraint, "resample", "resolution", default=None)
+    resample_crs = deep_get(constraint, "resample", "target_crs", default=None)
+    align_res = two_float_tuple(resample_resolution) if (resample_resolution and not resample_crs) else native_res
+    extent_aligned: Union[BoundingBox, None] = extent_orig.reproject_to_best_utm().round_to_resolution(
+        align_res[0], align_res[1]
+    )
+    extent_variants["target_aligned"] = extent_aligned
+    target_grid: Optional[_GridInfo] = _GridInfo(crs=extent_aligned.crs, resolution=align_res)
+
+    extent_aligned, _ = _apply_resample_and_buffer(
+        extent_aligned=extent_aligned,
+        extent_orig=extent_orig,
+        extent_variants=extent_variants,
+        constraint=constraint,
+        target_grid=target_grid,
+    )
+    _dev_log.info(
+        f"_align_extent_for_stac_auto_utm_collection: aligned {extent_orig=} to {extent_aligned=} "
+        f"without STAC API query (collection={metadata.get('id')!r}, res={align_res})"
+    )
+    return AlignedExtentResult(extent=extent_aligned, variants=extent_variants)
+
+
+def _align_extent_to_sampled_proj_metadata(
+    *,
+    extent_orig: BoundingBox,
+    projection_metadatas: Set[ProjectionMetadata],
+    target_grid: Optional[_GridInfo],
+    feature_flags: Optional[dict] = None,
+) -> Tuple[Optional[BoundingBox], Optional[_GridInfo]]:
+    """
+    When a STAC search was truncated by the post_dry_run sample cap, align `extent_orig`
+    to the grid CRS, resolution, and pixel origin inferred from the sampled items rather
+    than using the incomplete union of sampled item footprints.
+    """
+    cellsize_override = (feature_flags or {}).get("cellsize_override")
+    res_raw = cellsize_override or (target_grid.resolution if target_grid else None)
+    if not res_raw:
+        return None, target_grid
+    res = two_float_tuple(res_raw)
+
+    observed_epsgs = {p.epsg for p in projection_metadatas if p.epsg is not None}
+    if observed_epsgs and all(is_utm_epsg_code(e) for e in observed_epsgs):
+        if len(observed_epsgs) > 1 or spans_multiple_utm_zones(extent_orig):
+            target_crs: Union[str, int] = f"EPSG:{extent_orig.best_utm()}"
+        else:
+            [only_epsg] = observed_epsgs
+            target_crs = f"EPSG:{only_epsg}"
+    elif target_grid and target_grid.crs_raw:
+        target_crs = target_grid.crs_raw
+    else:
+        return None, target_grid
+
+    target_epsg = epsg_code_or_none(target_crs)
+    offset_x, offset_y = 0.0, 0.0
+    for p in projection_metadatas:
+        if p.epsg == target_epsg and p.bbox:
+            p_res = p.resolution(fail_on_miss=False)
+            if p_res and math.isclose(p_res[0], res[0], rel_tol=1e-6) and math.isclose(p_res[1], res[1], rel_tol=1e-6):
+                offset_x = p.bbox[0] % res[0]
+                offset_y = p.bbox[1] % res[1]
+                break
+
+    aligned = extent_orig.reproject(target_crs).round_to_resolution(
+        res[0], res[1], offset_x=offset_x, offset_y=offset_y
+    )
+    return aligned, _GridInfo(crs=aligned.crs, resolution=res)
+
+
 def _extract_spatial_extent_from_constraint_load_collection(
     collection_id: str, *, constraint: dict, catalog: AbstractCollectionCatalog
 ) -> Union[None, AlignedExtentResult]:
@@ -238,6 +376,10 @@ def _extract_spatial_extent_from_constraint_load_collection(
     if deep_get(metadata, "_vito", "data_source", "type", default=None) == "stac":
         stac_url = deep_get(metadata, "_vito", "data_source", "url")
         load_stac_feature_flags = deep_get(metadata, "_vito", "data_source", "load_stac_feature_flags", default={})
+        if fast_result := _align_extent_for_stac_auto_utm_collection(
+            metadata=metadata, constraint=constraint, feature_flags=load_stac_feature_flags
+        ):
+            return fast_result
         return _extract_spatial_extent_from_constraint_load_stac(
             stac_url=stac_url, constraint=constraint, feature_flags=load_stac_feature_flags
         )
@@ -301,7 +443,8 @@ def _extract_spatial_extent_from_constraint_load_stac(
 
     property_filter_pg_map = constraint.get("properties")
 
-    _dev_log.info(f"Calling construct_item_collection for {stac_url=}")
+    sample_max_items = POST_DRY_RUN_STAC_MAX_ITEMS if extent_orig is not None else None
+    _dev_log.info(f"Calling construct_item_collection for {stac_url=} ({sample_max_items=})")
     stac_source = openeogeotrellis.load_stac.construct_item_collection(
         url=stac_url,
         spatiotemporal_extent=spatiotemporal_extent,
@@ -309,9 +452,28 @@ def _extract_spatial_extent_from_constraint_load_stac(
         property_filter_pg_map=property_filter_pg_map,
         feature_flags=feature_flags,
         stac_io=None,  # TODO?
-        # TODO: custom (lower) max_items as we do not necessarily need all items to determine spatial extent?
+        max_items=sample_max_items,
     )
     item_collection = stac_source.item_collection
+    if (
+        sample_max_items is not None
+        and item_collection.truncated
+        and not item_collection.items
+        and property_filter_pg_map
+    ):
+        _dev_log.info(
+            f"Sampled {sample_max_items} items for {stac_url=} yielded 0 items after property filtering; "
+            "retrying without sample cap"
+        )
+        stac_source = openeogeotrellis.load_stac.construct_item_collection(
+            url=stac_url,
+            spatiotemporal_extent=spatiotemporal_extent,
+            spatial_filtering_geometries=spatial_filtering_geometries,
+            property_filter_pg_map=property_filter_pg_map,
+            feature_flags=feature_flags,
+            stac_io=None,  # TODO?
+        )
+        item_collection = stac_source.item_collection
 
     # Collect set of (uqique) asset projection metadata items
     _dev_log.info(f"Collecting projection metadata from {len(item_collection.items)} items")
@@ -333,44 +495,43 @@ def _extract_spatial_extent_from_constraint_load_stac(
     target_crs = target_grid.crs_raw if target_grid else None
     _dev_log.info(f"Determined {target_grid=} {target_crs=}")
 
-    # Merge asset bounding boxes (full native extent, and "aligned" part of covered extent).
-    # Batch by CRS: compute min/max within each CRS group to avoid
-    # per-element reprojection overhead in the merger.
-    assets_full_bbox_merger = BoundingBoxMerger(crs=target_crs)
-    aligned_extent_coverage_merger = BoundingBoxMerger(crs=target_crs)
-    tracking_iter_merge = TrackingIter()
-    for proj_metadata in tracking_iter_merge(projection_metadatas):
-        if asset_bbox := proj_metadata.to_bounding_box():
-            assets_full_bbox_merger.add(asset_bbox)
-            if extent_orig and (extent_coverage := proj_metadata.coverage_for(extent_orig)):
-                aligned_extent_coverage_merger.add(extent_coverage)
-    assets_full_bbox = assets_full_bbox_merger.get()
-    assets_covered_bbox = aligned_extent_coverage_merger.get()
-    _dev_log.info(f"Merged bounding boxes: {assets_full_bbox=} {assets_covered_bbox=} {tracking_iter_merge.summary()=}")
-    extent_variants["assets_full_bbox"] = assets_full_bbox
-    extent_variants["assets_covered_bbox"] = assets_covered_bbox
-    extent_aligned = assets_covered_bbox or assets_full_bbox
-
-    if (
-        "resample" in constraint
-        and (resample_crs := constraint["resample"].get("target_crs"))
-        and (resample_resolution := constraint["resample"].get("resolution"))
-    ):
-        to_resample = extent_orig or extent_aligned
-        target_grid = _GridInfo(crs=resample_crs, resolution=resample_resolution)
-
-        resample_align = constraint["resample"].get("align")
-        extent_resampled = _resample_extent(
-            to_resample, crs=resample_crs, resolution=resample_resolution, align=resample_align
+    if sample_max_items is not None and item_collection.truncated and extent_orig is not None:
+        extent_aligned, target_grid = _align_extent_to_sampled_proj_metadata(
+            extent_orig=extent_orig,
+            projection_metadatas=projection_metadatas,
+            target_grid=target_grid,
+            feature_flags=feature_flags,
         )
-        _dev_log.debug(f"Resampled {to_resample=} to {extent_resampled=} (using {target_grid=} and {resample_align=})")
-        extent_variants["resampled"] = extent_resampled
-        extent_aligned = extent_resampled
+        if extent_aligned is not None:
+            extent_variants["target_aligned"] = extent_aligned
+    else:
+        # Merge asset bounding boxes (full native extent, and "aligned" part of covered extent).
+        # Batch by CRS: compute min/max within each CRS group to avoid
+        # per-element reprojection overhead in the merger.
+        assets_full_bbox_merger = BoundingBoxMerger(crs=target_crs)
+        aligned_extent_coverage_merger = BoundingBoxMerger(crs=target_crs)
+        tracking_iter_merge = TrackingIter()
+        for proj_metadata in tracking_iter_merge(projection_metadatas):
+            if asset_bbox := proj_metadata.to_bounding_box():
+                assets_full_bbox_merger.add(asset_bbox)
+                if extent_orig and (extent_coverage := proj_metadata.coverage_for(extent_orig)):
+                    aligned_extent_coverage_merger.add(extent_coverage)
+        assets_full_bbox = assets_full_bbox_merger.get()
+        assets_covered_bbox = aligned_extent_coverage_merger.get()
+        _dev_log.info(
+            f"Merged bounding boxes: {assets_full_bbox=} {assets_covered_bbox=} {tracking_iter_merge.summary()=}"
+        )
+        extent_variants["assets_full_bbox"] = assets_full_bbox
+        extent_variants["assets_covered_bbox"] = assets_covered_bbox
+        extent_aligned = assets_covered_bbox or assets_full_bbox
 
-    if target_grid and (pixel_buffer_size := deep_get(constraint, "pixel_buffer", "buffer_size", default=None)):
-        extent_pixel_buffered = _buffer_extent(extent_aligned, buffer=pixel_buffer_size, sampling=target_grid)
-        extent_variants["pixel_buffered"] = extent_pixel_buffered
-        extent_aligned = extent_pixel_buffered
+    extent_aligned, target_grid = _apply_resample_and_buffer(
+        extent_aligned=extent_aligned,
+        extent_orig=extent_orig,
+        extent_variants=extent_variants,
+        constraint=constraint,
+        target_grid=target_grid,
+    )
 
     if not extent_aligned:
         # TODO: better way to handle this?
