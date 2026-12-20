@@ -802,3 +802,204 @@ def test_non_no_data_api_exception_in_shard_fails_the_job(tmp_path, monkeypatch)
             job_options={"sharding": True, "shard-parallelism": 2},
         )
     assert exc_info.value.code == "Internal"
+
+
+@pytest.mark.parametrize(
+    ["save_filename", "filename_prefix", "expected"],
+    [
+        ("s3://my-bucket/batch_jobs/j-1/out", None, "s3://my-bucket/batch_jobs/j-1/out.zarr"),
+        ("s3://my-bucket/batch_jobs/j-1/out", "europe_s2", "s3://my-bucket/batch_jobs/j-1/europe_s2.zarr"),
+        ("s3://my-bucket/batch_jobs/j-1/out.zarr", "europe_s2", "s3://my-bucket/batch_jobs/j-1/europe_s2.zarr"),
+        ("/batch_jobs/j-1/out", "europe_s2", "/batch_jobs/j-1/europe_s2.zarr"),
+    ],
+)
+def test_zarr_path_preserves_s3_uri(save_filename, filename_prefix, expected):
+    assert GeopysparkDataCube.zarr_path(save_filename, filename_prefix) == expected
+
+
+def test_sharded_zarr_writes_to_s3_job_bucket_when_not_zipped(tmp_path, monkeypatch):
+    from openeogeotrellis.deploy.batch_job import GeoPySparkJobResultsHooks
+    from openeogeotrellis.utils import get_jvm
+
+    seen_shard_paths = []
+    seen_finalize_paths = []
+    orig_save_shard = GeopysparkDataCube.save_zarr_shard
+    local_backing = tmp_path / "s3_backing" / "my_zarr.zarr"
+    local_backing.parent.mkdir(parents=True, exist_ok=True)
+
+    def spy_save_shard(self, zarr_file, plan, shard, **kwargs):
+        seen_shard_paths.append(zarr_file)
+        return orig_save_shard(self, str(local_backing), plan, shard, **kwargs)
+
+    zarr_writer = get_jvm().org.openeo.geotrellis.zarr.ZarrWriter
+    orig_finalize = zarr_writer.finalizeZarr
+
+    class _FakeZarrWriter:
+        def finalizeZarr(self, zarr_file, leader):
+            seen_finalize_paths.append(zarr_file)
+            return orig_finalize(str(local_backing), leader)
+
+    orig_prepare = GeoPySparkJobResultsHooks.prepare_result_options
+
+    def fake_prepare(self, result):
+        orig_prepare(self, result)
+        result.options["use_s3proxy"] = True
+        result.options["s3_bucket"] = "test-bucket"
+
+    monkeypatch.setattr(GeopysparkDataCube, "save_zarr_shard", spy_save_shard)
+    monkeypatch.setattr(GeoPySparkJobResultsHooks, "prepare_result_options", fake_prepare)
+    import openeogeotrellis.zarr_sharding as zarr_sharding_mod
+
+    orig_get_jvm = zarr_sharding_mod.get_jvm
+
+    class _FakeJvm:
+        class org:
+            class openeo:
+                class geotrellis:
+                    class zarr:
+                        ZarrWriter = _FakeZarrWriter()
+
+    monkeypatch.setattr(zarr_sharding_mod, "get_jvm", lambda: _FakeJvm())
+
+    graph = _graph(shard_size={"x": 32, "y": 32})
+    graph["save"]["arguments"]["options"]["filename_prefix"] = "my_zarr"
+    metadata = _run_job(tmp_path, "s3_sharded", graph, job_options={"sharding": True, "shard-parallelism": 2})
+
+    expected_s3 = f"s3://test-bucket/{str(tmp_path / 's3_sharded').lstrip('/')}/my_zarr.zarr"
+    assert len(seen_shard_paths) == 4
+    assert all(p == expected_s3 for p in seen_shard_paths)
+    assert seen_finalize_paths == [expected_s3]
+    assets = list(metadata["assets"].values())
+    assert len(assets) == 1
+    assert assets[0]["href"] == expected_s3
+    assert assets[0]["type"] == "application/vnd+zarr"
+    assert orig_get_jvm is not None
+
+
+def test_sharded_zarr_to_zip_with_s3_job_bucket_falls_back_to_unsharded(tmp_path, caplog, monkeypatch):
+    from openeogeotrellis.deploy.batch_job import GeoPySparkJobResultsHooks
+
+    orig_prepare = GeoPySparkJobResultsHooks.prepare_result_options
+
+    def fake_prepare(self, result):
+        orig_prepare(self, result)
+        result.options["use_s3proxy"] = True
+        result.options["s3_bucket"] = "test-bucket"
+
+    monkeypatch.setattr(GeoPySparkJobResultsHooks, "prepare_result_options", fake_prepare)
+    caplog.set_level("WARNING")
+
+    graph = _graph(shard_size={"x": 32, "y": 32})
+    graph["save"]["arguments"]["options"]["to_zip"] = True
+    metadata = _run_job(tmp_path, "s3_zip_fallback", graph, job_options={"sharding": True, "shard-parallelism": 2})
+
+    assert "writing to the S3 job bucket is not supported" in caplog.text
+    assets = list(metadata["assets"].values())
+    assert len(assets) == 1
+    assert assets[0]["href"].endswith(".zarr.zip")
+    assert Path(assets[0]["href"]).exists()
+
+
+def test_raster_metadata_skips_s3_zarr_prefix(tmp_path):
+    from openeogeotrellis.job_results.raster_metadata import _get_metadata_callback
+
+    def fail_localize(href, job_dir):
+        raise AssertionError(f"localize_asset must not be called for S3 zarr prefix: {href}")
+
+    res = _get_metadata_callback(
+        asset_md={
+            "href": "s3://test-bucket/batch_jobs/j-1/europe.zarr",
+            "roles": ["data"],
+            "type": "application/vnd+zarr",
+        },
+        job_dir=tmp_path,
+        asset_key="europe",
+        job_id="j-1",
+        gdalinfo_from_file=False,
+        gdalinfo_use_subprocess=False,
+        localize_asset=fail_localize,
+    )
+    assert res is None
+
+
+def test_zarr_to_zip_on_non_fuse_kube_uploads_zip_to_s3_and_cleans_staging(tmp_path, monkeypatch):
+    import zipfile
+    from openeogeotrellis.deploy.batch_job import GeoPySparkJobResultsHooks
+    from openeogeotrellis.testing import gps_config_overrides
+
+    s3_objects = {}
+    seen_write_paths = []
+
+    class _FakePaginator:
+        def paginate(self, Bucket, Prefix):
+            keys = sorted(k for (b, k) in s3_objects if b == Bucket and k.startswith(Prefix))
+            yield {"Contents": [{"Key": k} for k in keys]} if keys else {}
+
+    class _FakeS3Client:
+        def get_paginator(self, name):
+            assert name == "list_objects_v2"
+            return _FakePaginator()
+
+        def download_file(self, bucket, key, filename):
+            Path(filename).write_bytes(s3_objects[(bucket, key)])
+
+        def upload_file(self, filename, bucket, key):
+            s3_objects[(bucket, key)] = Path(filename).read_bytes()
+
+        def delete_objects(self, Bucket, Delete):
+            for entry in Delete["Objects"]:
+                s3_objects.pop((Bucket, entry["Key"]), None)
+
+    fake_s3 = _FakeS3Client()
+    orig_save_executors = GeopysparkDataCube._save_zarr_executors
+
+    def spy_save_executors(self, layer, path, zarr_options):
+        seen_write_paths.append(path)
+        bucket, prefix = GeopysparkDataCube._split_s3_uri(path)
+        local_stage = tmp_path / "exec_stage" / "store.zarr"
+        local_stage.parent.mkdir(parents=True, exist_ok=True)
+        java_item = orig_save_executors(self, layer, str(local_stage), zarr_options)
+        for f in local_stage.rglob("*"):
+            if f.is_file():
+                rel = f.relative_to(local_stage).as_posix()
+                s3_objects[(bucket, f"{prefix.rstrip('/')}/{rel}")] = f.read_bytes()
+        return java_item
+
+    orig_prepare = GeoPySparkJobResultsHooks.prepare_result_options
+
+    def fake_prepare(self, result):
+        orig_prepare(self, result)
+        result.options["use_s3proxy"] = True
+        result.options["s3_bucket"] = "test-bucket"
+        result.options["s3_client"] = fake_s3
+
+    monkeypatch.setattr(GeopysparkDataCube, "_save_zarr_executors", spy_save_executors)
+    monkeypatch.setattr(GeoPySparkJobResultsHooks, "prepare_result_options", fake_prepare)
+    monkeypatch.setenv("KUBE", "true")
+    monkeypatch.setattr(GeoPySparkJobResultsHooks, "publish_metadata_file", lambda self, metadata_file: None)
+
+    graph = _graph(shard_size={"x": 32, "y": 32})
+    graph["save"]["arguments"]["options"]["to_zip"] = True
+    graph["save"]["arguments"]["options"]["filename_prefix"] = "my_zarr"
+    with gps_config_overrides(fuse_mount_batchjob_s3_bucket=False):
+        metadata = _run_job(tmp_path, "non_fuse_zip", graph, job_options={"sharding": False})
+
+    assert len(seen_write_paths) == 1
+    assert seen_write_paths[0].startswith("s3://test-bucket/")
+    assert "_tmp_" in seen_write_paths[0]
+
+    expected_key = f"{str(tmp_path / 'non_fuse_zip').lstrip('/')}/my_zarr.zarr.zip"
+    expected_href = f"s3://test-bucket/{expected_key}"
+    assets = list(metadata["assets"].values())
+    assert len(assets) == 1
+    assert assets[0]["href"] == expected_href
+    assert assets[0]["type"] == "application/zip"
+
+    # Staging objects must be cleaned up, leaving only the uploaded zip
+    assert list(s3_objects.keys()) == [("test-bucket", expected_key)]
+    zip_path = tmp_path / "downloaded.zip"
+    zip_path.write_bytes(s3_objects[("test-bucket", expected_key)])
+    with zipfile.ZipFile(zip_path) as zf:
+        names = set(zf.namelist())
+        assert "zarr.json" in names
+        assert "Longitude/zarr.json" in names

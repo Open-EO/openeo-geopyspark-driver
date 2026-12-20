@@ -8,6 +8,7 @@ import pathlib
 import re
 import shutil
 import tempfile
+import uuid
 import datetime
 from functools import partial
 from typing import Dict, List, Union, Tuple, Iterable, Callable, Optional
@@ -2780,10 +2781,21 @@ class GeopysparkDataCube(DriverDataCube):
             zarr_options = self._zarr_options(format_opts)
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
-            zarr_file = self.zarr_path(save_filename, filename_prefix.get() if filename_prefix.isDefined() else None)
-
             to_zip = format_opts.to_zip or not batch_mode
-            if batch_mode:
+            upload_zip_to_s3 = (
+                to_zip
+                and save_filename.startswith("s3://")
+                and ConfigParams().is_kube_deploy
+                and not get_backend_config().fuse_mount_batchjob_s3_bucket
+            )
+            zarr_base = (
+                filename if (to_zip and save_filename.startswith("s3://") and not upload_zip_to_s3) else save_filename
+            )
+            zarr_file = self.zarr_path(zarr_base, filename_prefix.get() if filename_prefix.isDefined() else None)
+            if upload_zip_to_s3:
+                temp_dir = None
+                write_zarr_path = f"{zarr_file[:-5]}_tmp_{uuid.uuid4().hex}.zarr"
+            elif batch_mode:
                 temp_dir = None
                 write_zarr_path = zarr_file
             else:
@@ -2792,12 +2804,26 @@ class GeopysparkDataCube(DriverDataCube):
                 write_zarr_path = os.path.join(temp_dir, os.path.basename(zarr_file))
 
             set_temporal_extent(zarr_options)
+            if upload_zip_to_s3:
+                s3_client = format_options.get("s3_client")
+                try:
+                    java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
+                    items = job_items.items_from_java([java_item])
+                    href = zarr_file + ".zip"
+                    self._zip_and_upload_s3_zarr(write_zarr_path, href, s3_client=s3_client)
+                    for item in items.values():
+                        for asset in item["assets"].values():
+                            asset.update(href=href, type="application/zip")
+                finally:
+                    self._delete_s3_prefix(write_zarr_path, s3_client=s3_client)
+                return items
+
             java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
             items = job_items.items_from_java([java_item])
             if to_zip:
                 # TODO: move the zipping to openeo-geotrellis-extensions, so the item is final when it is returned.
                 shutil.make_archive(write_zarr_path, "zip", write_zarr_path)
-                zip_file = write_zarr_path+ ".zip"
+                zip_file = write_zarr_path + ".zip"
                 href = zarr_file + ".zip"
                 if temp_dir:
                     shutil.move(zip_file, href)
@@ -3078,9 +3104,14 @@ class GeopysparkDataCube(DriverDataCube):
         if not zarr_file.endswith(".zarr"):
             zarr_file = zarr_file + ".zarr"
         if filename_prefix is not None:
-            p = pathlib.Path(zarr_file)
-            ext = p.name[p.name.index(".") :]
-            zarr_file = str(p.parent / (filename_prefix + ext))
+            if zarr_file.startswith("s3://"):
+                prefix_dir, _, name = zarr_file.rpartition("/")
+                ext = name[name.index(".") :]
+                zarr_file = f"{prefix_dir}/{filename_prefix}{ext}"
+            else:
+                p = pathlib.Path(zarr_file)
+                ext = p.name[p.name.index(".") :]
+                zarr_file = str(p.parent / (filename_prefix + ext))
         return zarr_file
 
     def _zarr_options(self, format_opts: Optional[job_items.SaveResultFormatOptions] = None):
@@ -3116,6 +3147,54 @@ class GeopysparkDataCube(DriverDataCube):
                 "type": "application/vnd+zarr",
             }
         }
+
+    @staticmethod
+    def _split_s3_uri(s3_uri: str) -> Tuple[str, str]:
+        without_scheme = s3_uri[len("s3://") :]
+        bucket, key = without_scheme.split("/", 1)
+        return bucket, key.lstrip("/")
+
+    @classmethod
+    def _zip_and_upload_s3_zarr(cls, staging_s3_uri: str, target_zip_s3_uri: str, *, s3_client=None) -> None:
+        from openeogeotrellis.integrations.s3_client import S3ClientBuilder
+
+        src_bucket, src_prefix = cls._split_s3_uri(staging_s3_uri)
+        dst_bucket, dst_key = cls._split_s3_uri(target_zip_s3_uri)
+        client = s3_client or S3ClientBuilder.from_bucket(src_bucket)
+        prefix = src_prefix.rstrip("/") + "/"
+
+        with tempfile.TemporaryDirectory(prefix="zarr_zip_") as tmp_dir:
+            local_zarr = os.path.join(tmp_dir, "store.zarr")
+            os.makedirs(local_zarr, exist_ok=True)
+            paginator = client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=src_bucket, Prefix=prefix):
+                for obj in page.get("Contents", []):
+                    key = obj["Key"]
+                    if key.endswith("/"):
+                        continue
+                    rel_path = key[len(prefix) :]
+                    local_file = os.path.join(local_zarr, rel_path)
+                    os.makedirs(os.path.dirname(local_file), exist_ok=True)
+                    client.download_file(src_bucket, key, local_file)
+            zip_file = shutil.make_archive(local_zarr, "zip", local_zarr)
+            upload_client = client if dst_bucket == src_bucket else S3ClientBuilder.from_bucket(dst_bucket)
+            upload_client.upload_file(zip_file, dst_bucket, dst_key)
+
+    @classmethod
+    def _delete_s3_prefix(cls, s3_uri: str, *, s3_client=None) -> None:
+        from openeogeotrellis.integrations.s3_client import S3ClientBuilder
+
+        try:
+            bucket, raw_prefix = cls._split_s3_uri(s3_uri)
+            client = s3_client or S3ClientBuilder.from_bucket(bucket)
+            prefix = raw_prefix.rstrip("/") + "/"
+            paginator = client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+                keys = [{"Key": obj["Key"]} for obj in page.get("Contents", [])]
+                for i in range(0, len(keys), 1000):
+                    client.delete_objects(Bucket=bucket, Delete={"Objects": keys[i : i + 1000]})
+        except Exception:
+            _log.warning(f"Failed to clean up temporary Zarr staging prefix {s3_uri}", exc_info=True)
 
     def _save_zarr_executors(self, layer: TiledRasterLayer, path, zarr_options):
         jvm = get_jvm()
