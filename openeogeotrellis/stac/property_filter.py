@@ -7,6 +7,7 @@ and local matching predicates.
 """
 from __future__ import annotations
 
+import copy
 import fnmatch
 import logging
 from copy import deepcopy
@@ -47,16 +48,52 @@ class PropertyFilter:
     ):
         self._properties = properties
         self._env = env or EvalEnv()
+        self._allowed_values: Dict[str, list] = {}
         if properties_prefix:
             logger.warning(f"PropertyFilter with non-empty {properties_prefix=} which is deprecated")
         self._properties_prefix = properties_prefix
 
+    def property_names(self) -> set:
+        """Names of the properties this filter is defined on (without "properties." prefix)."""
+        return {self._strip_properties_prefix(name) for name in self._properties}
+
+    def with_allowed_values(self, allowed_values: Dict[str, Iterable[str]]) -> "PropertyFilter":
+        """
+        Create a copy that normalizes the (string) values of literal matches to the spelling
+        advertised by the STAC collection (e.g. from its queryables or summaries),
+        e.g. user-provided "DESCENDING" becomes "descending" if that is the only advertised spelling.
+        Matching is case-insensitive; values that are not advertised are left untouched.
+
+        :param allowed_values: mapping of property name to the allowed (string) values
+        """
+        new = copy.copy(self)
+        new._allowed_values = {k: list(v) for k, v in allowed_values.items() if v}
+        return new
+
+    @staticmethod
+    def _normalize_value(value: Any, allowed: list) -> Any:
+        if isinstance(value, str):
+            if value in allowed:
+                return value
+            candidates = {a for a in allowed if isinstance(a, str) and a.lower() == value.lower()}
+            # Only normalize when unambiguous
+            return candidates.pop() if len(candidates) == 1 else value
+        elif isinstance(value, (list, tuple, set)):
+            return type(value)(PropertyFilter._normalize_value(v, allowed) for v in value)
+        return value
+
     def _iter_literal_matches(self) -> Iterator[Tuple[str, str, Any]]:
         """Helper to produce tuples of property-name, operator and value"""
         for property_name, pg in self._properties.items():
+            allowed = self._allowed_values.get(self._strip_properties_prefix(property_name))
             for operator, value in filter_properties.extract_literal_match(pg, env=self._env).items():
                 if operator == "eq" and isinstance(value, str) and ("*" in value or "?" in value):
                     operator = "like"
+                elif allowed and operator in {"eq", "neq", "in", "array_contains"}:
+                    new_value = self._normalize_value(value, allowed)
+                    if new_value != value:
+                        logger.info(f"PropertyFilter: normalized {property_name!r} value {value!r} to {new_value!r}")
+                        value = new_value
                 yield property_name, operator, value
 
     @staticmethod
@@ -191,7 +228,9 @@ class PropertyFilter:
             for k, v in self._properties.items()
             if (allow is None or k in allow) and (deny is None or k not in deny)
         }
-        return PropertyFilter(properties, env=self._env, properties_prefix=self._properties_prefix)
+        new = PropertyFilter(properties, env=self._env, properties_prefix=self._properties_prefix)
+        new._allowed_values = dict(self._allowed_values)
+        return new
 
 
 class AdaptingPropertyFilter(PropertyFilter):

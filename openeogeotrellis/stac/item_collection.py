@@ -26,7 +26,7 @@ import re
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Protocol, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Protocol, Sequence, Tuple, Union
 
 import pystac
 import pystac_client
@@ -73,6 +73,48 @@ STAC_API_MAX_ITEMS_DEFAULT = 5000
 
 # TODO: change default to False (make post-query property filtering an opt-in feature instead of opt-out)?
 POST_QUERY_PROPERTY_FILTERING_DEFAULT = True
+
+
+QUERYABLES_REL = "http://www.opengis.net/def/rel/ogc/1.0/queryables"
+
+
+def _discover_allowed_values(
+    collection: pystac.Collection, *, stac_io: pystac.stac_io.StacIO, property_names: Iterable[str]
+) -> Dict[str, List[str]]:
+    """
+    Discover the allowed string values of the given properties from the collection's
+    queryables (preferred) or summaries (fallback).
+    Best effort: failures just result in fewer (or no) discovered values.
+    """
+    property_names = set(property_names)
+    allowed: Dict[str, List[str]] = {}
+
+    try:
+        link = collection.get_single_link(QUERYABLES_REL)
+        href = link.get_absolute_href() if link else None
+        if not href and collection.get_self_href():
+            href = collection.get_self_href().rstrip("/") + "/queryables"
+        if href:
+            queryable_props = stac_io.read_json(href).get("properties", {})
+            for name in property_names:
+                definition = queryable_props.get(name)
+                if isinstance(definition, dict):
+                    values = definition.get("enum") or (definition.get("items") or {}).get("enum")
+                    if values:
+                        allowed[name] = [v for v in values if isinstance(v, str)]
+    except Exception as e:
+        logger.debug(f"load_stac: Failed to discover queryables of {collection.id!r}: {e!r}")
+
+    try:
+        summary_lists = collection.summaries.lists
+        for name in property_names - set(allowed):
+            values = [v for v in summary_lists.get(name, []) if isinstance(v, str)]
+            if values:
+                allowed[name] = values
+    except Exception as e:
+        logger.debug(f"load_stac: Failed to read summaries of {collection.id!r}: {e!r}")
+
+    return allowed
 
 
 def _supports_item_search(collection: pystac.Collection) -> bool:
@@ -266,6 +308,12 @@ class ItemCollection:
         try:
             stac_io = LoggingStacApiIO(timeout=REQUESTS_TIMEOUT_SECONDS, max_retries=retry)
             client = pystac_client.Client.open(root_catalog.get_self_href(), modifier=modifier, stac_io=stac_io)
+
+            if property_filter.property_names():
+                if allowed_values := _discover_allowed_values(
+                    collection, stac_io=stac_io, property_names=property_filter.property_names()
+                ):
+                    property_filter = property_filter.with_allowed_values(allowed_values)
 
             cql2_filter = property_filter.to_cql2_filter(
                 client=client,

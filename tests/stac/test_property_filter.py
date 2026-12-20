@@ -621,6 +621,65 @@ class TestPropertyFilter:
         assert actual == expected
 
 
+class TestAllowedValuesNormalization:
+    @staticmethod
+    def _pg(value):
+        return {
+            "process_graph": {
+                "n1": {
+                    "process_id": "eq",
+                    "arguments": {"x": {"from_parameter": "value"}, "y": value},
+                    "result": True,
+                }
+            }
+        }
+
+    def test_eq_normalized_in_cql2_and_matcher(self):
+        property_filter = PropertyFilter({"sat:orbit_state": self._pg("DESCENDING")}).with_allowed_values(
+            {"sat:orbit_state": ["ascending", "descending"]}
+        )
+        assert property_filter.to_cql2_json() == {
+            "op": "=",
+            "args": [{"property": "sat:orbit_state"}, "descending"],
+        }
+        assert property_filter.build_matcher()({"sat:orbit_state": "descending"})
+        assert not property_filter.build_matcher()({"sat:orbit_state": "ascending"})
+
+    def test_list_values_normalized(self):
+        property_filter = PropertyFilter({"sar:polarizations": self._pg(["vv", "VH"])}).with_allowed_values(
+            {"sar:polarizations": ["VV", "VH", "HH", "HV"]}
+        )
+        assert property_filter.to_cql2_json()["args"][1] == ["VV", "VH"]
+
+    @pytest.mark.parametrize(
+        ["value", "allowed"],
+        [
+            ("unknown", ["ascending", "descending"]),  # not advertised: untouched
+            ("FOO", ["foo", "Foo"]),  # ambiguous: untouched
+            ("DESCENDING", []),  # nothing advertised: untouched
+        ],
+    )
+    def test_value_left_untouched(self, value, allowed):
+        property_filter = PropertyFilter({"p": self._pg(value)}).with_allowed_values({"p": allowed})
+        assert property_filter.to_cql2_json()["args"][1] == value
+
+    def test_original_filter_not_modified(self):
+        original = PropertyFilter({"p": self._pg("DESC")})
+        original.with_allowed_values({"p": ["desc"]})
+        assert original.to_cql2_json()["args"][1] == "DESC"
+
+    def test_subsetted_and_adapting_keep_normalization(self):
+        allowed = {"p": ["desc"]}
+        assert (
+            PropertyFilter({"p": self._pg("DESC")}).with_allowed_values(allowed).subsetted().to_cql2_json()["args"][1]
+            == "desc"
+        )
+        adapting = AdaptingPropertyFilter(
+            {"p": self._pg("DESC")}, adaptations={"p": {"rename": "q"}}
+        ).with_allowed_values(allowed)
+        assert adapting.to_cql2_json() == {"op": "=", "args": [{"property": "q"}, "desc"]}
+
+
 class TestAdaptingPropertyFilter:
     @pytest.mark.parametrize(
         ["adaptations", "expected_text", "expected_json"],

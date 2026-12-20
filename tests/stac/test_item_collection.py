@@ -448,6 +448,47 @@ class TestItemCollection:
         search_requests = [r for r in dummy_stac_api_server.request_history if r["path"] == "/search"]
         assert search_requests == [expected_search]
 
+    def test_from_stac_api_property_filter_value_normalization(self, dummy_stac_api_server, dummy_stac_api):
+        """Property filter values are normalized to the spelling advertised in collection summaries."""
+        dummy_stac_api_server.define_collection(
+            "orbits", summaries={"sat:orbit_state": ["ascending", "descending"]}
+        )
+        for item_id, state in [("a", "ascending"), ("d", "descending")]:
+            dummy_stac_api_server.define_item(
+                collection_id="orbits",
+                item_id=item_id,
+                datetime="2024-05-01T00:00:00Z",
+                bbox=[3.1, 50.1, 3.9, 50.9],
+                properties={"sat:orbit_state": state},
+            )
+        given_url = f"{dummy_stac_api}/collections/orbits"
+        collection: pystac.Collection = pystac.read_file(given_url)
+        property_filter = PropertyFilter(
+            properties={
+                "sat:orbit_state": {
+                    "process_graph": {
+                        "eq": {
+                            "process_id": "eq",
+                            "arguments": {"x": {"from_parameter": "value"}, "y": "DESCENDING"},
+                            "result": True,
+                        }
+                    }
+                }
+            }
+        )
+        item_collection = ItemCollection.from_stac_api(
+            collection,
+            original_url=given_url,
+            property_filter=property_filter,
+            spatiotemporal_extent=SpatioTemporalExtent(bbox=None, from_date="2024-01-01", to_date="2025-01-01"),
+        )
+        assert [item.id for item in item_collection.items] == ["d"]
+        search_requests = [r for r in dummy_stac_api_server.request_history if r["path"] == "/search"]
+        assert search_requests[0]["json"]["filter"] == {
+            "op": "=",
+            "args": [{"property": "sat:orbit_state"}, "descending"],
+        }
+
     def test_from_stac_api_antimeridian_handling(self, dummy_stac_api, dummy_stac_api_server):
         """Based on https://github.com/Open-EO/openeo-geopyspark-driver/issues/1568"""
         collection_id = "ogd-1568"
