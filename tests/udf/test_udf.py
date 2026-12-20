@@ -1,6 +1,7 @@
 import contextlib
 import logging
 import re
+import sys
 import tarfile
 import textwrap
 import traceback
@@ -154,6 +155,28 @@ def test_run_udf_code_in_executor_per_item(spark_context):
     rdd = spark_context.parallelize([1, 2, 3, 4, 5])
     result = rdd.map(mapper).collect()
     assert result == [1, 4, 9, 16, 25]
+
+
+def test_dependency_cache_in_spark_workers(spark_context, tmp_path):
+    archive_path = tmp_path / "dependencies.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("cached_package.py", "value = 42")
+
+    def mapper(_):
+        import sys
+        from pathlib import Path
+        from pyspark import SparkFiles
+        from openeogeotrellis.udf import python_udf_dependency_context_from_archive
+
+        with python_udf_dependency_context_from_archive(str(archive_path)) as dependencies:
+            assert (dependencies / "cached_package.py").read_text() == "value = 42"
+            assert str(dependencies) in sys.path
+        assert str(dependencies) not in sys.path
+        return str(dependencies), str(Path(SparkFiles.getRootDirectory()))
+
+    results = spark_context.parallelize(range(4), 2).map(mapper).collect()
+    assert len({path for path, _ in results}) == 1
+    assert all(Path(path).is_relative_to(root) for path, root in results)
 
 
 def test_run_udf_code_in_executor_single_udf_data(spark_context):
@@ -925,6 +948,9 @@ class TestInstallPythonUdfDependencies:
         install_python_udf_dependencies(["mehh"], target=install_target, index=dummy_pypi)
         assert (install_target / "mehh.py").exists()
         assert "Successfully installed mehh-1.2.3" in caplog.text
+        records = [r for r in caplog.records if "Python UDF dependencies" in r.message or "pip output:" in r.message]
+        assert records
+        assert all(r.audience == "developer" for r in records)
 
     @pytest.mark.parametrize("dependency", ["mehh==1.2.3", "mehh>=1.2.3"])
     def test_install_python_udf_dependencies_with_version(self, tmp_path, dummy_pypi, caplog, dependency):
@@ -943,6 +969,53 @@ class TestInstallPythonUdfDependencies:
         ):
             install_python_udf_dependencies(["nope-nope"], target=install_target, index=dummy_pypi)
         assert "ERROR: Could not find a version that satisfies the requirement nope-nope" in caplog.text
+        diagnostic = next(r for r in caplog.records if "Could not find a version that satisfies" in r.message)
+        assert diagnostic.audience == "user"
+
+    @pytest.mark.parametrize(
+        "message, expected_audience",
+        [
+            ("ERROR: Invalid requirement: 'bad!'", "user"),
+            ("ERROR: No matching distribution found for missing-package", "user"),
+            ("ERROR: Cannot install a and b because these package versions have conflicting dependencies.", "user"),
+            ("ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/", "user"),
+            ("ERROR: Could not install packages due to an OSError: Permission denied", "developer"),
+            ("WARNING: Retrying due to a connection timeout", "developer"),
+        ],
+    )
+    def test_pip_output_audience(self, tmp_path, monkeypatch, caplog, message, expected_audience):
+        import io
+        from unittest.mock import Mock
+
+        process = Mock(stdin=io.StringIO(), stdout=io.StringIO(message + "\n"))
+        process.wait.return_value = 1
+        monkeypatch.setattr(udf_module.subprocess, "Popen", lambda **kwargs: process)
+        caplog.set_level(logging.DEBUG)
+        with pytest.raises(UdfDependencyHandlingFailure):
+            install_python_udf_dependencies(["package"], target=tmp_path)
+        record = next(r for r in caplog.records if "pip output:" in r.message)
+        assert record.audience == expected_audience
+
+    def test_invalid_udf_dependency_metadata_is_user_facing(self, caplog):
+        udf = "# /// script\n# dependencies = [\n# ///\n"
+        graph = {
+            "udf": {
+                "process_id": "run_udf",
+                "arguments": {"udf": udf, "runtime": "Python"},
+                "result": True,
+            }
+        }
+        with pytest.raises(ValueError):
+            collect_python_udf_dependencies(graph)
+        record = next(r for r in caplog.records if "Invalid Python UDF dependency metadata" in r.message)
+        assert record.audience == "user"
+
+    def test_runtime_dependency_metadata_is_user_facing(self, caplog):
+        udf = "# /// script\n# dependencies = [\n# ///\n"
+        with pytest.raises(ValueError):
+            run_udf_code(code=udf, data=UdfData(), require_executor_context=False)
+        record = next(r for r in caplog.records if "Invalid Python UDF dependency metadata" in r.message)
+        assert record.audience == "user"
 
     def test_package_python_udf_dependencies_zip_basic(self, tmp_path, dummy_pypi, caplog):
         target = tmp_path / "udf-deps.zip"
@@ -956,6 +1029,13 @@ class TestInstallPythonUdfDependencies:
             assert "mehh.py" in zf.namelist()
 
         assert re.search(r"Copying .*/archive\.zip \(\d+ bytes\) to .*/udf-deps\.zip", caplog.text)
+        records = [
+            r
+            for r in caplog.records
+            if "Archiving Python UDF dependencies" in r.message or "Copying UDF dep archive" in r.message
+        ]
+        assert records
+        assert all(r.audience == "developer" for r in records)
 
     @pytest.mark.parametrize("format", ["tar", "gztar"])
     def test_package_python_udf_dependencies_tar_basic(self, tmp_path, dummy_pypi, caplog, format):
@@ -973,7 +1053,10 @@ class TestInstallPythonUdfDependencies:
 
         assert re.search(r"Copying .*/archive\.[.a-z]+ \(\d+ bytes\) to .*/udf-deps\.tar", caplog.text)
 
-    def test_python_udf_dependency_context_from_archive(self, tmp_path, dummy_pypi, caplog, unload_dummy_packages):
+    def test_python_udf_dependency_context_from_archive(
+        self, tmp_path, dummy_pypi, caplog, unload_dummy_packages, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
         archive_path = tmp_path / "udf-deps.zip"
 
         build_python_udf_dependencies_archive(dependencies=["mehh"], target=archive_path, index=dummy_pypi)
@@ -981,18 +1064,25 @@ class TestInstallPythonUdfDependencies:
         with pytest.raises(ImportError, match="No module named 'mehh'"):
             import mehh
 
-        with python_udf_dependency_context_from_archive(archive=archive_path):
+        original_path = sys.path[:]
+        with python_udf_dependency_context_from_archive(archive=archive_path) as deps:
             import mehh
 
             mehh_path = Path(mehh.__file__)
             assert mehh_path.exists()
+            assert str(deps) in sys.path
 
-        assert not mehh_path.exists()
+        assert mehh_path.exists()
+        assert sys.path == original_path
+        with python_udf_dependency_context_from_archive(archive=archive_path) as reused:
+            assert reused == deps
+        assert sys.path == original_path
 
     def test_run_udf_code_with_deps_from_archive(
         self, tmp_path, dummy_pypi, monkeypatch, caplog, unload_dummy_packages
     ):
         """Test automatic unpacking of UDF deps from archive, when using `run_udf_code`."""
+        monkeypatch.chdir(tmp_path)
         udf_code = textwrap.dedent(
             """
             # /// script
@@ -1024,16 +1114,34 @@ class TestInstallPythonUdfDependencies:
         # and quite a bit of overkill for testing this feature.
         with gps_config_overrides(udf_dependencies_install_mode=UDF_DEPENDENCIES_INSTALL_MODE.ZIP):
             monkeypatch.setenv("UDF_PYTHON_DEPENDENCIES_ARCHIVE_PATH", str(udf_archive))
+            caplog.set_level(logging.INFO, logger="openeogeotrellis.udf.dependency_cache")
             data = UdfData(structured_data_list=[StructuredData([1, 2, 3, 4, 5])])
             result = run_udf_code(code=udf_code, data=data, require_executor_context=False)
+            data2 = UdfData(structured_data_list=[StructuredData([1, 2, 3, 4, 5])])
+            result2 = run_udf_code(code=udf_code, data=data2, require_executor_context=False)
 
         data = result.get_structured_data_list()[0].data
         assert data["x squared"] == [1, 4, 9, 16, 25]
 
-        # Check that temp UDF dep folder is cleaned up now
+        # The cached files remain available, but are no longer on the Python path.
         mehh_path = Path(data["mehh.__file__"])
-        assert not mehh_path.exists()
-        assert f"Cleaning up temporary UDF deps at {mehh_path.parent}" in caplog.text
+        assert mehh_path.exists()
+        assert str(mehh_path.parent) not in sys.path
+        assert result2.get_structured_data_list()[0].data["mehh.__file__"] == str(mehh_path)
+        operational = [
+            record
+            for record in caplog.records
+            if "Extracting Python UDF dependencies" in record.message or "run_udf with " in record.message
+        ]
+        assert operational
+        assert all(record.audience == "developer" for record in operational)
+        assert (
+            sum(
+                "Extracting Python UDF dependencies" in record.message and ": start " in record.message
+                for record in caplog.records
+            )
+            == 1
+        )
 
     def test_run_udf_on_vector_data_cube_with_logging(self, tmp_path):
         custom_message = "custom_message" + str(datetime.now())

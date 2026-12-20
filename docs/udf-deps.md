@@ -48,8 +48,27 @@ an alternative approach was added:
   - install dependencies in a temporary directory
   - create a ZIP archive (a single large file) of the dependencies in the job work directory
 - on the executors, when executing UDFs:
-  - unzip the dependencies on-the-fly from the ZIP archive to a temporary directory
-  - include that directory in the Python path
+  - unpack the archive into a local cache, shared by Python workers using the same local directory
+  - include the cached directory in the Python path only for the duration of the UDF
+
+The cache uses Spark's worker-local files directory when available, otherwise the current
+working directory or the system temporary directory if the preceding location is not writable.
+Cache entries are identified by the archive path and file metadata; replacing an archive
+creates a new entry. Unpacking is coordinated between workers and incomplete extractions are
+not published.
+
+There is no cache eviction or size limit. Cached files remain until the local directory is
+cleaned up after the job. Spark-managed local directories are normally cleaned up with the
+application, subject to the deployment's storage lifecycle. The current working directory
+and system temporary directory fallbacks may persist after the job; operators must arrange
+post-job cleanup for those locations and enforce disk quotas where appropriate. A crash
+during extraction can also leave an incomplete staging directory for post-job cleanup.
+
+Removing the path does not unload modules already in `sys.modules`; Python workers retain
+those modules, including native extensions, for their lifetime.
+
+Dependency setup and cache diagnostics are developer-only logs. Invalid dependency metadata
+and recognized pip errors for invalid or unresolvable requirements are user-facing.
 
 ### Configuration
 
