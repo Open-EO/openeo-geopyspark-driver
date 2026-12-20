@@ -243,6 +243,34 @@ def _java_error_message(error: Union[Py4JJavaError, PySparkException]) -> str:
     return (error.getMessage() or str(error)).split("\n\nJVM stacktrace:", 1)[0]
 
 
+def _morton_index(row: int, col: int) -> int:
+    """Interleave bits of (row, col) for 2D Z-order (Morton curve) locality."""
+    result = 0
+    bit = 0
+    while row or col:
+        result |= ((col & 1) << (2 * bit)) | ((row & 1) << (2 * bit + 1))
+        col >>= 1
+        row >>= 1
+        bit += 1
+    return result
+
+
+def _order_shards_z_order(plan) -> List:
+    """Order shards in 2D Z-order so concurrent and consecutive shards stay spatially clustered."""
+    shards = [plan.shards().get(i) for i in range(plan.shardCount())]
+    if len(shards) <= 2:
+        return shards
+    shard_tile_rows = max(1, plan.shardRows() // plan.tileRows())
+    shard_tile_cols = max(1, plan.shardCols() // plan.tileCols())
+    return sorted(
+        shards,
+        key=lambda s: _morton_index(
+            s.tileBounds().rowMin() // shard_tile_rows,
+            s.tileBounds().colMin() // shard_tile_cols,
+        ),
+    )
+
+
 class ShardedSaveResult(RasterCubeResult):
     """
     The result of a process graph that saves a single data cube, computed shard by shard when it is written.
@@ -313,7 +341,7 @@ class ShardedSaveResult(RasterCubeResult):
 
         :return: the items, like ``write_assets``
         """
-        shards = [plan.shards().get(i) for i in range(plan.shardCount())]
+        shards = _order_shards_z_order(plan)
         start = time.time()
 
         def write(reference) -> Callable[[GeopysparkDataCube, Any], Any]:
