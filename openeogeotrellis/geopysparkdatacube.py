@@ -964,11 +964,22 @@ class GeopysparkDataCube(DriverDataCube):
             result_collection = self._apply_bands_dimension(reducer, context)
         elif self.metadata.has_temporal_dimension() and dimension == self.metadata.temporal_dimension.name:
             pysc = gps.get_spark_context()
-            result_collection = self._apply_to_levels_geotrellis_rdd(
-                lambda rdd, level: pysc._jvm.org.openeo.geotrellis.OpenEOProcesses().applyTimeDimension(
-                    rdd, reducer.builder, context if isinstance(context, dict) else {}
+            reducer_context = context if isinstance(context, dict) else {}
+            if self.pyramid.layer_type != gps.LayerType.SPATIAL and all(
+                l.srdd.rdd().metadata().bounds().nonEmpty() for l in self.pyramid.levels.values()
+            ):
+                result_collection = self._apply_to_levels_geotrellis_rdd(
+                    lambda rdd, level: pysc._jvm.org.openeo.geotrellis.OpenEOProcesses().reduceTimeDimension(
+                        rdd, reducer.builder, reducer_context
+                    ),
+                    target_type=gps.LayerType.SPATIAL,
                 )
-            )
+            else:
+                result_collection = self._apply_to_levels_geotrellis_rdd(
+                    lambda rdd, level: pysc._jvm.org.openeo.geotrellis.OpenEOProcesses().applyTimeDimension(
+                        rdd, reducer.builder, reducer_context
+                    )
+                )
         else:
             raise FeatureUnsupportedException(
                 "Unsupported combination of reducer %s and dimension %s." % (reducer, dimension))

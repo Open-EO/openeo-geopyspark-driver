@@ -1003,3 +1003,64 @@ def test_zarr_to_zip_on_non_fuse_kube_uploads_zip_to_s3_and_cleans_staging(tmp_p
         names = set(zf.namelist())
         assert "zarr.json" in names
         assert "Longitude/zarr.json" in names
+
+
+def test_order_shards_z_order():
+    from openeogeotrellis.sharding import _order_shards_z_order
+
+    class _FakeBounds:
+        def __init__(self, row_min, col_min):
+            self._row = row_min
+            self._col = col_min
+
+        def rowMin(self):
+            return self._row
+
+        def colMin(self):
+            return self._col
+
+    class _FakeShard:
+        def __init__(self, idx, row, col):
+            self._idx = idx
+            self._bounds = _FakeBounds(row * 2, col * 2)
+
+        def index(self):
+            return self._idx
+
+        def tileBounds(self):
+            return self._bounds
+
+    class _FakeList:
+        def __init__(self, items):
+            self._items = items
+
+        def get(self, i):
+            return self._items[i]
+
+    class _FakePlan:
+        def __init__(self, items):
+            self._items = items
+
+        def shardCount(self):
+            return len(self._items)
+
+        def shards(self):
+            return _FakeList(self._items)
+
+        def shardRows(self):
+            return 32
+
+        def shardCols(self):
+            return 32
+
+        def tileRows(self):
+            return 16
+
+        def tileCols(self):
+            return 16
+
+    # 4x4 grid in row-major order: indices 0..15
+    items = [_FakeShard(r * 4 + c, r, c) for r in range(4) for c in range(4)]
+    ordered = _order_shards_z_order(_FakePlan(items))
+    # First 4 shards form the top-left 2x2 block: (0,0), (0,1), (1,0), (1,1)
+    assert [s.index() for s in ordered] == [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15]
