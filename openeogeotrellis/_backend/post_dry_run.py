@@ -24,7 +24,7 @@ from openeogeotrellis.util.geometry import BoundingBoxMerger
 from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.util.logging import TrackingIter
 from openeogeotrellis.util.math import logarithmic_round
-from openeogeotrellis.util.projection import is_utm_epsg_code
+from openeogeotrellis.util.projection import is_utm_epsg_code, spans_multiple_utm_zones
 
 _log = logging.getLogger(__name__)
 _dev_log = DeveloperLogger(_log)
@@ -291,6 +291,8 @@ def _align_extent_for_stac_auto_utm_collection(
         return None
 
     native_res = two_float_tuple(native_res_raw)
+    if native_res[0] > 20 or native_res[1] > 20:
+        return None
     extent_orig = BoundingBox.from_dict(extent_from_pg, default_crs=4326)
     extent_variants: Dict[str, Union[BoundingBox, None]] = {"original": extent_orig}
 
@@ -337,7 +339,11 @@ def _align_extent_to_sampled_proj_metadata(
 
     observed_epsgs = {p.epsg for p in projection_metadatas if p.epsg is not None}
     if observed_epsgs and all(is_utm_epsg_code(e) for e in observed_epsgs):
-        target_crs: Union[str, int] = f"EPSG:{extent_orig.best_utm()}"
+        if len(observed_epsgs) > 1 or spans_multiple_utm_zones(extent_orig):
+            target_crs: Union[str, int] = f"EPSG:{extent_orig.best_utm()}"
+        else:
+            [only_epsg] = observed_epsgs
+            target_crs = f"EPSG:{only_epsg}"
     elif target_grid and target_grid.crs_raw:
         target_crs = target_grid.crs_raw
     else:

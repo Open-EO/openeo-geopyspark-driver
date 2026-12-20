@@ -1715,6 +1715,111 @@ class TestPostDryRun:
         assert result.variants["resampled"] == expected_resampled
         assert result.variants["pixel_buffered"] == expected_buffered
 
+    def test_extract_spatial_extent_load_collection_stac_auto_utm_coarse_step_uses_stac_api(
+        self,
+        dummy_catalog,
+        extract_source_constraints,
+        dummy_stac_api_server,
+        dummy_stac_api,
+    ):
+        """
+        STAC collections declaring Auto-UTM with coarse resolution (>20m, e.g. MODIS 500m)
+        must not take the Auto-UTM fast path and instead inspect STAC item metadata.
+        """
+        col_id = "modis-coarse-stac"
+        dummy_stac_api_server.define_collection(col_id)
+        dummy_stac_api_server.define_item(
+            collection_id=col_id,
+            item_id="item-1",
+            bbox=[2.0, 50.0, 4.0, 52.0],
+            assets={
+                "B01": {
+                    "href": "https://stac.test/modis.tif",
+                    "type": "image/tiff; application=geotiff",
+                    "roles": ["data"],
+                    "proj:code": "EPSG:4326",
+                    "proj:bbox": [2.0, 50.0, 4.0, 52.0],
+                    "proj:shape": [20, 20],
+                }
+            },
+        )
+        dummy_catalog.define_collection_metadata(
+            collection_id="MODIS_STAC",
+            cube_dimensions={
+                "x": {"reference_system": REFERENCE_SYSTEM_AUTO_UTM_PROJJSON, "step": 500.0},
+                "y": {"reference_system": REFERENCE_SYSTEM_AUTO_UTM_PROJJSON, "step": 500.0},
+            },
+            metadata={
+                "_vito": {
+                    "data_source": {
+                        "type": "stac",
+                        "url": f"{dummy_stac_api}/collections/{col_id}",
+                    }
+                }
+            },
+        )
+        pg = {
+            "load_collection": {
+                "process_id": "load_collection",
+                "arguments": {
+                    "id": "MODIS_STAC",
+                    "spatial_extent": {"west": 2.12, "south": 50.12, "east": 3.88, "north": 51.88},
+                },
+                "result": True,
+            },
+        }
+        [source_constraint] = extract_source_constraints(pg)
+        result = _extract_spatial_extent_from_constraint(source_constraint=source_constraint, catalog=dummy_catalog)
+        assert result.extent.crs == "EPSG:4326"
+        assert any(r["path"] == "/search" for r in dummy_stac_api_server.request_history)
+
+    def test_extract_spatial_extent_load_stac_truncated_sample_single_utm_zone_preserves_item_crs(
+        self,
+        dummy_catalog,
+        extract_source_constraints,
+        dummy_stac_api_server,
+        dummy_stac_api,
+        monkeypatch,
+    ):
+        """
+        For a narrow single-UTM-zone AOI (best_utm=32631) where all sampled items share an
+        adjacent UTM zone (32632), truncated sampling preserves 32632 instead of forcing best_utm.
+        """
+        import openeogeotrellis._backend.post_dry_run as pdr_mod
+
+        monkeypatch.setattr(pdr_mod, "POST_DRY_RUN_STAC_MAX_ITEMS", 2)
+        col_id = "regional-32632-items"
+        dummy_stac_api_server.define_collection(col_id)
+        for i in range(4):
+            dummy_stac_api_server.define_item(
+                collection_id=col_id,
+                item_id=f"item-{i}",
+                bbox=[5.5, 49.8, 6.2, 50.2],
+                assets={
+                    "B04": {
+                        "href": f"https://stac.test/item-{i}.tif",
+                        "type": "image/tiff; application=geotiff",
+                        "roles": ["data"],
+                        "proj:code": "EPSG:32632",
+                        "proj:bbox": [250000.0, 5520000.0, 300000.0, 5570000.0],
+                        "proj:shape": [5000, 5000],
+                    }
+                },
+            )
+        pg = {
+            "load_stac": {
+                "process_id": "load_stac",
+                "arguments": {
+                    "url": f"{dummy_stac_api}/collections/{col_id}",
+                    "spatial_extent": {"west": 5.8, "south": 50.0, "east": 5.95, "north": 50.1},
+                },
+                "result": True,
+            },
+        }
+        [source_constraint] = extract_source_constraints(pg)
+        result = _extract_spatial_extent_from_constraint(source_constraint=source_constraint, catalog=dummy_catalog)
+        assert result.extent.crs == "EPSG:32632"
+
 
 class TestDetermineBestGridFromProjMetadata:
     def test_empty(self):

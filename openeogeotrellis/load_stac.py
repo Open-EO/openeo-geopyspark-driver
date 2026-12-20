@@ -25,7 +25,7 @@ from openeo_driver.utils import EvalEnv
 from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.geopysparkcubemetadata import GeopysparkCubeMetadata
-from openeogeotrellis.util.projection import is_utm_epsg_code
+from openeogeotrellis.util.projection import is_utm_epsg_code, spans_multiple_utm_zones
 from openeogeotrellis.utils import get_jvm, map_optional, normalize_temporal_extent, to_projected_polygons
 
 # STAC source resolution / item collection construction
@@ -452,7 +452,7 @@ def _prepare_context(
     requested_band_names = metadata.band_names
 
     shard_epsg = shard.epsg if shard is not None else None
-    if shard_epsg is None and metadata_only and item_collection.truncated:
+    if shard_epsg is None and metadata_only and item_collection.truncated and spans_multiple_utm_zones(target_bbox):
         global_extent = env.get(EVAL_ENV_KEY.GLOBAL_EXTENT)
         global_epsg = epsg_code_or_none(global_extent.crs) if global_extent is not None else None
         shard_epsg = global_epsg if is_utm_epsg_code(global_epsg) else target_bbox.best_utm()

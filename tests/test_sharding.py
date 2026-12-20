@@ -805,17 +805,20 @@ def test_non_no_data_api_exception_in_shard_fails_the_job(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ["sampled_epsg", "global_crs", "expected_epsg"],
+    ["spatial_extent", "sampled_epsg", "global_crs", "expected_epsg"],
     [
         # Truncated sample of a multi-UTM collection all from one eastern orbit strip (32635)
         # must still plan in global_extent's UTM CRS (32632), not lock onto 32635.
-        (32635, "EPSG:32632", 32632),
+        ({"west": -10.0, "south": 36.0, "east": 30.0, "north": 70.0, "crs": "EPSG:4326"}, 32635, "EPSG:32632", 32632),
+        # Truncated sample of a single-zone AOI (best_utm=32631) where all items are in 32632
+        # must preserve 32632 rather than forcing best_utm.
+        ({"west": 5.8, "south": 50.0, "east": 5.95, "north": 50.1, "crs": "EPSG:4326"}, 32632, "EPSG:32632", 32632),
         # Truncated sample of a non-UTM collection (EPSG:4326) must preserve EPSG:4326.
-        (4326, "EPSG:4326", 4326),
+        ({"west": -10.0, "south": 36.0, "east": 30.0, "north": 70.0, "crs": "EPSG:4326"}, 4326, "EPSG:4326", 4326),
     ],
 )
 def test_load_stac_planning_bounds_max_items_and_preserves_target_epsg(
-    monkeypatch, sampled_epsg, global_crs, expected_epsg
+    monkeypatch, spatial_extent, sampled_epsg, global_crs, expected_epsg
 ):
     import datetime as dt
     from unittest.mock import MagicMock
@@ -884,7 +887,7 @@ def test_load_stac_planning_bounds_max_items_and_preserves_target_epsg(
         }
     )
     load_params = LoadParameters(
-        spatial_extent={"west": -10.0, "south": 36.0, "east": 30.0, "north": 70.0, "crs": "EPSG:4326"},
+        spatial_extent=spatial_extent,
         temporal_extent=("2024-06-20", "2024-07-05"),
         bands=["B04"],
     )
