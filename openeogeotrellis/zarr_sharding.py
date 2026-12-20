@@ -6,7 +6,8 @@ import uuid
 from pathlib import Path
 from typing import Dict, Union
 
-from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
+from openeogeotrellis.config import get_backend_config
+from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, writes_to_job_bucket
 from openeogeotrellis.job_results.items import SaveResultFormatOptions
 from openeogeotrellis.sharding import ShardedSaveResult
 from openeogeotrellis.utils import get_jvm
@@ -19,8 +20,15 @@ class ShardedZarrSaveResult(ShardedSaveResult):
     The first shard with data creates the structure of the store. The others only add chunks to it, in parallel.
     """
 
+    def _supports_job_bucket(self, format_opts: SaveResultFormatOptions) -> bool:
+        return not format_opts.to_zip
+
     def _zarr_file(self, directory: Union[str, Path], format_opts: SaveResultFormatOptions) -> str:
-        return GeopysparkDataCube.zarr_path(str(directory), format_opts.filename_prefix)
+        target = str(directory)
+        if format_opts.batch_mode and writes_to_job_bucket(self.options) and not format_opts.to_zip:
+            bucket = self.options.get("s3_bucket") or str(get_backend_config().s3_bucket_name)
+            target = f"s3://{bucket}/{target.lstrip('/')}"
+        return GeopysparkDataCube.zarr_path(target, format_opts.filename_prefix)
 
     def _write_shard(
         self,

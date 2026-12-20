@@ -2780,9 +2780,9 @@ class GeopysparkDataCube(DriverDataCube):
             zarr_options = self._zarr_options(format_opts)
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
-            zarr_file = self.zarr_path(save_filename, filename_prefix.get() if filename_prefix.isDefined() else None)
-
             to_zip = format_opts.to_zip or not batch_mode
+            zarr_base = filename if (to_zip and save_filename.startswith("s3://")) else save_filename
+            zarr_file = self.zarr_path(zarr_base, filename_prefix.get() if filename_prefix.isDefined() else None)
             if batch_mode:
                 temp_dir = None
                 write_zarr_path = zarr_file
@@ -3078,9 +3078,14 @@ class GeopysparkDataCube(DriverDataCube):
         if not zarr_file.endswith(".zarr"):
             zarr_file = zarr_file + ".zarr"
         if filename_prefix is not None:
-            p = pathlib.Path(zarr_file)
-            ext = p.name[p.name.index(".") :]
-            zarr_file = str(p.parent / (filename_prefix + ext))
+            if zarr_file.startswith("s3://"):
+                prefix_dir, _, name = zarr_file.rpartition("/")
+                ext = name[name.index(".") :]
+                zarr_file = f"{prefix_dir}/{filename_prefix}{ext}"
+            else:
+                p = pathlib.Path(zarr_file)
+                ext = p.name[p.name.index(".") :]
+                zarr_file = str(p.parent / (filename_prefix + ext))
         return zarr_file
 
     def _zarr_options(self, format_opts: Optional[job_items.SaveResultFormatOptions] = None):

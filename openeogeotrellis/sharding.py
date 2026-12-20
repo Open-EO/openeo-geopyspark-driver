@@ -275,7 +275,7 @@ class ShardedSaveResult(RasterCubeResult):
             self.format, self.options, has_temporal_dimension=cube.metadata.has_temporal_dimension()
         )
 
-        if format_opts.batch_mode and writes_to_job_bucket(self.options):
+        if format_opts.batch_mode and writes_to_job_bucket(self.options) and not self._supports_job_bucket(format_opts):
             return self._write_unsharded(directory, "writing to the S3 job bucket is not supported")
         default_shard_size = get_backend_config().default_shard_size
         configured_shard_size = format_opts.shard_size or {}
@@ -340,6 +340,10 @@ class ShardedSaveResult(RasterCubeResult):
             f"save_result {self.format}: {len(shards)} shards, {tiles} tiles written in {time.time() - start:.1f}s"
         )
         return items
+
+    def _supports_job_bucket(self, format_opts: SaveResultFormatOptions) -> bool:
+        """Whether this sharded format can write directly to the S3 job bucket."""
+        return False
 
     def _write_shard(
         self,
