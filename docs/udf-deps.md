@@ -51,11 +51,6 @@ an alternative approach was added:
   - unpack the archive into a local cache, shared by Python workers using the same local directory
   - include the cached directory in the Python path only for the duration of the UDF
 
-The cache uses Spark's worker-local files directory when available, otherwise the current
-working directory or the system temporary directory if the preceding location is not writable.
-Cache entries are identified by the archive path and file metadata; replacing an archive
-creates a new entry. Unpacking is coordinated between workers and incomplete extractions are
-not published.
 
 There is no cache eviction or size limit. Cached files remain until the local directory is
 cleaned up after the job. Spark-managed local directories are normally cleaned up with the
