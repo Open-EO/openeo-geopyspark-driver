@@ -1,6 +1,7 @@
 import logging
 
 from openeo_driver.backend import LoadParameters
+from openeo_driver.dry_run import ProcessType
 from openeo_driver.utils import EvalEnv
 from py4j.java_gateway import JVMView
 
@@ -16,12 +17,23 @@ logger = logging.getLogger(__name__)
 def create(load_params: LoadParameters, env: EvalEnv, jvm: JVMView):
     feature_flags = load_params.get("featureflags", {})
     tilesize = feature_flags.get("tilesize", 256)
-    default_temporal_resolution = "ByDay"
 
-    # if len(load_params.process_types) == 1 and ProcessType.GLOBAL_TIME in load_params.process_types:
-    # for pure timeseries processing, adjust partitioning strategy
-    # default_temporal_resolution = "None"
-    # default_indexReduction = 0
+    load_per_product = feature_flags.get("load_per_product", None)
+    effective_load_per_product = (
+        bool(load_per_product)
+        if load_per_product is not None
+        else get_backend_config().default_reading_strategy == "load_per_product"
+    )
+
+    default_temporal_resolution = "ByDay"
+    if (
+        effective_load_per_product
+        and not load_params.custom_mask
+        and load_params.process_types == {ProcessType.GLOBAL_TIME}
+    ):
+        # With load_per_product, reading is grouped by input product and decoupled from the output partitioner,
+        # so partitioning spatially upfront avoids a redundant full-cube shuffle before temporal processing.
+        default_temporal_resolution = "None"
 
     temporalResolution = feature_flags.get("temporalresolution", default_temporal_resolution)
     datacubeParams = jvm.org.openeo.geotrelliscommon.DataCubeParameters()
@@ -72,10 +84,9 @@ def create(load_params: LoadParameters, env: EvalEnv, jvm: JVMView):
 
     datacubeParams.setResolveTileOverlap(load_params.resolve_tile_overlap)
 
-    load_per_product = feature_flags.get("load_per_product", None)
     if load_per_product is not None:
         datacubeParams.setLoadPerProduct(load_per_product)
-    elif get_backend_config().default_reading_strategy == "load_per_product":
+    elif effective_load_per_product:
         datacubeParams.setLoadPerProduct(True)
 
     if get_backend_config().default_tile_size is not None:
