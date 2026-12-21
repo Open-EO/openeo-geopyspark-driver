@@ -371,6 +371,21 @@ class GpsBackendConfig(OpenEoBackendConfig):
     """
     default_retain_nodata_tiles: bool = False
 
+    """
+    Default width and height (in pixels) of the parts in which a large output is computed when
+    the "sharding" job option is enabled. Matches Zarr v3 default spatial shard size.
+    Can be overridden per `save_result` with the "shard_size" format option.
+    It has to be a multiple of the tile size (and Zarr inner chunk size) of the output.
+    """
+    default_shard_size: int = 4096
+
+    """
+    Default number of parts of an output (see "sharding") that are computed at the same time.
+    Can be overridden with the "shard-parallelism" job option, up to `max_shard_parallelism`.
+    """
+    default_shard_parallelism: int = 2
+    max_shard_parallelism: int = 8
+
     job_dependencies_poll_interval_seconds: float = 60  # poll every x seconds
     job_dependencies_max_poll_delay_seconds: float = 60 * 60 * 24 * 7  # for a maximum delay of y seconds
 
@@ -497,6 +512,12 @@ class GpsBackendConfig(OpenEoBackendConfig):
     read_results_metadata_file_retry_settings: dict = attrs.Factory(lambda: dict(tries=1))  # fail immediately
 
     load_stac_deduplicate_items_default: Union[bool, dict] = False
+
+    """
+    Access token handling of requests to certain STAC APIs (e.g. for throttling purposes):
+    list of rules (dicts), see `openeogeotrellis.integrations.stac_auth.UrlBasedAccessTokenResolver.from_config` for the format.
+    """
+    stac_api_access_tokens: List[dict] = attrs.Factory(list)
 
     # Default sar_backscatter `implementation_version` option: "1", "2" or "3"
     sar_backscatter_default_implementation_version: str = attrs.field(

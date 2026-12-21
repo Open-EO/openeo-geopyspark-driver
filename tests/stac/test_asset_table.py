@@ -122,6 +122,26 @@ class TestResolutionTracker:
         ),
         (
             {},
+            "https://stac.opensearch.dataspace.copernicus.eu/v1/collections/sentinel-2-l2a",
+            PixelValueScalingMode.S2_REFLECTANCE_SCALED_OFFSET,
+        ),
+        (
+            {},
+            "https://stac.old.dataspace.copernicus.eu/v1/collections/sentinel-2-l1c",
+            PixelValueScalingMode.S2_REFLECTANCE_SCALED_OFFSET,
+        ),
+        (
+            {},
+            "https://stac.dataspace.copernicus.eu.evil.test/v1/collections/sentinel-2-l2a",
+            PixelValueScalingMode.NO_SCALING,
+        ),
+        (
+            {},
+            "https://stac.opensearch.dataspace.copernicus.eu/v1/collections/sentinel-1-grd",
+            PixelValueScalingMode.NO_SCALING,
+        ),
+        (
+            {},
             "https://stac.terrascope.be/collections/terrascope-s2-toc-v2",
             PixelValueScalingMode.S2_REFLECTANCE_SCALED_OFFSET,
         ),
@@ -586,6 +606,37 @@ class TestSarAnnotationAssets:
         assert hrefs.get("schema-product-vh", "https://example.test/annotation/iw-vh.xml") == (
             "https://example.test/annotation/iw-vh.xml"
         )
+
+    def test_computed_bands_declared_on_one_product_annotation(self):
+        table = _build(
+            _item(assets=self.ASSETS),
+            band_selection=["vv", "vh", "mask", "local_incidence_angle"],
+            include_sar_annotation_assets=True,
+        )
+        (item,) = table.items
+        declared = {l.asset_id: l.band_names for l in item.metadata_links}
+        assert [a for a, names in declared.items() if names] == ["schema-product-vv"]
+        assert declared["schema-product-vv"] == ["mask", "local_incidence_angle"]
+        assert "mask" not in table.collected_link_band_names
+
+    def test_computed_bands_require_annotation_assets(self):
+        table = _build(
+            _item(assets=self.ASSETS),
+            band_selection=["vv", "vh", "mask"],
+            include_sar_annotation_assets=False,
+        )
+        (item,) = table.items
+        assert item.metadata_links == []
+
+    def test_computed_band_names_kept_in_selection_without_annotation_assets(self):
+        # Without annotation assets, "mask" is an ordinary (here non-matching) band name: it is not stripped.
+        table = _build(_item(assets=self.ASSETS), band_selection=["mask"], include_sar_annotation_assets=False)
+        assert table.items == []
+
+    def test_only_computed_bands_selected_keeps_all_assets(self):
+        table = _build(_item(assets=self.ASSETS), band_selection=["mask"], include_sar_annotation_assets=True)
+        (item,) = table.items
+        assert sorted(l.asset_id for l in item.links) == ["vh", "vv"]
 
     def test_rfi_product_href_fix_with_signed_query(self):
         href = "https://s.blob.core.windows.net/c/annotation/rfi/rfi-iw-vv.xml?se=2026&sig=abc/def%3D"

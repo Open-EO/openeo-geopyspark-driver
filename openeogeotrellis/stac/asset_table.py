@@ -106,7 +106,10 @@ def get_pixel_value_scaling_mode(*, feature_flags: dict, url: str) -> PixelValue
     # TODO: possible to eliminate the need for this ad-hoc URL-based guessing? E.g. discover from STAC metadata itself?
     if any(
         [
-            re.match(r"^https?://stac\.dataspace\.copernicus\.eu/v\d+/collections/sentinel-2-l[12][ac]", url),
+            re.match(
+                r"^https?://stac\.([a-z0-9]+\.)?dataspace\.copernicus\.eu/v\d+/collections/sentinel-2-l[12][ac]",
+                url,
+            ),
             re.match(r"^https?://stac\.terrascope\.be/collections/terrascope-s2-toc-v\d+", url),
             url == "https://stac.test/collections/sentinel-2-l2a",
         ]
@@ -294,6 +297,8 @@ class AssetTable:
     collected_link_band_names: Set[str]
 
 
+# Bands computed by the JVM `sar_backscatter` implementation (mask, angles), not loaded from an asset
+SAR_COMPUTED_BAND_NAMES = ("mask", "local_incidence_angle", "ellipsoid_incidence_angle")
 _SAR_ANNOTATION_ASSET_PREFIXES = ("schema-product", "schema-calibration", "schema-noise")
 
 
@@ -330,6 +335,10 @@ def build_asset_table(
     - track per-band resolution and EPSG info
     - collect the overall STAC bounding box
 
+    Bands computed by the JVM `sar_backscatter` (see `SAR_COMPUTED_BAND_NAMES`) are not assets: if they are part of
+    `band_selection`, they are declared on one product annotation link per item (when annotation assets are included),
+    so they resolve to a definition instead of a NODATA placeholder.
+
     Pure decision logic: no JVM/engine-specific object is built or touched here.
     """
     opensearch_link_titles_map: Dict[str, str] = {}
@@ -364,6 +373,12 @@ def build_asset_table(
     skipped_assets = feature_flags.get("skipped_assets", [])
     preferred_url_prefix = feature_flags.get("preferred_url_prefix")
 
+    sar_computed_band_names = (
+        [b for b in (band_selection or []) if b in SAR_COMPUTED_BAND_NAMES] if include_sar_annotation_assets else []
+    )
+    if sar_computed_band_names:
+        # Not real assets: must not influence asset selection below.
+        band_selection = [b for b in band_selection if b not in SAR_COMPUTED_BAND_NAMES] or None
     logger.info(f"Building asset table for {len(item_collection.items)} items (band_selection={band_selection})")
     for itm, band_assets in item_collection.iter_items_with_band_assets():
         opensearch_stats["items"] += 1
@@ -469,16 +484,22 @@ def build_asset_table(
 
             collected_link_band_names.update(asset_band_names)
 
+        sar_computed_bands_declared = False
         # Optionally include additional special assets
         for asset_id, asset in itm.assets.items():
             # Sentinel-1 GRD product/calibration/noise annotations, needed by the `sar_backscatter` implementation
             if include_sar_annotation_assets and asset_id.lower().startswith(_SAR_ANNOTATION_ASSET_PREFIXES):
                 asset_href = get_best_url(asset, with_vsis3=False, preferred_url_prefix=preferred_url_prefix)
-                # TODO: workaround for bug in planetary computer metadata
+                link_band_names = []
                 if asset_id.lower().startswith("schema-product"):
+                    # TODO: workaround for bug in planetary computer metadata
                     asset_href = _fix_sentinel1_rfi_product_href(asset_href)
+                    # Only one link may declare the computed bands: the JVM takes the first link that matches.
+                    if not sar_computed_bands_declared:
+                        link_band_names = list(sar_computed_band_names)
+                        sar_computed_bands_declared = True
                 opensearch_stats["links"] += 1
-                metadata_links.append(MetadataAssetLink(href=asset_href, asset_id=asset_id, band_names=[]))
+                metadata_links.append(MetadataAssetLink(href=asset_href, asset_id=asset_id, band_names=link_band_names))
                 continue
             # "granule_metadata" with S2 azimuth/zenit angle data
             if (

@@ -13,7 +13,7 @@ class PresignedS3AssetUrls(AssetUrl):
     def __init__(self, expiration: int = 24 * 3600):
         self._expiration = expiration
 
-    def build_url(self, *, asset_metadata: dict, asset_name: str, job_id: str, user_id: str) -> str:
+    def build_url(self, *, asset_metadata: dict, local_path: str, job_id: str, user_id: str) -> str:
         href = asset_metadata.get("href")
         if isinstance(href, str) and href.startswith("s3://"):
             try:
@@ -21,7 +21,7 @@ class PresignedS3AssetUrls(AssetUrl):
                 return self._get_presigned_url_against_proxy(bucket, key, job_id, user_id, internal=False)
             except (ValueError, ProxyException) as e:
                 logging.debug(f"Falling back to default asset getter because: {e}")
-        return super().build_url(asset_metadata=asset_metadata, asset_name=asset_name, job_id=job_id, user_id=user_id)
+        return super().build_url(asset_metadata=asset_metadata, local_path=local_path, job_id=job_id, user_id=user_id)
 
     def _get_presigned_url_against_proxy(self, bucket: str, key: str, job_id: str, user_id: str, internal: bool) -> str:
         s3_client = get_proxy_s3_client_for_job(bucket, job_id, user_id, internal)

@@ -40,6 +40,7 @@ from openeogeotrellis.stac.property_filter import PropertyFilterPGMap
 
 # Per-item/per-asset analysis (projection metadata, band/pixel decisions)
 from openeogeotrellis.stac.asset_table import (
+    SAR_COMPUTED_BAND_NAMES,
     AssetTable,
     get_pixel_value_scaling_mode,
     build_asset_table,
@@ -85,6 +86,7 @@ class _LoadStacContext:
     target_grid: TargetGrid
     url: str
     jvm: Any
+    metadata_only: bool = False
 
 
 def get_stac_item_collection_filename(*, pg_node_id: str) -> str:
@@ -205,6 +207,15 @@ def build_pyramid_factory(
         )
 
 
+def _sar_backscatter_computed_band_names(load_params: LoadParameters) -> List[str]:
+    """Bands computed by the JVM sar_backscatter (v3) implementation rather than loaded from an asset."""
+    args = load_params.sar_backscatter
+    if args is None:
+        return []
+    # TODO: `contributing_area` is not supported by the JVM implementation
+    return [band for band in SAR_COMPUTED_BAND_NAMES if getattr(args, band, False)]
+
+
 def _prepare_context(
     url: str,
     *,
@@ -273,9 +284,17 @@ def _prepare_context(
     # Prefer `normalized_band_selection` (if available) over raw `load_params.bands`
     # as the former is result of resolving aliases/common_name to standard/expected band names.
     band_selection: Union[List[str], None] = normalized_band_selection or load_params.bands
+    # Computed `sar_backscatter` bands are requested like normal bands; the asset table attaches them to an annotation asset.
+    sar_computed_band_names = _sar_backscatter_computed_band_names(load_params)
+    if sar_computed_band_names:
+        band_selection = (band_selection or []) + [b for b in sar_computed_band_names if b not in (band_selection or [])]
     logger.debug(f"{band_selection=} (from {normalized_band_selection=} and {load_params.bands=})")
 
     collected_link_band_names = set()
+
+    shard = env.get(EVAL_ENV_KEY.SHARD)
+    metadata_only = bool(shard and shard.metadata_only)
+    single_level = env.get(EVAL_ENV_KEY.PYRAMID_LEVELS, "all") != "all"
 
     try:
         # `available_band_names`: all bands that were detected in STAC metadata,
@@ -330,7 +349,10 @@ def _prepare_context(
         collected_link_band_names = asset_table.collected_link_band_names
 
         jvm = get_jvm()
-        opensearch_client = build_opensearch_features(asset_table=asset_table, jvm=jvm)
+        if metadata_only and single_level and not netcdf_with_time_dimension:
+            opensearch_client = None
+        else:
+            opensearch_client = build_opensearch_features(asset_table=asset_table, jvm=jvm)
     except OpenEOApiException:
         raise
     except Exception as e:
@@ -376,6 +398,9 @@ def _prepare_context(
     source_band_names: List[str] = normalized_band_selection or load_params.bands or fallback_band_names
     # Target band names: possibly contains user-picked aliases, expected as band names in resulting cube
     target_band_names: List[str] = load_params.bands or normalized_band_selection or fallback_band_names
+    if missing_computed := [b for b in sar_computed_band_names if b not in source_band_names]:
+        source_band_names = source_band_names + missing_computed
+        target_band_names = target_band_names + missing_computed
     logger.debug(
         f"{source_band_names=} {target_band_names=} from {load_params.bands=} {normalized_band_selection=} {fallback_band_names=}"
     )
@@ -398,6 +423,7 @@ def _prepare_context(
         target_bbox=target_bbox,
         feature_flags=feature_flags,
         load_params=load_params,
+        shard_epsg=shard.epsg if shard is not None else None,
     )
 
     pyramid_factory = build_pyramid_factory(
@@ -464,6 +490,7 @@ def _prepare_context(
         target_grid=target_grid,
         url=url,
         jvm=jvm,
+        metadata_only=metadata_only,
     )
 
 
@@ -510,7 +537,7 @@ def _build_datacube(context: _LoadStacContext) -> "GeopysparkDataCube":
                 opensearch_client,
             )
         elif single_level:
-            if not items_found and allow_empty_cubes:
+            if context.metadata_only or (not items_found and allow_empty_cubes):
                 logger.debug("_build_datacube: calling PyramidFactory.empty_datacube_seq")
                 pyramid = pyramid_factory.empty_datacube_seq(
                     projected_polygons,

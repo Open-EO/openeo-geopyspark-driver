@@ -197,6 +197,8 @@ def _get_metadata_callback(
     # Skip assets that are clearly not images. TODO: Whitelist instead of blacklist
     if any(asset_href.endswith(extension) for extension in [".json", ".csv", ".parquet"]):
         return None
+    if asset_href.startswith("s3://") and asset_href.rstrip("/").endswith(".zarr"):
+        return None
 
     # The asset path should be relative to the job directory.
     abs_asset_path: Path = resolve_asset_path(asset_href, job_dir)

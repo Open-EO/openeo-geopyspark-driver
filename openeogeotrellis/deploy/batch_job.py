@@ -8,7 +8,7 @@ import sys
 import time
 from copy import deepcopy
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 from openeo.util import TimingLogger, dict_no_none, ensure_dir
@@ -46,6 +46,7 @@ from openeogeotrellis.integrations.gdal import localize_s3_asset
 from openeogeotrellis.integrations.hadoop import setup_kerberos_auth
 from openeogeotrellis.integrations.job_storage import get_job_storage
 from openeogeotrellis.integrations.s3proxy.s3_user_context import should_proxy_be_used
+from openeogeotrellis.integrations.stac_auth import stac_api_auth_state
 from openeogeotrellis.job_options import JobOptions
 from openeogeotrellis.job_results import finalize
 from openeogeotrellis.job_results.raster_metadata import get_abs_path_of_asset
@@ -58,6 +59,7 @@ from openeogeotrellis.udf import (
     install_python_udf_dependencies,
 )
 from openeogeotrellis.util.runtime import get_job_id
+from openeogeotrellis import sharding
 from openeogeotrellis.utils import (
     S3ClientBuilder,
     add_permissions,
@@ -194,6 +196,7 @@ def main(argv: List[str]) -> None:
             default_sentinel_hub_credentials = _get_sentinel_hub_credentials_from_spark_conf(sc.getConf())
             vault_token = _get_vault_token(sc.getConf())
             access_token = _get_access_token(sc.getConf())
+            stac_api_auth_state.setup_batch_job(sc.getConf().get("spark.openeo.stac_api_access_tokens_snapshot"))
 
             if get_backend_config().setup_kerberos_auth:
                 setup_kerberos_auth(principal, key_tab)
@@ -344,7 +347,53 @@ def run_job(
                 "processing:expression": {"format": "openeo", "expression": pg_copy},
             },
         )
-        result = ProcessGraphDeserializer.evaluate(process_graph, env=env, do_dry_run=tracer)
+        result = None
+        if parsed_job_options.sharding:
+            dry_run_cache: Dict[str, Any] = {}
+
+            def evaluate_for_shard(shard: sharding.Shard, shard_tracer: DryRunDataTracer):
+                # evaluation modifies the process graph and the dependencies
+                shard_env = env.push({EVAL_ENV_KEY.SHARD: shard, "dependencies": dependencies.copy()})
+                if dry_run_cache:
+                    shard_env = shard_env.push(
+                        {
+                            ProcessGraphDeserializer.ENV_SOURCE_CONSTRAINTS: deepcopy(
+                                dry_run_cache["source_constraints"]
+                            ),
+                            **dry_run_cache["post_dry_run_data"],
+                        }
+                    )
+                    return ProcessGraphDeserializer.evaluate(deepcopy(pg_copy), env=shard_env, do_dry_run=False)
+
+                captured_post_dry_run: Dict[str, Any] = {}
+                orig_post_dry_run = backend_implementation.post_dry_run
+
+                def capturing_post_dry_run(*args, **kwargs):
+                    data = orig_post_dry_run(*args, **kwargs)
+                    if data:
+                        captured_post_dry_run.update(data)
+                    return data
+
+                backend_implementation.post_dry_run = capturing_post_dry_run
+                try:
+                    evaluated = ProcessGraphDeserializer.evaluate(
+                        deepcopy(pg_copy), env=shard_env, do_dry_run=shard_tracer
+                    )
+                finally:
+                    backend_implementation.post_dry_run = orig_post_dry_run
+
+                dry_run_cache["source_constraints"] = shard_tracer.get_source_constraints()
+                dry_run_cache["post_dry_run_data"] = captured_post_dry_run
+                return evaluated
+
+            if sharded := sharding.evaluate_sharded(
+                pg_copy,
+                evaluate=evaluate_for_shard,
+                parallelism=parsed_job_options.shard_parallelism,
+            ):
+                result, tracer = sharded.result, sharded.tracer
+        if result is None:
+            result = ProcessGraphDeserializer.evaluate(process_graph, env=env, do_dry_run=tracer)
         logger.info("Evaluated process graph, result (type {t}): {r!r}".format(t=type(result), r=result))
     except Exception:
         finalize.write_failure_metadata(metadata_file=metadata_file, settings=settings, hooks=hooks)

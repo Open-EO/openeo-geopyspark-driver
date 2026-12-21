@@ -8,6 +8,7 @@ import pathlib
 import re
 import shutil
 import tempfile
+import uuid
 import datetime
 from functools import partial
 from typing import Dict, List, Union, Tuple, Iterable, Callable, Optional
@@ -128,6 +129,14 @@ def callsite(func):
             gps.get_spark_context().setLocalProperty("callSite.short", None)
 
     return run
+
+
+def writes_to_job_bucket(format_options: dict) -> bool:
+    """Whether a batch job result is written straight to the S3 job bucket instead of to the local/FUSE file system."""
+    return bool(
+        format_options.get("use_s3proxy")
+        or (ConfigParams().is_kube_deploy and not get_backend_config().fuse_mount_batchjob_s3_bucket)
+    )
 
 
 class GeopysparkDataCube(DriverDataCube):
@@ -955,11 +964,22 @@ class GeopysparkDataCube(DriverDataCube):
             result_collection = self._apply_bands_dimension(reducer, context)
         elif self.metadata.has_temporal_dimension() and dimension == self.metadata.temporal_dimension.name:
             pysc = gps.get_spark_context()
-            result_collection = self._apply_to_levels_geotrellis_rdd(
-                lambda rdd, level: pysc._jvm.org.openeo.geotrellis.OpenEOProcesses().applyTimeDimension(
-                    rdd, reducer.builder, context if isinstance(context, dict) else {}
+            reducer_context = context if isinstance(context, dict) else {}
+            if self.pyramid.layer_type != gps.LayerType.SPATIAL and all(
+                l.srdd.rdd().metadata().bounds().nonEmpty() for l in self.pyramid.levels.values()
+            ):
+                result_collection = self._apply_to_levels_geotrellis_rdd(
+                    lambda rdd, level: pysc._jvm.org.openeo.geotrellis.OpenEOProcesses().reduceTimeDimension(
+                        rdd, reducer.builder, reducer_context
+                    ),
+                    target_type=gps.LayerType.SPATIAL,
                 )
-            )
+            else:
+                result_collection = self._apply_to_levels_geotrellis_rdd(
+                    lambda rdd, level: pysc._jvm.org.openeo.geotrellis.OpenEOProcesses().applyTimeDimension(
+                        rdd, reducer.builder, reducer_context
+                    )
+                )
         else:
             raise FeatureUnsupportedException(
                 "Unsupported combination of reducer %s and dimension %s." % (reducer, dimension))
@@ -2374,25 +2394,7 @@ class GeopysparkDataCube(DriverDataCube):
             options.setTemporalExtent(*temporal_extent_for_stac())
             return options
 
-        if self.metadata.spatial_extent and strict_cropping:
-            bbox = self.metadata.spatial_extent
-            crs = bbox.get("crs") or "EPSG:4326"
-            if isinstance(crs, int):
-                crs = "EPSG:%d" % crs
-            crop_bounds = self._reproject_extent(
-                src_crs=CRS.from_user_input(crs),
-                dst_crs=max_level.layer_metadata.crs,
-                xmin=bbox["west"],
-                ymin=bbox["south"],
-                xmax=bbox["east"],
-                ymax=bbox["north"],
-            )
-            crop_extent = get_jvm().geotrellis.vector.Extent(
-                float(crop_bounds.xmin), float(crop_bounds.ymin), float(crop_bounds.xmax), float(crop_bounds.ymax)
-            )
-        else:
-            crop_bounds = None
-            crop_extent = None
+        crop_bounds, crop_extent = self._crop_bounds_and_extent(max_level, strict_cropping)
 
         loggable_options = {k: v for k, v in format_options.items() if k != "s3_client"}
         _log.info(f"save_result format {format} with bounds {crop_bounds} and options {loggable_options}")
@@ -2435,12 +2437,7 @@ class GeopysparkDataCube(DriverDataCube):
                 reason="tile_grid can only be used for batch jobs.",
             )
 
-        if batch_mode and any(
-            [
-                format_options.get("use_s3proxy"),
-                ConfigParams().is_kube_deploy and not get_backend_config().fuse_mount_batchjob_s3_bucket,
-            ]
-        ):
+        if batch_mode and writes_to_job_bucket(format_options):
             # Write straight to the job bucket via the S3 API (s3proxy) instead of the local/FUSE path.
             save_filename = s3_filename
             save_directory = s3_directory
@@ -2792,25 +2789,24 @@ class GeopysparkDataCube(DriverDataCube):
             XarrayIO.to_json_file(array=result, path=filename)
 
         elif format == "ZARR":
-            zarr_file = save_filename
-            if not zarr_file.endswith(".zarr"):
-                zarr_file = zarr_file + ".zarr"
-            if filename_prefix and filename_prefix.isDefined():
-                p = pathlib.Path(zarr_file)
-                ext = p.name[p.name.index(".") :]
-                zarr_file = str(p.parent / (filename_prefix.get() + ext))
-            zarr_options = get_jvm().org.openeo.geotrellis.zarr.ZarrOptions()
-            if self.metadata.has_band_dimension():
-                band_names = self.metadata.band_names
-                number_bands = len(band_names)
-                zarr_options.setBands(number_bands, band_names)
-            else:
-                zarr_options.setBands(1)
+            zarr_options = self._zarr_options(format_opts)
             if crop_extent is not None:
                 zarr_options.setCropBounds(crop_extent)
-
             to_zip = format_opts.to_zip or not batch_mode
-            if batch_mode:
+            upload_zip_to_s3 = (
+                to_zip
+                and save_filename.startswith("s3://")
+                and ConfigParams().is_kube_deploy
+                and not get_backend_config().fuse_mount_batchjob_s3_bucket
+            )
+            zarr_base = (
+                filename if (to_zip and save_filename.startswith("s3://") and not upload_zip_to_s3) else save_filename
+            )
+            zarr_file = self.zarr_path(zarr_base, filename_prefix.get() if filename_prefix.isDefined() else None)
+            if upload_zip_to_s3:
+                temp_dir = None
+                write_zarr_path = f"{zarr_file[:-5]}_tmp_{uuid.uuid4().hex}.zarr"
+            elif batch_mode:
                 temp_dir = None
                 write_zarr_path = zarr_file
             else:
@@ -2819,12 +2815,26 @@ class GeopysparkDataCube(DriverDataCube):
                 write_zarr_path = os.path.join(temp_dir, os.path.basename(zarr_file))
 
             set_temporal_extent(zarr_options)
+            if upload_zip_to_s3:
+                s3_client = format_options.get("s3_client")
+                try:
+                    java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
+                    items = job_items.items_from_java([java_item])
+                    href = zarr_file + ".zip"
+                    self._zip_and_upload_s3_zarr(write_zarr_path, href, s3_client=s3_client)
+                    for item in items.values():
+                        for asset in item["assets"].values():
+                            asset.update(href=href, type="application/zip")
+                finally:
+                    self._delete_s3_prefix(write_zarr_path, s3_client=s3_client)
+                return items
+
             java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
             items = job_items.items_from_java([java_item])
             if to_zip:
                 # TODO: move the zipping to openeo-geotrellis-extensions, so the item is final when it is returned.
                 shutil.make_archive(write_zarr_path, "zip", write_zarr_path)
-                zip_file = write_zarr_path+ ".zip"
+                zip_file = write_zarr_path + ".zip"
                 href = zarr_file + ".zip"
                 if temp_dir:
                     shutil.move(zip_file, href)
@@ -3075,6 +3085,128 @@ class GeopysparkDataCube(DriverDataCube):
                 spatial_rdd.srdd.rdd(), save_directory, tile_grid, max_compression, gtiff_options
             )
 
+    def _crop_bounds_and_extent(self, layer: TiledRasterLayer, strict_cropping: bool):
+        """
+        Bounds (in the CRS of the layer) to crop the output to, as a Python bounding box and as a geotrellis Extent;
+        both are None if the output should not be cropped.
+        """
+        if self.metadata.spatial_extent and strict_cropping:
+            bbox = self.metadata.spatial_extent
+            crs = bbox.get("crs") or "EPSG:4326"
+            if isinstance(crs, int):
+                crs = "EPSG:%d" % crs
+            crop_bounds = self._reproject_extent(
+                src_crs=CRS.from_user_input(crs),
+                dst_crs=layer.layer_metadata.crs,
+                xmin=bbox["west"],
+                ymin=bbox["south"],
+                xmax=bbox["east"],
+                ymax=bbox["north"],
+            )
+            crop_extent = get_jvm().geotrellis.vector.Extent(
+                float(crop_bounds.xmin), float(crop_bounds.ymin), float(crop_bounds.xmax), float(crop_bounds.ymax)
+            )
+            return crop_bounds, crop_extent
+        return None, None
+
+    @staticmethod
+    def zarr_path(save_filename: str, filename_prefix: Optional[str] = None) -> str:
+        zarr_file = save_filename
+        if not zarr_file.endswith(".zarr"):
+            zarr_file = zarr_file + ".zarr"
+        if filename_prefix is not None:
+            if zarr_file.startswith("s3://"):
+                prefix_dir, _, name = zarr_file.rpartition("/")
+                ext = name[name.index(".") :]
+                zarr_file = f"{prefix_dir}/{filename_prefix}{ext}"
+            else:
+                p = pathlib.Path(zarr_file)
+                ext = p.name[p.name.index(".") :]
+                zarr_file = str(p.parent / (filename_prefix + ext))
+        return zarr_file
+
+    def _zarr_options(self, format_opts: Optional[job_items.SaveResultFormatOptions] = None):
+        zarr_options = get_jvm().org.openeo.geotrellis.zarr.ZarrOptions()
+        if self.metadata.has_band_dimension():
+            band_names = self.metadata.band_names
+            number_bands = len(band_names)
+            zarr_options.setBands(number_bands, band_names)
+        else:
+            zarr_options.setBands(1)
+        if format_opts is not None:
+            if format_opts.shard_size:
+                zarr_options.setShardSize(format_opts.shard_size)
+            if format_opts.chunk_size:
+                zarr_options.setChunkSize(format_opts.chunk_size)
+        return zarr_options
+
+    @staticmethod
+    def zarr_assets(save_filename: str, zarr_file: str, *, to_zip: bool) -> Dict[str, StacAsset]:
+        if to_zip:
+            shutil.make_archive(zarr_file, "zip", zarr_file)
+            return {
+                str(os.path.basename(zarr_file + ".zip")): {
+                    "href": zarr_file + ".zip",
+                    "roles": ["data"],
+                    "type": "application/zip",
+                }
+            }
+        return {
+            str(save_filename): {
+                "href": zarr_file,
+                "roles": ["data"],
+                "type": "application/vnd+zarr",
+            }
+        }
+
+    @staticmethod
+    def _split_s3_uri(s3_uri: str) -> Tuple[str, str]:
+        without_scheme = s3_uri[len("s3://") :]
+        bucket, key = without_scheme.split("/", 1)
+        return bucket, key.lstrip("/")
+
+    @classmethod
+    def _zip_and_upload_s3_zarr(cls, staging_s3_uri: str, target_zip_s3_uri: str, *, s3_client=None) -> None:
+        from openeogeotrellis.integrations.s3_client import S3ClientBuilder
+
+        src_bucket, src_prefix = cls._split_s3_uri(staging_s3_uri)
+        dst_bucket, dst_key = cls._split_s3_uri(target_zip_s3_uri)
+        client = s3_client or S3ClientBuilder.from_bucket(src_bucket)
+        prefix = src_prefix.rstrip("/") + "/"
+
+        with tempfile.TemporaryDirectory(prefix="zarr_zip_") as tmp_dir:
+            local_zarr = os.path.join(tmp_dir, "store.zarr")
+            os.makedirs(local_zarr, exist_ok=True)
+            paginator = client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=src_bucket, Prefix=prefix):
+                for obj in page.get("Contents", []):
+                    key = obj["Key"]
+                    if key.endswith("/"):
+                        continue
+                    rel_path = key[len(prefix) :]
+                    local_file = os.path.join(local_zarr, rel_path)
+                    os.makedirs(os.path.dirname(local_file), exist_ok=True)
+                    client.download_file(src_bucket, key, local_file)
+            zip_file = shutil.make_archive(local_zarr, "zip", local_zarr)
+            upload_client = client if dst_bucket == src_bucket else S3ClientBuilder.from_bucket(dst_bucket)
+            upload_client.upload_file(zip_file, dst_bucket, dst_key)
+
+    @classmethod
+    def _delete_s3_prefix(cls, s3_uri: str, *, s3_client=None) -> None:
+        from openeogeotrellis.integrations.s3_client import S3ClientBuilder
+
+        try:
+            bucket, raw_prefix = cls._split_s3_uri(s3_uri)
+            client = s3_client or S3ClientBuilder.from_bucket(bucket)
+            prefix = raw_prefix.rstrip("/") + "/"
+            paginator = client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+                keys = [{"Key": obj["Key"]} for obj in page.get("Contents", [])]
+                for i in range(0, len(keys), 1000):
+                    client.delete_objects(Bucket=bucket, Delete={"Objects": keys[i : i + 1000]})
+        except Exception:
+            _log.warning(f"Failed to clean up temporary Zarr staging prefix {s3_uri}", exc_info=True)
+
     def _save_zarr_executors(self, layer: TiledRasterLayer, path, zarr_options):
         jvm = get_jvm()
         wrapped = self._wrap_with_band_names(layer.srdd.rdd())
@@ -3082,6 +3214,51 @@ class GeopysparkDataCube(DriverDataCube):
             return jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarr(wrapped, path, zarr_options)
         else:
             return jvm.org.openeo.geotrellis.zarr.ZarrWriter.saveZarrSpatial(wrapped, path, zarr_options)
+
+    def plan_shards(
+        self,
+        shard_size: int,
+        shard_size_x: Optional[int] = None,
+        *,
+        strict_cropping: bool = True,
+    ):
+        """
+        Divide the output of this cube in shards of ``shard_size`` (height) by ``shard_size_x`` (width) pixels,
+        see ``ShardPlanner.planShards``.
+        This does not compute any data. Raises a py4j error if the shard size is not a multiple of the tile size.
+        """
+        layer = self.get_max_level()
+        _, crop_extent = self._crop_bounds_and_extent(layer, strict_cropping)
+        planner = get_jvm().org.openeo.geotrellis.sharding.ShardPlanner
+        if shard_size_x is None or shard_size_x == shard_size:
+            return planner.planShards(layer.srdd.rdd().metadata(), crop_extent, shard_size)
+        return planner.planShards(layer.srdd.rdd().metadata(), crop_extent, shard_size, shard_size_x)
+
+    def save_zarr_shard(
+        self,
+        zarr_file: str,
+        plan,
+        shard,
+        *,
+        reference=None,
+        format_opts: Optional[job_items.SaveResultFormatOptions] = None,
+    ):
+        """
+        Compute and write one shard (see `plan_shards`) of the Zarr output at `zarr_file`.
+
+        :param reference: result of the first shard that contained data; None if this is that shard
+        :return: the `ZarrShardResult` (a `ShardResult`), which is empty if the shard has no data
+        """
+        layer = self.get_max_level()
+        zarr_options = self._zarr_options(format_opts)
+        zarr_options.setShard(plan, shard)
+        if reference is not None:
+            zarr_options.setReference(reference)
+        wrapped = self._wrap_with_band_names(layer.srdd.rdd())
+        writer = get_jvm().org.openeo.geotrellis.zarr.ZarrWriter
+        if layer.layer_type != gps.LayerType.SPATIAL:
+            return writer.saveZarrShard(wrapped, zarr_file, zarr_options)
+        return writer.saveZarrShardSpatial(wrapped, zarr_file, zarr_options)
 
     @callsite
     def ndvi(self, **kwargs) -> 'GeopysparkDataCube':
