@@ -948,9 +948,12 @@ class TestInstallPythonUdfDependencies:
         install_python_udf_dependencies(["mehh"], target=install_target, index=dummy_pypi)
         assert (install_target / "mehh.py").exists()
         assert "Successfully installed mehh-1.2.3" in caplog.text
-        records = [r for r in caplog.records if "Python UDF dependencies" in r.message or "pip output:" in r.message]
-        assert records
-        assert all(r.audience == "developer" for r in records)
+        timing_records = [r for r in caplog.records if "Installing Python UDF dependencies" in r.message]
+        pip_records = [r for r in caplog.records if "pip output:" in r.message]
+        assert timing_records and all(r.audience == "developer" for r in timing_records)
+        assert pip_records and all(r.audience == "user" for r in pip_records)
+        exit_record = next(r for r in caplog.records if "pip install exited with exit code" in r.message)
+        assert exit_record.audience == "user"
 
     @pytest.mark.parametrize("dependency", ["mehh==1.2.3", "mehh>=1.2.3"])
     def test_install_python_udf_dependencies_with_version(self, tmp_path, dummy_pypi, caplog, dependency):
@@ -973,17 +976,17 @@ class TestInstallPythonUdfDependencies:
         assert diagnostic.audience == "user"
 
     @pytest.mark.parametrize(
-        "message, expected_audience",
+        "message, expected_level",
         [
-            ("ERROR: Invalid requirement: 'bad!'", "user"),
-            ("ERROR: No matching distribution found for missing-package", "user"),
-            ("ERROR: Cannot install a and b because these package versions have conflicting dependencies.", "user"),
-            ("ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/", "user"),
-            ("ERROR: Could not install packages due to an OSError: Permission denied", "developer"),
-            ("WARNING: Retrying due to a connection timeout", "developer"),
+            ("ERROR: Invalid requirement: 'bad!'", logging.ERROR),
+            ("ERROR: No matching distribution found for missing-package", logging.ERROR),
+            ("ERROR: Cannot install a and b because these package versions have conflicting dependencies.", logging.ERROR),
+            ("ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/", logging.ERROR),
+            ("ERROR: Could not install packages due to an OSError: Permission denied", logging.ERROR),
+            ("WARNING: Retrying due to a connection timeout", logging.DEBUG),
         ],
     )
-    def test_pip_output_audience(self, tmp_path, monkeypatch, caplog, message, expected_audience):
+    def test_pip_output_audience(self, tmp_path, monkeypatch, caplog, message, expected_level):
         import io
         from unittest.mock import Mock
 
@@ -994,7 +997,8 @@ class TestInstallPythonUdfDependencies:
         with pytest.raises(UdfDependencyHandlingFailure):
             install_python_udf_dependencies(["package"], target=tmp_path)
         record = next(r for r in caplog.records if "pip output:" in r.message)
-        assert record.audience == expected_audience
+        assert record.audience == "user"
+        assert record.levelno == expected_level
 
     def test_invalid_udf_dependency_metadata_is_user_facing(self, caplog):
         udf = "# /// script\n# dependencies = [\n# ///\n"
