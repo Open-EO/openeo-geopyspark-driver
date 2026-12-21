@@ -52,12 +52,7 @@ an alternative approach was added:
   - include the cached directory in the Python path only for the duration of the UDF
 
 
-There is no cache eviction or size limit. Cached files remain until the local directory is
-cleaned up after the job. Spark-managed local directories are normally cleaned up with the
-application, subject to the deployment's storage lifecycle. The current working directory
-and system temporary directory fallbacks may persist after the job; operators must arrange
-post-job cleanup for those locations and enforce disk quotas where appropriate. A crash
-during extraction can also leave an incomplete staging directory for post-job cleanup.
+There is no cache eviction or size limit. Jobs are assumed to run inside containers, so all temp files are ephemeral and automatically cleaned up when the executor dies.
 
 Removing the path does not unload modules already in `sys.modules`; Python workers retain
 those modules, including native extensions, for their lifetime.
