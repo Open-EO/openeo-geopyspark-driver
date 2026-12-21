@@ -32,10 +32,6 @@ _dev_log = DeveloperLogger(_log)
 _user_log = UserFacingLogger(_log)
 
 
-class _UdfDependencyPath(str):
-    """Distinguish a context's sys.path entry from equal entries added elsewhere."""
-
-
 # Reusable constant to streamline discoverability and grep-ability of this folder name.
 UDF_PYTHON_DEPENDENCIES_FOLDER_NAME = "udf-py-deps.d"
 UDF_PYTHON_DEPENDENCIES_ARCHIVE_NAME = "udf-py-deps.zip"
@@ -404,12 +400,13 @@ def python_udf_dependency_context_from_archive(archive: Union[str, Path]):
     Temporarily add locally cached UDF dependencies to the Python path.
     """
     with cached_udf_dependencies(archive) as extra_deps:
-        path_entry = _UdfDependencyPath(extra_deps)
+        path_entry = str(extra_deps)
         sys.path.append(path_entry)
         try:
             yield extra_deps
         finally:
-            for index, item in enumerate(sys.path):
-                if item is path_entry:
+            # Remove the last equal entry, which is the one appended above.
+            for index in range(len(sys.path) - 1, -1, -1):
+                if sys.path[index] == path_entry:
                     del sys.path[index]
                     break

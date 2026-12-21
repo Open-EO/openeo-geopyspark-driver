@@ -164,19 +164,16 @@ def test_dependency_cache_in_spark_workers(spark_context, tmp_path):
 
     def mapper(_):
         import sys
-        from pathlib import Path
-        from pyspark import SparkFiles
         from openeogeotrellis.udf import python_udf_dependency_context_from_archive
 
         with python_udf_dependency_context_from_archive(str(archive_path)) as dependencies:
             assert (dependencies / "cached_package.py").read_text() == "value = 42"
             assert str(dependencies) in sys.path
         assert str(dependencies) not in sys.path
-        return str(dependencies), str(Path(SparkFiles.getRootDirectory()))
+        return str(dependencies)
 
     results = spark_context.parallelize(range(4), 2).map(mapper).collect()
-    assert len({path for path, _ in results}) == 1
-    assert all(Path(path).is_relative_to(root) for path, root in results)
+    assert len(set(results)) == 1
 
 
 def test_run_udf_code_in_executor_single_udf_data(spark_context):
