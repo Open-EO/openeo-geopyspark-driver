@@ -1651,7 +1651,13 @@ def test_run_job_omit_derived_from_link(
 
     assert metadata == dirty_equals.IsPartialDict(
         {
-            "assets": {"assets/asset01.tif": {"href": "assets/asset01.tif", "roles": ["data"]}},
+            "assets": {
+                "assets/asset01.tif": {
+                    "href": "assets/asset01.tif",
+                    "file:local_path": "assets/asset01.tif",
+                    "roles": ["data"],
+                }
+            },
             "links": expected_links,
         }
     )
