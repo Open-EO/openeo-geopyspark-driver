@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pyproj
 
@@ -41,6 +41,7 @@ def select_target_grid(
     target_bbox: BoundingBox,
     feature_flags: Dict[str, Any],
     load_params: Any,
+    shard_epsg: Optional[int] = None,
 ) -> TargetGrid:
     """
     Determine the output EPSG code and cell size, applying
@@ -51,6 +52,7 @@ def select_target_grid(
         observed_epsgs=observed_epsgs,
         source_band_names=source_band_names,
         target_bbox=target_bbox,
+        shard_epsg=shard_epsg,
     )
     cell_width, cell_height = _determine_cell_size(
         resolution_tracker=resolution_tracker,
@@ -66,6 +68,7 @@ def select_target_grid(
         target_epsg=target_epsg,
         target_bbox=target_bbox,
         load_params=load_params,
+        shard_epsg=shard_epsg,
     )
     return TargetGrid(epsg=target_epsg, cell_width=cell_width, cell_height=cell_height)
 
@@ -76,6 +79,7 @@ def _determine_target_epsg(
     observed_epsgs: Set[int],
     source_band_names,
     target_bbox: BoundingBox,
+    shard_epsg: Optional[int] = None,
 ) -> int:
     """
     Determine the target EPSG code for the output datacube.
@@ -86,15 +90,26 @@ def _determine_target_epsg(
     3. Single EPSG from observed (no resolution info)
     4. Multiple UTM EPSGs from observed → best UTM for bbox
     5. Fallback: best UTM for bbox (legacy behaviour, may be ill-defined)
+
+    When evaluating a shard of a multi-UTM output (`shard_epsg` is a UTM code),
+    UTM selections are pinned to `shard_epsg` so border shards in an adjacent
+    UTM zone stay on the planned output CRS.
     """
     unique_epsgs, _ = resolution_tracker.finest_for(keys=source_band_names)
+    pin_utm = shard_epsg is not None and is_utm_epsg_code(shard_epsg)
 
-    if len(unique_epsgs) == 1:
+    if unique_epsgs and all(is_utm_epsg_code(e) for e in unique_epsgs) and pin_utm:
+        target_epsg = shard_epsg
+        logger.info(f"{target_epsg=} pinned to shard UTM EPSG (from {unique_epsgs=})")
+    elif len(unique_epsgs) == 1:
         [target_epsg] = unique_epsgs
         logger.info(f"{target_epsg=} from {unique_epsgs=}")
     elif unique_epsgs and all(is_utm_epsg_code(e) for e in unique_epsgs):
         target_epsg = target_bbox.best_utm()
         logger.info(f"{target_epsg=} from {unique_epsgs=}")
+    elif not unique_epsgs and observed_epsgs and all(is_utm_epsg_code(e) for e in observed_epsgs) and pin_utm:
+        target_epsg = shard_epsg
+        logger.info(f"{target_epsg=} pinned to shard UTM EPSG (from {observed_epsgs=})")
     elif not unique_epsgs and len(observed_epsgs) == 1:
         # No resolution info available, but all assets agree on a single EPSG (e.g. from item-level proj:code)
         [target_epsg] = observed_epsgs
@@ -104,7 +119,7 @@ def _determine_target_epsg(
         logger.info(f"{target_epsg=} from {observed_epsgs=} (no resolution info available)")
     else:
         # TODO: picking UTM as target, while the source CRSes are not is probably not ideal.
-        target_epsg = target_bbox.best_utm()
+        target_epsg = shard_epsg if pin_utm else target_bbox.best_utm()
         logger.warning(f"{target_epsg=} from {unique_epsgs=} {observed_epsgs=}: legacy behavior, but possibly ill-defined")
 
     return target_epsg
@@ -179,6 +194,7 @@ def _apply_load_params_overrides(
     target_epsg: int,
     target_bbox: BoundingBox,
     load_params: Any,
+    shard_epsg: Optional[int] = None,
 ) -> Tuple[float, float, int]:
     """
     Apply target_resolution and target_crs overrides from load_params.
@@ -202,7 +218,7 @@ def _apply_load_params_overrides(
                 isinstance(load_params.target_crs, dict)
                 and load_params.target_crs.get("id", {}).get("code") == "Auto42001"
             ):
-                target_epsg = target_bbox.best_utm()
+                target_epsg = shard_epsg if shard_epsg is not None else target_bbox.best_utm()
             else:
                 target_epsg = pyproj.CRS.from_user_input(load_params.target_crs).to_epsg()
                 if target_epsg is None:

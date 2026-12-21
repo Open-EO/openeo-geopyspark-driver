@@ -19,6 +19,7 @@ without compromising stable operations.
   Tuners: `max_executors` and `memory` (small jobs without Python: `python-memory: disable`, `executor-memory: 1400m`, `executor-memoryOverhead: 600m` or more when hinted, e.g. `predict_onnx`).
 - Added new tools for more fine grained job options tuning: `ExecutorTuning` and `FirstApplicableTuner`. [#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104)
 - YARN batch jobs: `python-memory: disable` is no longer passed to spark-submit as a byte value.
+- `export_workspace` to object storage: stream objects instead of a server-side copy when the results bucket is in another region/endpoint.
 - Audience-based logging (`AudienceLoggingFilter`, `UserFacingLogger`, `DeveloperLogger`, `user_facing_log_context`, ...) now lives in `openeo_driver.util.logging` (openeo-python-driver [#577](https://github.com/Open-EO/openeo-python-driver/issues/577)); `openeogeotrellis.util.audience_logging` is removed and `openeo_driver.util.logging.get_logging_config` adds the audience filter itself.
 - `apply_neighborhood` with a UDF: support temporal window sizes such as `PT24H`, `P10D`, `P1M` or `P1Y` (e.g. one UDF call per UTC day or calendar month, always passing a `t` dimension),
   optionally with a temporal `overlap` that gives the UDF extra context. Supported for the `Python` and `Python-Jep` runtimes. [#1977](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1977)
@@ -32,6 +33,12 @@ without compromising stable operations.
 - `load_stac`: also infer Sentinel-2 reflectance offset mode from CDSE STAC URL variants like `stac.opensearch.dataspace.copernicus.eu` and `stac.old.dataspace.copernicus.eu`. ([#2118](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2118))
 - Layer catalog management: automatically convert "recent" temporal extents to half-open to avoid baking in the build time.
 - STAC API requests: send a service account access token (OIDC client credentials) to configured STAC API URLs (new backend config `stac_api_access_tokens`), e.g. for throttling purposes ([#2101](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2101))
+- `save_result` Zarr: support and advertise `shard_size` and `chunk_size` format options for Zarr v3 sharded output ([openeo-geotrellis-extensions#858](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/858)).
+- New experimental job option `sharding` (with `shard-parallelism`, reusing the `shard_size` format option of `save_result`):
+  a batch job with a single `save_result` to Zarr computes and writes the output in separate parts ("shards"),
+  each by its own Spark job, to limit the resources needed at the same time. Other jobs use the normal processing.
+  See [docs/job_options.md](docs/job_options.md). [#2009](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2009), part of [#1842](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1842)
+- `load_collection`: avoid a redundant shuffle before temporal reductions and time-series processing by partitioning spatially upfront when loading per product ([openeo-geotrellis-extensions#1081](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1081)).
 - Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs). ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 
 

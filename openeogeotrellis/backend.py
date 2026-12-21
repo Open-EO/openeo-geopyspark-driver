@@ -712,6 +712,35 @@ Example usage:
                             "description": "Specifies the filename prefix of the Zarr output.",
                             "default": None,
                         },
+                        "shard_size": {
+                            "type": ["object", "null"],
+                            "description": (
+                                "Zarr v3 shard dimensions as a mapping of dimension names (`t`, `x`, `y`) to positive "
+                                "integers (each must be a multiple of the corresponding `chunk_size`). "
+                                'Defaults to `{"t": 1, "x": 4096, "y": 4096}` (clamped to the array size).'
+                            ),
+                            "default": {"t": 1, "x": 4096, "y": 4096},
+                            "properties": {
+                                "t": {"type": "integer", "minimum": 1},
+                                "x": {"type": "integer", "minimum": 1},
+                                "y": {"type": "integer", "minimum": 1},
+                            },
+                            "additionalProperties": False,
+                        },
+                        "chunk_size": {
+                            "type": ["object", "null"],
+                            "description": (
+                                "Zarr v3 inner chunk dimensions as a mapping of dimension names (`t`, `x`, `y`) to "
+                                "positive integers. Defaults to `t=1` and the cube's tile size (typically `256x256`)."
+                            ),
+                            "default": None,
+                            "properties": {
+                                "t": {"type": "integer", "minimum": 1},
+                                "x": {"type": "integer", "minimum": 1},
+                                "y": {"type": "integer", "minimum": 1},
+                            },
+                            "additionalProperties": False,
+                        },
                     },
                 },
             }
