@@ -9,7 +9,6 @@ parsed ``format_options``.
 import json
 import os
 import pathlib
-import uuid
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional
 
@@ -198,9 +197,10 @@ def items_from_java(java_items: Iterable) -> Dict[str, dict]:
     return {item["id"]: item for item in items}
 
 
-def single_asset_item(*, asset_key: str, asset: dict, item_extra: Optional[dict] = None) -> Dict[str, dict]:
-    """Build the single-uuid-item, single-asset shape used by stitched batch NetCDF and the fallback format."""
-    item_id = str(uuid.uuid4())
+def single_asset_item(
+    *, item_id: str, asset_key: str, asset: dict, item_extra: Optional[dict] = None
+) -> Dict[str, dict]:
+    """Build the single-item, single-asset shape used by stitched batch NetCDF and the fallback format."""
     item = {"id": item_id, "assets": {asset_key: asset}}
     if item_extra:
         item.update(item_extra)

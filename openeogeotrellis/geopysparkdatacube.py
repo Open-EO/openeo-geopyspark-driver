@@ -2776,7 +2776,13 @@ class GeopysparkDataCube(DriverDataCube):
                         if bands is not None:
                             asset["bands"] = bands
 
-                        return job_items.single_asset_item(asset_key="openEO", asset=asset)
+                        return job_items.single_asset_item(
+                            item_id=(
+                                filename_prefix.get() if filename_prefix.isDefined() else pathlib.Path(filename).name
+                            ),
+                            asset_key="openEO",
+                            asset=asset,
+                        )
 
         elif format == "JSON":
             # saving to json, this is potentially big in memory
@@ -2819,12 +2825,16 @@ class GeopysparkDataCube(DriverDataCube):
                 s3_client = format_options.get("s3_client")
                 try:
                     java_item = self._save_zarr_executors(max_level, write_zarr_path, zarr_options)
-                    items = job_items.items_from_java([java_item])
+                    item = json.loads(java_item.toJson())
+                    # the item ID was derived from the temporary path
+                    item["id"] = (
+                        filename_prefix.get() if filename_prefix.isDefined() else pathlib.PurePosixPath(zarr_file).name
+                    )
+                    items = {item["id"]: item}
                     href = zarr_file + ".zip"
                     self._zip_and_upload_s3_zarr(write_zarr_path, href, s3_client=s3_client)
-                    for item in items.values():
-                        for asset in item["assets"].values():
-                            asset.update(href=href, type="application/zip")
+                    for asset in item["assets"].values():
+                        asset.update(href=href, type="application/zip")
                 finally:
                     self._delete_s3_prefix(write_zarr_path, s3_client=s3_client)
                 return items
@@ -2858,6 +2868,7 @@ class GeopysparkDataCube(DriverDataCube):
         # Unsupported formats are rejected eagerly in SaveResultFormatOptions.parse().
 
         return job_items.single_asset_item(
+            item_id=filename_prefix.get() if filename_prefix.isDefined() else pathlib.Path(filename).name,
             asset_key="openEO",
             asset={"href": filename, "roles": ["data"]},
             item_extra={"properties": {"datetime": None}, "geometry": None, "bbox": None},

@@ -12,7 +12,7 @@ import tempfile
 import uuid
 from copy import deepcopy
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from openeo_driver.backend import BatchJobs
@@ -36,6 +36,19 @@ from .wrapping import wrap_evaluation_result
 logger = logging.getLogger(__name__)
 
 DETAILED_METRICS_FILENAME = "detailed-metrics.json"
+
+
+def _assets_only_item_id(assets: Dict[str, dict]) -> str:
+    file_names = [PurePosixPath(str(asset["href"])).name for asset in assets.values()]
+    if len(file_names) == 1:
+        return file_names[0]
+
+    # multi-file output (e.g. an unzipped shapefile) shares the part before the first "."
+    stems = {file_name.split(".", 1)[0] for file_name in file_names}
+    if len(stems) == 1:
+        return stems.pop()
+
+    return str(uuid.uuid4())
 
 
 def finalize_job(
@@ -150,7 +163,7 @@ def finalize_job(
                 logger.warning(f"save_result: got an 'assets' object instead of items for {result_arg}")
                 # TODO: this is here to avoid having to sync changes with openeo-python-driver
                 # it can and should be removed as soon as we have introduced returning items in all SaveResult subclasses
-                item_id = str(uuid.uuid4())
+                item_id = _assets_only_item_id(written_items)
                 written_items = {item_id: {"id": item_id, "assets": written_items}}
 
             # openeo-python-driver requires every asset to specify its path relative to the job directory

@@ -277,7 +277,38 @@ def test_stac11_mode(tmp_path):
     metadata = _read_metadata(metadata_file)
     assert len(metadata["items"]) == 1
     item = metadata["items"][0]
+    assert item["id"] == "result.json"
     assert list(item["assets"].keys()) == ["result.json"]
+
+
+@pytest.mark.parametrize(
+    ["file_names", "expected_item_id"],
+    [
+        (["timeseries.csv"], "timeseries.csv"),
+        (["randomforest.model.tar.gz"], "randomforest.model.tar.gz"),
+        (["vectorcube.shp", "vectorcube.shx", "vectorcube.dbf", "vectorcube.prj"], "vectorcube"),
+    ],
+)
+def test_stac11_mode_assets_only_item_id(tmp_path, file_names, expected_item_id):
+    job_dir, output_file, metadata_file = _job_paths(tmp_path)
+
+    assets = {name: {"href": str(job_dir / name), "roles": ["data"]} for name in file_names}
+
+    finalize_job(
+        _AssetsResult(assets),
+        tracer=DryRunDataTracer(),
+        process_graph={"nop": {"process_id": "discard_result", "arguments": {}, "result": True}},
+        job_specification={"process_graph": {}},
+        job_dir=job_dir,
+        output_file=output_file,
+        metadata_file=metadata_file,
+        settings=_settings(stac11_mode=True, detailed_asset_metadata=False),
+        hooks=_RecordingHooks(),
+        workspace_repository=None,
+    )
+
+    metadata = _read_metadata(metadata_file)
+    assert [item["id"] for item in metadata["items"]] == [expected_item_id]
 
 
 class _AssetsResult(SaveResult):
