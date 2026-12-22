@@ -567,9 +567,9 @@ def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
 def test_apply_neighborhood_udf_p1d_legacy_3d_with_deprecation_warning(runtime, caplog):
     cube = _cube_with_instants(
         [
-            datetime.datetime(2017, 9, 25, 6, 0),
-            datetime.datetime(2017, 9, 25, 18, 0),
-            datetime.datetime(2017, 9, 26, 11, 0),
+            datetime.datetime(2017, 9, 25, 23, 0),
+            datetime.datetime(2017, 9, 26, 1, 0),
+            datetime.datetime(2017, 9, 27, 11, 0),
         ]
     )
     with caplog.at_level("WARNING"):
@@ -580,15 +580,118 @@ def test_apply_neighborhood_udf_p1d_legacy_3d_with_deprecation_warning(runtime, 
             context={},
             env=EvalEnv(),
         )
-    # Legacy "P1D" without overlap processes every observation individually as 3D (no "t" dimension)
+    # Legacy "P1D" without overlap processes daily observations individually as 3D (no "t" dimension)
     assert _values_by_instant(result) == {
-        datetime.datetime(2017, 9, 25, 6, 0): {0},
-        datetime.datetime(2017, 9, 25, 18, 0): {0},
-        datetime.datetime(2017, 9, 26, 11, 0): {0},
+        datetime.datetime(2017, 9, 25, 23, 0): {0},
+        datetime.datetime(2017, 9, 26, 1, 0): {0},
+        datetime.datetime(2017, 9, 27, 11, 0): {0},
     }
-    warning_records = [r for r in caplog.records if "temporal size 'P1D'" in r.message and "PT24H" in r.message]
+    warning_records = [
+        r
+        for r in caplog.records
+        if r.levelname == "WARNING" and "temporal size 'P1D'" in r.message and "PT24H" in r.message
+    ]
     assert len(warning_records) == 1
     assert warning_records[0].audience == "user"
+
+
+@pytest.mark.parametrize("runtime", ["Python", "Python-Jep"])
+def test_apply_neighborhood_udf_p1d_sub_daily_raises_error(runtime, caplog):
+    cube = _cube_with_instants(
+        [
+            datetime.datetime(2017, 9, 25, 6, 0),
+            datetime.datetime(2017, 9, 25, 18, 0),
+            datetime.datetime(2017, 9, 26, 11, 0),
+        ]
+    )
+    with caplog.at_level("WARNING"):
+        with pytest.raises(ProcessParameterInvalidException, match="temporal size 'P1D'.*2017-09-25.*PT24H"):
+            cube.apply_neighborhood(
+                process=_udf_callback(UDF_COUNT_TIME_STEPS, runtime=runtime),
+                size=_temporal_size("P1D"),
+                overlap=[],
+                context={},
+                env=EvalEnv(),
+            )
+    error_records = [
+        r
+        for r in caplog.records
+        if r.levelname == "ERROR"
+        and "temporal size 'P1D'" in r.message
+        and "2017-09-25" in r.message
+        and "PT24H" in r.message
+    ]
+    assert len(error_records) == 1
+    assert error_records[0].audience == "user"
+    assert not [r for r in caplog.records if r.levelname == "WARNING" and "deprecated" in r.message]
+
+
+def test_apply_neighborhood_udf_p1d_with_overlap_sub_daily():
+    cube = _cube_with_instants(
+        [
+            datetime.datetime(2017, 9, 25, 6, 0),
+            datetime.datetime(2017, 9, 25, 18, 0),
+            datetime.datetime(2017, 9, 26, 11, 0),
+        ]
+    )
+    # With non-zero temporal overlap, "P1D" uses the 4D temporal-window path rather than the legacy 3D path.
+    result = cube.apply_neighborhood(
+        process=_udf_callback(UDF_COUNT_TIME_STEPS, runtime="Python"),
+        size=_temporal_size("P1D"),
+        overlap=_temporal_overlap("P1D"),
+        context={},
+        env=EvalEnv(),
+    )
+    assert _values_by_instant(result) == {
+        datetime.datetime(2017, 9, 25, 6, 0): {3},
+        datetime.datetime(2017, 9, 25, 18, 0): {3},
+        datetime.datetime(2017, 9, 26, 11, 0): {3},
+    }
+
+
+def test_apply_neighborhood_udf_p1d_sparse_partitioner_fast_path(monkeypatch):
+    from unittest import mock
+
+    from openeogeotrellis.utils import get_jvm
+
+    jvm = get_jvm()
+    cube = _cube_with_instants(
+        [
+            datetime.datetime(2017, 9, 25, 6, 0),
+            datetime.datetime(2017, 9, 25, 18, 0),
+        ]
+    )
+    # Attach a SparseSpaceTimePartitioner with theKeys on the cube's RDD.
+    layer = cube.pyramid.levels[0]
+    srdd = layer.srdd
+    keys_java = [
+        jvm.geotrellis.layer.SpaceTimeKey(
+            0, 0, int(datetime.datetime(2017, 9, 25, 6, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        ),
+        jvm.geotrellis.layer.SpaceTimeKey(
+            0, 0, int(datetime.datetime(2017, 9, 25, 18, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        ),
+    ]
+    fake_index = mock.MagicMock()
+    fake_index.getClass.return_value.getSimpleName.return_value = "SparseSpaceTimePartitioner"
+    fake_index.theKeys.return_value.isDefined.return_value = True
+    fake_index.theKeys.return_value.get.return_value = keys_java
+    fake_partitioner = mock.MagicMock()
+    fake_partitioner.getClass.return_value.getSimpleName.return_value = "SpacePartitioner"
+    fake_partitioner.index.return_value = fake_index
+    fake_partitioner_opt = mock.MagicMock()
+    fake_partitioner_opt.isDefined.return_value = True
+    fake_partitioner_opt.get.return_value = fake_partitioner
+
+    fake_rdd = mock.MagicMock()
+    fake_rdd.partitioner.return_value = fake_partitioner_opt
+    monkeypatch.setattr(srdd, "rdd", lambda: fake_rdd)
+    monkeypatch.setattr(layer, "collect_keys", mock.MagicMock(side_effect=AssertionError("should not collect_keys")))
+
+    assert cube._find_day_with_multiple_samples() == (
+        datetime.date(2017, 9, 25),
+        (datetime.datetime(2017, 9, 25, 6, 0), datetime.datetime(2017, 9, 25, 18, 0)),
+    )
 
 
 def test_apply_neighborhood_udf_p1d_daily_attrs_t(imagecollection_with_two_bands_and_three_dates):

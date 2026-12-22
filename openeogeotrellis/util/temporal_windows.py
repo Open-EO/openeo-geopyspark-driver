@@ -7,7 +7,7 @@ All datetimes are expected to be naive UTC (like `SpaceTimeKey.instant` in geopy
 
 import datetime
 import re
-from typing import List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 from dateutil.relativedelta import relativedelta
 
@@ -47,6 +47,32 @@ def parse_iso8601_duration(duration: str, allow_zero: bool = False) -> relatived
     if not delta and not allow_zero:
         raise ValueError(f"duration must be positive, but got {duration!r}")
     return delta
+
+
+def find_day_with_multiple_instants(
+    instants: Iterable[Union[datetime.datetime, int]],
+) -> Optional[Tuple[datetime.date, Tuple[datetime.datetime, datetime.datetime]]]:
+    """
+    Check if any UTC calendar day has more than one distinct instant.
+
+    Accepts naive UTC or timezone-aware `datetime.datetime` objects, or epoch millisecond `int`s
+    (as on JVM `SpaceTimeKey.instant()`).
+    Returns `(utc_date, (first_instant, second_instant))` (naive UTC, sorted) for the first
+    UTC day found with more than one distinct instant, or `None` if every UTC day has at most one.
+    """
+    seen_per_day: Dict[datetime.date, datetime.datetime] = {}
+    for instant in instants:
+        if isinstance(instant, datetime.datetime):
+            dt = instant.astimezone(datetime.timezone.utc).replace(tzinfo=None) if instant.tzinfo else instant
+        else:
+            dt = datetime.datetime.fromtimestamp(int(instant) / 1000, tz=datetime.timezone.utc).replace(tzinfo=None)
+        day = dt.date()
+        prev = seen_per_day.get(day)
+        if prev is None:
+            seen_per_day[day] = dt
+        elif prev != dt:
+            return day, (prev, dt) if prev < dt else (dt, prev)
+    return None
 
 
 def window_anchor(start: datetime.datetime, size: relativedelta) -> datetime.datetime:
