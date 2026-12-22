@@ -41,6 +41,7 @@ from openeo.metadata import BandDimension, Dimension, SpatialDimension, Temporal
 from openeo.util import TimingLogger, deep_get, dict_no_none, repr_truncate, rfc3339, str_truncate, Rfc3339
 from openeo.utils.version import ComparableVersion
 from openeo_driver import backend
+from openeo_driver.backend import BatchJobs
 from openeo_driver.backend import (
     BatchJobMetadata,
     ErrorSummary,
@@ -127,6 +128,7 @@ from openeogeotrellis.integrations.kubernetes import (
 from openeogeotrellis.integrations.s3proxy.asset_urls import PresignedS3AssetUrls
 from openeogeotrellis.integrations.s3proxy.exceptions import ProxyException, S3ProxyUnsupportedBucketType
 from openeogeotrellis.integrations.s3proxy.s3_shared_context import presign_s3_urls_for_internal_usage
+from openeogeotrellis.integrations.stac_auth import stac_api_auth_state
 from openeogeotrellis.integrations.job_storage import get_job_storage, get_results_metadata_key, JobStorage
 from openeogeotrellis.integrations.stac import ResilientStacIO
 from openeogeotrellis.integrations.traefik import Traefik
@@ -175,7 +177,7 @@ from openeogeotrellis.user_defined_process_repository import (
     InMemoryUserDefinedProcessRepository,
     ZooKeeperUserDefinedProcessRepository,
 )
-from openeogeotrellis.job_results.util import BadlyHashable
+from openeogeotrellis.job_results.util import BadlyHashable, relative_asset_path
 from openeo_driver.util.logging import AUDIENCE_DEVELOPER, AUDIENCE_USER, DeveloperLogger
 from openeogeotrellis.util.byteunit import byte_string_as
 from openeogeotrellis.utils import (
@@ -709,7 +711,42 @@ Example usage:
                     "title":"Zarr",
                     "description": "chunked, compressed, N-dimensional arrays, designed for parallel computing (experimental)",
                     "gis_data_types": ["raster"],
-                    "parameters":{},
+                    "parameters": {
+                        "filename_prefix": {
+                            "type": "string",
+                            "description": "Specifies the filename prefix of the Zarr output.",
+                            "default": None,
+                        },
+                        "shard_size": {
+                            "type": ["object", "null"],
+                            "description": (
+                                "Zarr v3 shard dimensions as a mapping of dimension names (`t`, `x`, `y`) to positive "
+                                "integers (each must be a multiple of the corresponding `chunk_size`). "
+                                'Defaults to `{"t": 1, "x": 4096, "y": 4096}` (clamped to the array size).'
+                            ),
+                            "default": {"t": 1, "x": 4096, "y": 4096},
+                            "properties": {
+                                "t": {"type": "integer", "minimum": 1},
+                                "x": {"type": "integer", "minimum": 1},
+                                "y": {"type": "integer", "minimum": 1},
+                            },
+                            "additionalProperties": False,
+                        },
+                        "chunk_size": {
+                            "type": ["object", "null"],
+                            "description": (
+                                "Zarr v3 inner chunk dimensions as a mapping of dimension names (`t`, `x`, `y`) to "
+                                "positive integers. Defaults to `t=1` and the cube's tile size (typically `256x256`)."
+                            ),
+                            "default": None,
+                            "properties": {
+                                "t": {"type": "integer", "minimum": 1},
+                                "x": {"type": "integer", "minimum": 1},
+                                "y": {"type": "integer", "minimum": 1},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
                 },
             }
         }
@@ -2236,6 +2273,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 mount_tmp=mount_tmp,
                 use_pvc=use_pvc,
                 access_token=user.internal_auth_data["access_token"],
+                stac_api_access_tokens_snapshot=stac_api_auth_state.build_batch_job_access_tokens_snapshot(),
                 fuse_mount_batchjob_s3_bucket=get_backend_config().fuse_mount_batchjob_s3_bucket,
                 shared_results_pvc=get_backend_config().shared_results_pvc,
                 UDF_PYTHON_DEPENDENCIES_FOLDER_NAME=UDF_PYTHON_DEPENDENCIES_FOLDER_NAME,
@@ -2558,6 +2596,8 @@ class GpsBatchJobs(backend.BatchJobs):
         deadline = time.monotonic() + timeout
 
         def estimate_input_pixel(env, source_constraints, stop_above=None):
+            if config.job_option_tuning_input_pixel_estimation == "legacy":
+                return GpsProcessing().calculate_estimated_input_pixel(env, source_constraints, strict=True)
             # The STAC requests also respect the overall deadline, so that a timed out thread ends soon as well.
             # `stop_above` (early out) is not needed: the estimate per `load_collection` is cheap apart from STAC.
             return GpsProcessing().estimate_input_pixel_for_tuning(
@@ -2712,6 +2752,7 @@ class GpsBatchJobs(backend.BatchJobs):
                     # TODO: give meaningful filename and extension
                     "asset": True,
                     "output_dir": str(job_dir),
+                    BatchJobs.ASSET_LOCAL_PATH: "out",
                     "type": media_type,
                     "bands": bands,
                     "nodata": nodata
@@ -2721,6 +2762,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 results_dict['profile_dumps.tar.gz'] = {
                     "asset": True,
                     "output_dir": str(job_dir),
+                    BatchJobs.ASSET_LOCAL_PATH: "profile_dumps.tar.gz",
                     "type": "application/gzip"
                 }
 
@@ -2729,19 +2771,21 @@ class GpsBatchJobs(backend.BatchJobs):
                     results_dict[file_name] = {
                         "asset": True,
                         "output_dir": str(job_dir),
+                        BatchJobs.ASSET_LOCAL_PATH: file_name,
                         "type": "application/json"
                     }
                 elif file_name.endswith("_MULTIBAND.tif"):
                     results_dict[file_name] = {
                         "asset": True,
                         "output_dir": str(job_dir),
+                        BatchJobs.ASSET_LOCAL_PATH: file_name,
                         "type": "image/tiff; application=geotiff"
                     }
 
         #TODO: this is a more generic approach, we should be able to avoid and reduce the guesswork being done above
         #Batch jobs should construct the full metadata, which can be passed on, and only augmented if needed
-        for title, asset in out_assets.items():
-            if title not in results_dict:
+        for asset_key, asset in out_assets.items():
+            if asset_key not in results_dict:
                 asset['asset'] = True
 
                 # When we have retrieved the job metadata from S3 then output_dir will already be filled in,
@@ -2751,7 +2795,13 @@ class GpsBatchJobs(backend.BatchJobs):
 
                 if "bands" in asset:
                     asset["bands"] = [Band.from_dict(b) for b in asset["bands"]]
-                results_dict[title] = asset
+
+                asset.setdefault(
+                    # older jobs don't specify "file:local_path" explicitly
+                    BatchJobs.ASSET_LOCAL_PATH,
+                    relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir),
+                )
+                results_dict[asset_key] = asset
 
         return results_dict
 
@@ -2763,6 +2813,12 @@ class GpsBatchJobs(backend.BatchJobs):
             for asset in item["assets"].values():
                 if "output_dir" not in asset and not asset["href"].startswith("s3://"):
                     asset["output_dir"] = str(job_dir)
+
+                asset.setdefault(
+                    # older jobs don't specify "file:local_path" explicitly
+                    BatchJobs.ASSET_LOCAL_PATH,
+                    relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir),
+                )
         return {item["id"]: item for item in items}
 
 

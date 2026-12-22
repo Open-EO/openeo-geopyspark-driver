@@ -110,7 +110,7 @@ tmp/
 tmp*
 
 # runtime jars
-jars/
+jars
 /.project
 /.pydevproject
 

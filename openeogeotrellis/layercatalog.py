@@ -45,6 +45,7 @@ from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, GeopysparkCubeMetadata
 from openeogeotrellis.geopysparkcubemetadata import clean_number_pair
 from openeogeotrellis.load_stac import load_stac
+from openeogeotrellis.util.projection import is_utm_epsg_code
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor
 from openeo_driver.util.logging import DeveloperLogger
 from openeogeotrellis.utils import (
@@ -80,6 +81,7 @@ WHITELIST = [
     EVAL_ENV_KEY.JOB_DIR,
     # TODO: this linking/allow-listing of job options and eval env keys feels quite cumbersome
     EVAL_ENV_KEY.STAC_API_FILTER_BY_GEOMETRY,
+    EVAL_ENV_KEY.SHARD,
 ]
 LARGE_LAYER_THRESHOLD_IN_PIXELS = pow(10, 11)
 LARGE_LAYER_THRESHOLD_IN_PIXELS_SENTINELHUB = pow(10, 10)
@@ -125,6 +127,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                         "Found some issues in the process graph. Disable this check with 'job_options.do_extent_check'. Issues: "
                         + " ".join(issues)
                     )
+
+        if shard := env.get(EVAL_ENV_KEY.SHARD):
+            load_params = shard.restrict_load_params(load_params)
 
         return self._load_collection_cached(
             collection_id, load_params, WhiteListEvalEnv(env, WHITELIST), pg_node_id=pg_node_id
@@ -261,8 +266,14 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                 jvm, geometries, crs=srs, buffer_points=True
             )
 
+        shard = env.get(EVAL_ENV_KEY.SHARD)
+        shard_epsg = shard.epsg if shard is not None else None
+
         if native_crs == 'UTM':
-            target_epsg_code = auto_utm_epsg_for_geometry(box(west, south, east, north), srs)
+            if shard_epsg is not None and is_utm_epsg_code(shard_epsg):
+                target_epsg_code = shard_epsg
+            else:
+                target_epsg_code = auto_utm_epsg_for_geometry(box(west, south, east, north), srs)
         else:
             target_epsg_code = int(native_crs.split(":")[-1])
 
@@ -278,7 +289,11 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                 if isinstance(load_params.target_crs,int):
                     target_epsg_code = load_params.target_crs
                 elif isinstance(load_params.target_crs,dict) and load_params.target_crs.get("id",{}).get("code") == 'Auto42001':
-                    target_epsg_code = auto_utm_epsg_for_geometry(box(west, south, east, north), srs)
+                    target_epsg_code = (
+                        shard_epsg
+                        if shard_epsg is not None
+                        else auto_utm_epsg_for_geometry(box(west, south, east, north), srs)
+                    )
                 else:
                     target_epsg_code = pyproj.CRS.from_user_input(load_params.target_crs).to_epsg()
 
@@ -392,6 +407,11 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
         def create_pyramid(factory):
             try:
                 if single_level:
+                    if shard is not None and shard.metadata_only:
+                        logger.debug("create_pyramid: calling PyramidFactory.empty_datacube_seq for shard planning")
+                        return factory.empty_datacube_seq(
+                            projected_polygons_native_crs, from_date, to_date, datacubeParams
+                        )
                     # TODO EP-3561 UTM is not always the native projection of a layer (PROBA-V), need to determine optimal projection
                     return factory.datacube_seq(
                         projected_polygons_native_crs, from_date, to_date,

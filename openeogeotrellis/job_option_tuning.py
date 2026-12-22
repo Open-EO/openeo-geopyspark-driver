@@ -62,7 +62,11 @@ class JobProfile:
         """
         if "estimated_input_pixel" in self.__dict__:
             return self.estimated_input_pixel
-        return self._estimate_input_pixel(*self._dry_run(), stop_above=stop_above)
+        estimate = self._estimate_input_pixel(*self._dry_run(), stop_above=stop_above)
+        if estimate is None or estimate <= stop_above:
+            # Not stopped early: this is the full estimate, so cache it for other tuners
+            self.__dict__["estimated_input_pixel"] = estimate
+        return estimate
 
     @cached_property
     def collection_ids(self) -> List[str]:

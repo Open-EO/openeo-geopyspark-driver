@@ -12,6 +12,7 @@ import pystac
 import pystac.stac_io
 import requests
 from openeogeotrellis.integrations.s3_client import S3ClientBuilder
+from openeogeotrellis.integrations.stac_auth import stac_api_auth_state
 from pystac.stac_io import DefaultStacIO
 from pystac_client.stac_api_io import StacApiIO
 
@@ -183,10 +184,13 @@ class ResilientStacIO(DefaultStacIO):
     def __init__(
         self,
         session: Optional[requests.Session] = None,
-     ):
+    ):
         super().__init__()
         self._session = session or requests.Session()
+        # TODO: we possibly manipulate (hooks, auth) a session that we don't own. Only do it if we created it?
         self._session.hooks["response"].append(_log_stac_response)
+        if self._session.auth is None and (stac_api_auth := stac_api_auth_state.build_requests_auth_handler()):
+            self._session.auth = stac_api_auth
 
     def read_text_from_href(self, href: str) -> str:
         """Reads file as a UTF-8 string, with retry and timeout support.
@@ -227,6 +231,8 @@ class LoggingStacApiIO(StacApiIO):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.session.hooks["response"].append(_log_stac_response)
+        if self.session.auth is None and (stac_api_auth := stac_api_auth_state.build_requests_auth_handler()):
+            self.session.auth = stac_api_auth
 
     def read_text_from_href(self, href: str) -> str:
         cached = _stac_response_cache.get(href)
