@@ -2778,7 +2778,7 @@ class GeopysparkDataCube(DriverDataCube):
 
                         return job_items.single_asset_item(
                             item_id=(
-                                filename_prefix.get() if filename_prefix.isDefined() else pathlib.Path(filename).name
+                                filename_prefix.get() if filename_prefix.isDefined() else pathlib.Path(filename).stem
                             ),
                             asset_key="openEO",
                             asset=asset,
@@ -2828,7 +2828,7 @@ class GeopysparkDataCube(DriverDataCube):
                     item = json.loads(java_item.toJson())
                     # the item ID was derived from the temporary path
                     item["id"] = (
-                        filename_prefix.get() if filename_prefix.isDefined() else pathlib.PurePosixPath(zarr_file).name
+                        filename_prefix.get() if filename_prefix.isDefined() else pathlib.PurePosixPath(zarr_file).stem
                     )
                     items = {item["id"]: item}
                     href = zarr_file + ".zip"

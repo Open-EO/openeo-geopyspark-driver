@@ -328,11 +328,8 @@ class TestDownload:
         else:
             raise ValueError(format_arg)
 
-        expected_filenames = [f"{filename_prefix or 'openEO'}_{i}{expected_extension}" for i in range(5)]
-        # with a filename prefix, the item ID is constructed from it; otherwise, it is the file name
-        expected_item_ids = [
-            f"{filename_prefix}_{i}" if filename_prefix else filename for i, filename in enumerate(expected_filenames)
-        ]
+        expected_item_ids = [f"{filename_prefix or 'openEO'}_{i}" for i in range(5)]
+        expected_filenames = [f"{item_id}{expected_extension}" for item_id in expected_item_ids]
 
         if space_type == "spacetime":
             temporal_range = {"start_datetime": "2017-09-25T11:37:00Z", "end_datetime": "2017-10-25T11:37:00Z"}
@@ -482,7 +479,7 @@ class TestDownload:
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
         file_path = str(tmp_path / "res.zarr")
         items = imagecollection.write_assets(file_path, format="ZARR", format_options={"to_zip": to_zip, "batch_mode": True})
-        item_id = "res.zarr"
+        item_id = "res"
         assert items == {
             item_id: {
                 "type": "Feature",
@@ -628,7 +625,7 @@ class TestDownload:
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
         file_path = str(tmp_path / "res.png")
         items = imagecollection.write_assets(file_path, format="PNG")
-        item_id = "res.png"
+        item_id = "res"
         assert items == {
             item_id: {
                 "type": "Feature",
@@ -712,7 +709,7 @@ class TestDownload:
                 "statistics": {"valid_percent": 100.0, "mean": 2.0, "maximum": 2.0, "stddev": 0.0, "minimum": 2.0},
             },
         ]
-        item_id = "res.nc"
+        item_id = "res"
         assert items == {
             item_id: {
                 "type": "Feature",
