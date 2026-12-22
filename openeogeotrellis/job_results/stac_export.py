@@ -101,6 +101,11 @@ def write_exported_stac_collection(
     return item_files + [collection_file]
 
 
+def exported_item_id(job_id: str, item_id: str) -> str:
+    # item IDs are only unique within a job; keep them unique across jobs that export to the same target
+    return f"{job_id}_{item_id}"
+
+
 def write_exported_stac_collection_from_item(
     job_dir: Path,
     result_metadata: dict,
@@ -187,7 +192,7 @@ def write_exported_stac_collection_from_item(
         stac_item = {
             "type": "Feature",
             "stac_version": "1.1.0",
-            "id": item["id"],
+            "id": exported_item_id(job_id, item["id"]),
             "geometry": item.get("geometry"),
             "bbox": item.get("bbox"),
             "properties": dict_no_none(properties),
@@ -202,7 +207,7 @@ def write_exported_stac_collection_from_item(
             ),
             "assets": assets,
         }
-        item_file = get_abs_path_of_asset(Path(f"{item['id']}.json"), job_dir)
+        item_file = get_abs_path_of_asset(Path(f"{exported_item_id(job_id, item['id'])}.json"), job_dir)
         item_file.parent.mkdir(parents=True, exist_ok=True)
         with open(item_file, "wt") as fi:
             json.dump(stac_item, fi, allow_nan=False)
