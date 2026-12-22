@@ -36,7 +36,7 @@ class JobProfile:
         process_graph: dict,
         dry_run: DryRun,
         process_registry: ProcessRegistry,
-        estimate_input_pixel: Callable[[EvalEnv, List[SourceConstraint]], Optional[float]],
+        estimate_input_pixel: Callable[..., Optional[float]],
         get_collection_metadata: Callable[[str], dict],
     ):
         self._process_graph = process_graph
@@ -55,6 +55,19 @@ class JobProfile:
     def estimated_input_pixel(self) -> Optional[float]:
         return self._estimate_input_pixel(*self._dry_run())
 
+    def estimated_input_pixel_bounded(self, stop_above: float) -> Optional[float]:
+        """
+        Like `estimated_input_pixel`, but the estimation stops as soon as the total is above `stop_above`.
+        In that case, the returned value is just a lower bound (still above `stop_above`), not the full estimate.
+        """
+        if "estimated_input_pixel" in self.__dict__:
+            return self.estimated_input_pixel
+        estimate = self._estimate_input_pixel(*self._dry_run(), stop_above=stop_above)
+        if estimate is None or estimate <= stop_above:
+            # Not stopped early: this is the full estimate, so cache it for other tuners
+            self.__dict__["estimated_input_pixel"] = estimate
+        return estimate
+
     @cached_property
     def collection_ids(self) -> List[str]:
         """Ids of the loaded collections. Fails for other sources, which are out of scope for tuning."""
@@ -65,6 +78,24 @@ class JobProfile:
                 raise ValueError(f"Unsupported source {source_id.process_id!r}")
             collection_ids.append(source_id.arguments[0])
         return collection_ids
+
+    @cached_property
+    def has_udf_or_user_defined_process(self) -> bool:
+        """Whether the process graph (including child process graphs) runs UDFs or user-defined processes."""
+        for node in self.nodes:
+            process_id = node.get("process_id")
+            if process_id == "run_udf":
+                return True
+            # Same resolution as `apply_process`: anything not found in the backend registry
+            # (e.g. "user" namespace or remote URL namespace) is a user-defined process.
+            if not self._process_registry.contains(process_id, namespace=node.get("namespace") or "backend"):
+                return True
+        return False
+
+    @cached_property
+    def has_only_load_collection_sources(self) -> bool:
+        _, source_constraints = self._dry_run()
+        return all(source_id.process_id == "load_collection" for source_id, _ in source_constraints)
 
     def is_small_job(self, criteria: SmallJobCriteria) -> bool:
         if criteria not in self._is_small_job:
@@ -79,14 +110,8 @@ class JobProfile:
         if len(self.nodes) >= criteria.max_nodes:
             return False
 
-        for node in self.nodes:
-            process_id = node.get("process_id")
-            if process_id == "run_udf":
-                return False
-            # Same resolution as `apply_process`: anything not found in the backend registry
-            # (e.g. "user" namespace or remote URL namespace) is a user-defined process.
-            if not self._process_registry.contains(process_id, namespace=node.get("namespace") or "backend"):
-                return False
+        if self.has_udf_or_user_defined_process:
+            return False
 
         # Input pixels can only be estimated for load_collection, and only reliably for some collections.
         _, source_constraints = self._dry_run()
@@ -95,7 +120,7 @@ class JobProfile:
             for source_id, _ in source_constraints
         ):
             return False
-        estimated_input_pixel = self.estimated_input_pixel
+        estimated_input_pixel = self.estimated_input_pixel_bounded(stop_above=criteria.max_estimated_input_pixel)
         # Unknown size (some estimate failed) could be large, so don't consider it small.
         # An estimate of 0 (e.g. no sources found, or a point extent) is suspicious, so don't consider that small either.
         return estimated_input_pixel is not None and 0 < estimated_input_pixel < criteria.max_estimated_input_pixel

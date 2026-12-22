@@ -112,6 +112,7 @@ jobs:
           uv pip install \
             --find-links "${JEP_FIND_LINKS}" \
             --find-links "${GEOPYSPARK_FIND_LINKS}" \
+            "openeo @ git+https://github.com/Open-EO/openeo-python-client.git@master" \
             "openeo_driver @ git+https://github.com/Open-EO/openeo-python-driver.git@master" \
             -e ".[dev,spark40x]"
           python -c "import netCDF4, pyspark"
@@ -167,4 +168,3 @@ jobs:
             ${{ runner.temp }}/jvm-crash-logs/
             ${{ runner.temp }}/hs_err_*.log
           if-no-files-found: ignore
-
