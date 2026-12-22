@@ -22,6 +22,8 @@ jobs:
           submodules: true
       - name: Set up Quarto
         uses: quarto-dev/quarto-actions/setup@v2
+        env:
+          GH_TOKEN: ${{ github.token }}
         with:
           tinytex: true
           version: '1.6.43'
