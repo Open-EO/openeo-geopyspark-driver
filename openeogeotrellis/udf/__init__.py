@@ -23,10 +23,14 @@ from openeo_driver.util.http import is_http_url
 
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.config.constants import UDF_DEPENDENCIES_INSTALL_MODE
-from openeo_driver.util.logging import user_code_log_context
+from openeo_driver.util.logging import DeveloperLogger, UserFacingLogger, user_code_log_context
 from openeogeotrellis.utils import ensure_executor_logging
+from openeogeotrellis.udf.dependency_cache import cached_udf_dependencies
 
 _log = logging.getLogger(__name__)
+_dev_log = DeveloperLogger(_log)
+_user_log = UserFacingLogger(_log)
+
 
 # Reusable constant to streamline discoverability and grep-ability of this folder name.
 UDF_PYTHON_DEPENDENCIES_FOLDER_NAME = "udf-py-deps.d"
@@ -70,7 +74,7 @@ def _initialize_prometheus_metrics():
         _metrics_initialized = True
         return
 
-    _log.warning(
+    _dev_log.warning(
         "Prometheus metrics are enabled. This is intended for development and debugging purposes only, and may have a small performance impact."
     )
     _udf_execution_time_ms = Gauge(
@@ -85,10 +89,10 @@ def _initialize_prometheus_metrics():
     )
 
     try:
-        _log.debug(f"Starting Prometheus metrics server on port {_PROMETHEUS_METRICS_PORT}")
+        _dev_log.debug(f"Starting Prometheus metrics server on port {_PROMETHEUS_METRICS_PORT}")
         start_http_server(_PROMETHEUS_METRICS_PORT)
     except OSError:
-        _log.warning(f"Failed to start Prometheus metrics server on port {_PROMETHEUS_METRICS_PORT}")
+        _dev_log.warning(f"Failed to start Prometheus metrics server on port {_PROMETHEUS_METRICS_PORT}")
         pass
 
     _metrics_initialized = True
@@ -142,17 +146,17 @@ def run_udf_code(
 
     context = contextlib.nullcontext()
 
-    has_managed_udf_dependencies = bool(extract_udf_dependencies(code))
+    has_managed_udf_dependencies = bool(_extract_python_udf_dependencies(code))
     if has_managed_udf_dependencies:
         udf_python_dependencies_archive_path = os.environ.get("UDF_PYTHON_DEPENDENCIES_ARCHIVE_PATH")
         install_mode = get_backend_config().udf_dependencies_install_mode
-        _log.info(f"run_udf with {install_mode=} {udf_python_dependencies_archive_path=}")
+        _dev_log.info(f"run_udf with {install_mode=} {udf_python_dependencies_archive_path=}")
         if install_mode == UDF_DEPENDENCIES_INSTALL_MODE.ZIP:
             if udf_python_dependencies_archive_path and Path(udf_python_dependencies_archive_path).exists():
                 context = python_udf_dependency_context_from_archive(archive=udf_python_dependencies_archive_path)
             else:
                 # TODO: make this an exception instead of warning?
-                _log.info(
+                _dev_log.info(
                     f"Empty/non-existent UDF_PYTHON_DEPENDENCIES_ARCHIVE_PATH {udf_python_dependencies_archive_path}"
                 )
 
@@ -236,7 +240,7 @@ def collect_udfs(process_graph: dict, process_registry: Optional[ProcessRegistry
                 process_definition = get_process_definition_from_url(process_id=process_id, url=namespace)
                 yield from collect_udfs(process_definition.process_graph)
             except Exception as e:
-                _log.warning(f"collect_udf: skipping failure on {node=} ({node_id=}): {e!r}")
+                _user_log.warning(f"collect_udf: skipping failure on {node=} ({node_id=}): {e!r}")
 
         # Try to detect UDF usage hidden in custom processes from the process registry
         # TODO: this is intentionally limited to namespaced custom processes. Also support namespace=None?
@@ -246,7 +250,15 @@ def collect_udfs(process_graph: dict, process_registry: Optional[ProcessRegistry
                 if pg := spec.get("process_graph"):
                     yield from collect_udfs(pg)
             except Exception as e:
-                _log.warning(f"collect_udf: skipping failure on {node=} ({node_id=}): {e!r}")
+                _user_log.warning(f"collect_udf: skipping failure on {node=} ({node_id=}): {e!r}")
+
+
+def _extract_python_udf_dependencies(code: str):
+    try:
+        return extract_udf_dependencies(code)
+    except ValueError as exc:
+        _user_log.warning("Invalid Python UDF dependency metadata: %s", exc)
+        raise
 
 
 def collect_python_udf_dependencies(process_graph: dict) -> Dict[UdfRuntimeSpecified, Set[str]]:
@@ -258,7 +270,7 @@ def collect_python_udf_dependencies(process_graph: dict) -> Dict[UdfRuntimeSpeci
     dependencies = collections.defaultdict(set)
     for udf in collect_udfs(process_graph):
         if udf.runtime.name.lower().startswith("python"):
-            dependencies[udf.runtime].update(extract_udf_dependencies(udf.code) or [])
+            dependencies[udf.runtime].update(_extract_python_udf_dependencies(udf.code) or [])
 
     return dict(dependencies)
 
@@ -302,7 +314,7 @@ def install_python_udf_dependencies(
     # TODO: --cache-dir
     command.extend(sorted(set(dependencies)))
 
-    with TimingLogger(title=f"Installing Python UDF dependencies with {command} ({run_context=})", logger=_log.info):
+    with TimingLogger(title=f"Installing Python UDF dependencies with {command} ({run_context=})", logger=_dev_log.info):
         # TODO: by piping stdout and stderr to same pipe, we simplify the work necessary to avoid deadlocks.
         #       However, this means that we lose the ability to distinguish between stdout and stderr.
         process = subprocess.Popen(
@@ -317,7 +329,7 @@ def install_python_udf_dependencies(
         output_excerpt = []
         with process.stdout:
             for i, line in enumerate(iter(process.stdout.readline, "")):
-                _log.log(
+                _user_log.log(
                     level=logging.ERROR if "ERROR" in line else logging.DEBUG,
                     msg=f"pip output:{i} {line.rstrip()}",
                 )
@@ -325,7 +337,7 @@ def install_python_udf_dependencies(
                     output_excerpt.append(line)
 
         exit_code = process.wait()
-        _log.info(f"pip install exited with exit code {exit_code}")
+        _user_log.info(f"pip install exited with exit code {exit_code}")
         if exit_code != 0:
             raise UdfDependencyHandlingFailure(
                 message=f"pip install of UDF dependencies failed with {exit_code=} ({output_excerpt=})"
@@ -369,14 +381,14 @@ def build_python_udf_dependencies_archive(
         # Archive everything in a ZIP file
         with TimingLogger(
             title=f"Archiving Python UDF dependencies from {temp_install} to {format} archive {temp_archive_base_name}",
-            logger=_log.info,
+            logger=_dev_log.info,
         ):
             temp_archive = shutil.make_archive(base_name=temp_archive_base_name, format=format, root_dir=temp_install)
             temp_archive = Path(temp_archive)
 
         # Copy the archive to the target location
         target = Path(target)
-        _log.info(f"Copying UDF dep archive {temp_archive} ({temp_archive.stat().st_size} bytes) to {target}")
+        _dev_log.info(f"Copying UDF dep archive {temp_archive} ({temp_archive.stat().st_size} bytes) to {target}")
         shutil.copy(src=temp_archive, dst=target)
 
         return target
@@ -385,21 +397,16 @@ def build_python_udf_dependencies_archive(
 @contextlib.contextmanager
 def python_udf_dependency_context_from_archive(archive: Union[str, Path]):
     """
-    Context manager that extracts UDF dependencies from an archive file and adds them to the Python path.
+    Temporarily add locally cached UDF dependencies to the Python path.
     """
-    # TODO: make sure archive does not escape its intended directory (e.g. only support ZIP for now?)
-    # TODO: mode to not clean up unpacked archive (for reuse in subsequent calls)?
-    #       But how to establish identity then? By hash of archive file?
-    archive = Path(archive)
-    with tempfile.TemporaryDirectory(prefix="udfpypeps-unpack-") as extra_deps:
-        with TimingLogger(title=f"Extracting Python UDF dependencies from {archive} to {extra_deps}", logger=_log.info):
-            shutil.unpack_archive(filename=archive, extract_dir=extra_deps)
-
-        extra_deps = str(extra_deps)
-        sys.path.append(extra_deps)
+    with cached_udf_dependencies(archive) as extra_deps:
+        path_entry = str(extra_deps)
+        sys.path.append(path_entry)
         try:
-            yield Path(extra_deps)
+            yield extra_deps
         finally:
-            if extra_deps in sys.path:
-                sys.path.remove(extra_deps)
-            _log.info(f"Cleaning up temporary UDF deps at {extra_deps}")
+            # Remove the last equal entry, which is the one appended above.
+            for index in range(len(sys.path) - 1, -1, -1):
+                if sys.path[index] == path_entry:
+                    del sys.path[index]
+                    break
