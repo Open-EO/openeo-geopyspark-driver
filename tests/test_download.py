@@ -329,6 +329,10 @@ class TestDownload:
             raise ValueError(format_arg)
 
         expected_filenames = [f"{filename_prefix or 'openEO'}_{i}{expected_extension}" for i in range(5)]
+        # with a filename prefix, the item ID is constructed from it; otherwise, it is the file name
+        expected_item_ids = [
+            f"{filename_prefix}_{i}" if filename_prefix else filename for i, filename in enumerate(expected_filenames)
+        ]
 
         if space_type == "spacetime":
             temporal_range = {"start_datetime": "2017-09-25T11:37:00Z", "end_datetime": "2017-10-25T11:37:00Z"}
@@ -340,7 +344,7 @@ class TestDownload:
             {
                 "type": "Feature",
                 "stac_version": "1.1.0",
-                "id": dirty_equals.IsUUID(),
+                "id": item_id,
                 "bbox": dirty_equals.IsListOrTuple(length=4),
                 "geometry": dirty_equals.IsPartialDict(type="Polygon"),
                 "links": [],
@@ -366,7 +370,7 @@ class TestDownload:
                     }
                 }
             }
-            for name in expected_filenames
+            for name, item_id in zip(expected_filenames, expected_item_ids)
         ]
 
         assert sorted(items.values(), key=lambda item: item["assets"]["openEO"]["href"]) == expected
@@ -478,7 +482,7 @@ class TestDownload:
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
         file_path = str(tmp_path / "res.zarr")
         items = imagecollection.write_assets(file_path, format="ZARR", format_options={"to_zip": to_zip, "batch_mode": True})
-        item_id = _single_item_id(items)
+        item_id = "res.zarr"
         assert items == {
             item_id: {
                 "type": "Feature",
@@ -624,7 +628,7 @@ class TestDownload:
         imagecollection = _cube_with_two_bands().filter_temporal("2017-09-01", "2017-10-01")
         file_path = str(tmp_path / "res.png")
         items = imagecollection.write_assets(file_path, format="PNG")
-        item_id = _single_item_id(items)
+        item_id = "res.png"
         assert items == {
             item_id: {
                 "type": "Feature",
@@ -665,7 +669,7 @@ class TestDownload:
         imagecollection = _cube_with_two_bands().filter_temporal(*temporal_extent)
         file_path = str(tmp_path / "res.tif")
         items = imagecollection.write_assets(file_path, format="GTIFF", format_options={"stitch": True})
-        item_id = _single_item_id(items)
+        item_id = "openEO"  # the default filename prefix
         assert items == {
             item_id: {
                 "type": "Feature",
@@ -708,7 +712,7 @@ class TestDownload:
                 "statistics": {"valid_percent": 100.0, "mean": 2.0, "maximum": 2.0, "stddev": 0.0, "minimum": 2.0},
             },
         ]
-        item_id = _single_item_id(items)
+        item_id = "res.nc"
         assert items == {
             item_id: {
                 "type": "Feature",
@@ -740,13 +744,6 @@ _BOX_0_4_GEOMETRY = {
     "type": "Polygon",
     "coordinates": [[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0], [0.0, 0.0]]],
 }
-
-
-def _single_item_id(items: dict) -> str:
-    """The id of the single item returned by write_assets; the writers give items a random UUID."""
-    (item_id,) = items.keys()
-    assert item_id == dirty_equals.IsUUID()
-    return item_id
 
 
 def _cube_with_two_bands() -> GeopysparkDataCube:
