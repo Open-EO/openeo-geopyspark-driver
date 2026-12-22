@@ -654,16 +654,16 @@ def _get_env_var_or_fail(env_var: str) -> str:
 
 def _extract_and_install_udf_dependencies(process_graph: dict):
     udf_dep_map = collect_python_udf_dependencies(process_graph)
-    logger.debug(f"Extracted {udf_dep_map=}")
+    _dev_log.debug(f"Extracted {udf_dep_map=}")
     if len(udf_dep_map) > 1:
-        logger.warning("Merging dependencies from multiple UDF runtimes/versions")
+        _dev_log.warning("Merging dependencies from multiple UDF runtimes/versions")
     udf_deps = set(d for ds in udf_dep_map.values() for d in ds)
     if udf_deps:
 
         def sleep_after_udf_dep_setup():
             delay = get_backend_config().udf_dependencies_sleep_after_install
             if delay:
-                logger.info(f"Sleeping after UDF dependency setup ({delay}s)")
+                _dev_log.info(f"Sleeping after UDF dependency setup ({delay}s)")
                 time.sleep(delay)
 
         udf_deps_install_mode = get_backend_config().udf_dependencies_install_mode
@@ -672,7 +672,7 @@ def _extract_and_install_udf_dependencies(process_graph: dict):
         elif udf_deps_install_mode == UDF_DEPENDENCIES_INSTALL_MODE.DIRECT:
             # Install UDF deps directly to target folder
             udf_python_dependencies_folder_path = _get_env_var_or_fail("UDF_PYTHON_DEPENDENCIES_FOLDER_PATH")
-            logger.info(f"UDF dep handling with {udf_deps_install_mode=} {udf_python_dependencies_folder_path=}")
+            _dev_log.info(f"UDF dep handling with {udf_deps_install_mode=} {udf_python_dependencies_folder_path=}")
             install_python_udf_dependencies(
                 dependencies=udf_deps,
                 target=udf_python_dependencies_folder_path,
@@ -682,7 +682,7 @@ def _extract_and_install_udf_dependencies(process_graph: dict):
             sleep_after_udf_dep_setup()
         elif udf_deps_install_mode == UDF_DEPENDENCIES_INSTALL_MODE.ZIP:
             udf_python_dependencies_archive_path = _get_env_var_or_fail("UDF_PYTHON_DEPENDENCIES_ARCHIVE_PATH")
-            logger.info(f"UDF dep handling with {udf_deps_install_mode=} {udf_python_dependencies_archive_path=}")
+            _dev_log.info(f"UDF dep handling with {udf_deps_install_mode=} {udf_python_dependencies_archive_path=}")
             build_python_udf_dependencies_archive(
                 dependencies=udf_deps,
                 target=udf_python_dependencies_archive_path,

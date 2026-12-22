@@ -48,8 +48,17 @@ an alternative approach was added:
   - install dependencies in a temporary directory
   - create a ZIP archive (a single large file) of the dependencies in the job work directory
 - on the executors, when executing UDFs:
-  - unzip the dependencies on-the-fly from the ZIP archive to a temporary directory
-  - include that directory in the Python path
+  - unpack the archive into a local cache, shared by Python workers using the same local directory
+  - include the cached directory in the Python path only for the duration of the UDF
+
+
+There is no cache eviction or size limit. Jobs are assumed to run inside containers, so all temp files are ephemeral and automatically cleaned up when the executor dies.
+
+Removing the path does not unload modules already in `sys.modules`; Python workers retain
+those modules, including native extensions, for their lifetime.
+
+Dependency setup and cache diagnostics are developer-only logs. Invalid dependency metadata
+and recognized pip errors for invalid or unresolvable requirements are user-facing.
 
 ### Configuration
 
