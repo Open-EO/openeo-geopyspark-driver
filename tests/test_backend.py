@@ -43,7 +43,12 @@ from openeogeotrellis.backend import (
 )
 from openeogeotrellis.job_results.result_metadata import CollectNodesVisitor
 from openeogeotrellis.config.job_option_tuning import MaxExecutorsTuner, MemoryTuner, SmallJobCriteria
-from openeogeotrellis.config.job_option_tuning import ExecutorTuning, FirstApplicableTuner
+from openeogeotrellis.config.job_option_tuning import (
+    ExecutorTuning,
+    FirstApplicableTuner,
+    PythonMemoryTuner,
+    ScalingExecutorTuner,
+)
 from openeogeotrellis.job_option_tuning import JobProfile, determine_auto_job_options
 from openeogeotrellis.job_options import JobOptions
 import openeogeotrellis.stac.size_estimation
@@ -270,6 +275,106 @@ def test_calculate_estimated_input_pixel_two_load_collections(backend_implementa
         assert volume([(source_id1, constraints), (source_id2, constraints)]) is None
 
 
+def _estimate_input_pixel_of_graph(backend_implementation, process_graph: dict, **kwargs) -> float:
+    env, source_constraints = backend_implementation.batch_jobs._lazy_dry_run(
+        process_graph=process_graph,
+        api_version="1.2.0",
+        user_id="john",
+        logger_adapter=logging.LoggerAdapter(logging.getLogger(__name__), extra={}),
+    )()
+    return GpsProcessing().calculate_estimated_input_pixel(env, source_constraints, **kwargs)
+
+
+_COPERNICUS_30_LOAD = {
+    "lc": {
+        "process_id": "load_collection",
+        "arguments": {
+            "id": "COPERNICUS_30",
+            "spatial_extent": {"west": 5.0, "south": 51.0, "east": 5.1, "north": 51.1},
+            "temporal_extent": ["2020-01-01", "2020-01-02"],
+        },
+    }
+}
+
+
+def _apply(from_node: str, process_id: str) -> dict:
+    return {
+        "process_id": "apply",
+        "arguments": {
+            "data": {"from_node": from_node},
+            "process": {
+                "process_graph": {
+                    "p": {"process_id": process_id, "arguments": {"x": {"from_parameter": "x"}}, "result": True}
+                }
+            },
+        },
+    }
+
+
+def test_calculate_estimated_input_pixel_load_collection_in_multiple_branches(backend_implementation):
+    single = _estimate_input_pixel_of_graph(
+        backend_implementation, {**_COPERNICUS_30_LOAD, "a1": {**_apply("lc", "absolute"), "result": True}}
+    )
+    process_graph = {
+        **_COPERNICUS_30_LOAD,
+        "a1": _apply("lc", "absolute"),
+        "a2": _apply("lc", "sqrt"),
+        "merge": {
+            "process_id": "merge_cubes",
+            "arguments": {
+                "cube1": {"from_node": "a1"},
+                "cube2": {"from_node": "a2"},
+                "overlap_resolver": {
+                    "process_graph": {
+                        "add": {
+                            "process_id": "add",
+                            "arguments": {"x": {"from_parameter": "x"}, "y": {"from_parameter": "y"}},
+                            "result": True,
+                        }
+                    }
+                },
+            },
+            "result": True,
+        },
+    }
+    assert 0 < single < math.inf
+    # One `load_collection` node is loaded once, even though it has a source constraint per branch.
+    assert _estimate_input_pixel_of_graph(backend_implementation, process_graph) == pytest.approx(single)
+
+
+@pytest.mark.parametrize("reference_system", ["EPSG:32631", 32631])
+def test_calculate_estimated_input_pixel_strict_metric_dimension_step(backend_implementation, reference_system):
+    """Collections without band GSDs (e.g. SENTINEL1_GRD): in strict mode, use the x/y step of a metric native CRS."""
+    catalog = backend_implementation.batch_jobs._catalog
+    metadata = deepcopy(catalog.get_collection_metadata("COPERNICUS_30"))
+    for axis in ["x", "y"]:
+        metadata["cube:dimensions"][axis].update({"step": 10, "reference_system": reference_system})
+    process_graph = {**_COPERNICUS_30_LOAD, "lc": {**_COPERNICUS_30_LOAD["lc"], "result": True}}
+    with mock.patch.object(type(catalog), "get_collection_metadata", return_value=metadata):
+        strict = _estimate_input_pixel_of_graph(backend_implementation, process_graph, strict=True)
+    # 0.1° x 0.1° at 51°N at 10m: about 700 x 1100 pixels, 1 band, 1 observation
+    assert strict == pytest.approx(700 * 1100, rel=0.1)
+
+
+def test_calculate_estimated_input_pixel_ignore_resampling(backend_implementation):
+    native = _estimate_input_pixel_of_graph(
+        backend_implementation, {**_COPERNICUS_30_LOAD, "lc": {**_COPERNICUS_30_LOAD["lc"], "result": True}}
+    )
+    process_graph = {
+        **_COPERNICUS_30_LOAD,
+        "resample": {
+            "process_id": "resample_spatial",
+            "arguments": {"data": {"from_node": "lc"}, "resolution": 300, "projection": 32631},
+            "result": True,
+        },
+    }
+    resampled = _estimate_input_pixel_of_graph(backend_implementation, process_graph)
+    assert resampled < native / 10
+    assert _estimate_input_pixel_of_graph(
+        backend_implementation, process_graph, ignore_resampling=True
+    ) == pytest.approx(native)
+
+
 def test_calculate_estimated_input_pixel_sentinel2_real_job(backend_implementation):
     # Real CDSE job j-2610201140164cbea5ccd5f486b199e3: 3 bands, 1 observation, nearly full coverage.
     # Its job results reported "Input Pixel 167.859 mega-pixel".
@@ -359,8 +464,8 @@ class TestSmallJobOptions:
             process_graph=process_graph,
             dry_run=dry_run or self._dry_run(backend_implementation, process_graph),
             process_registry=GpsProcessing().get_process_registry(api_version=self._API_VERSION),
-            estimate_input_pixel=lambda env, sc, stop_above=None: GpsProcessing().estimate_input_pixel_from_stac(
-                env, sc, stop_above=stop_above
+            estimate_input_pixel=lambda env, sc, stop_above=None: GpsProcessing().estimate_input_pixel_for_tuning(
+                env, sc
             ),
             get_collection_metadata=batch_jobs._catalog.get_collection_metadata,
         )
@@ -514,15 +619,25 @@ class TestSmallJobOptions:
         }
         assert self._check(backend_implementation, process_graph) is True
         with mock.patch(
-            "openeogeotrellis.backend.estimate_load_collection_pixels_from_stac",
+            "openeogeotrellis.backend.estimate_load_collection_pixels",
             side_effect=[(10, None), (None, {"code": "Failed"})],
         ):
             assert self._check(backend_implementation, process_graph) is False
 
     def test_no_stac_estimate(self, backend_implementation, fake_stac_dimension_sizes):
+        # Falls back on the catalog metadata based estimate
         fake_stac_dimension_sizes.side_effect = None
         fake_stac_dimension_sizes.return_value = None
-        assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {}
+        assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == self.TUNED
+
+    @pytest.mark.parametrize(["stac_size_estimation", "expected_use_stac"], [("off", False), ("on", True)])
+    def test_stac_size_estimation(self, backend_implementation, stac_size_estimation, expected_use_stac):
+        process_graph = self._load_collection_graph(self.SMALL_EXTENT)
+        with gps_config_overrides(stac_size_estimation=stac_size_estimation), mock.patch(
+            "openeogeotrellis.backend.estimate_load_collection_pixels", return_value=(10, None)
+        ) as estimate, mock.patch.object(backend_implementation.batch_jobs, "_shadow_stac_size_estimation"):
+            self._determine(backend_implementation, process_graph)
+        assert estimate.call_args.kwargs["use_stac"] is expected_use_stac
 
     def test_non_load_collection_source(self, backend_implementation):
         process_graph = {
@@ -597,6 +712,41 @@ class TestSmallJobOptions:
         assert tuner.owned_options == {"max-executors", "min-executors"}
         with gps_config_overrides(job_option_tuners=[tuner]):
             assert self._determine(backend_implementation, self._load_collection_graph(extent)) == expected
+
+    @pytest.mark.parametrize(
+        ["executors_needed", "expected_max_executors"],
+        [
+            (0.1, 1),  # below the lower bound
+            (2.5, 3),
+            (100, 20),  # above the upper bound
+        ],
+    )
+    def test_scaling_executor_tuner(self, backend_implementation, executors_needed, expected_max_executors):
+        process_graph = self._load_collection_graph(self.LARGE_EXTENT)
+        estimated = self._profile(backend_implementation, process_graph).estimated_input_pixel
+        tuner = ScalingExecutorTuner(
+            criteria=attrs.evolve(self._criteria(), max_estimated_input_pixel=math.inf),
+            pixels_per_executor=estimated / executors_needed,
+            max_executors_bounds=(1, 20),
+        )
+        with gps_config_overrides(job_option_tuners=[tuner]):
+            assert self._determine(backend_implementation, process_graph) == {
+                "max-executors": expected_max_executors,
+                "min-executors": 1,
+            }
+
+    def test_scaling_executor_tuner_criteria(self, backend_implementation):
+        tuner = ScalingExecutorTuner(criteria=self._criteria())
+        with gps_config_overrides(job_option_tuners=[tuner]):
+            assert self._determine(backend_implementation, self._load_collection_graph(self.LARGE_EXTENT)) == {}
+
+    @pytest.mark.parametrize(
+        ["bounds", "min_executors"],
+        [((0, 20), 0), ((5, 2), 1), ((2, 20), 3), ((1, 20), -1)],
+    )
+    def test_scaling_executor_tuner_invalid(self, bounds, min_executors):
+        with pytest.raises(ValueError):
+            ScalingExecutorTuner(max_executors_bounds=bounds, min_executors=min_executors)
 
 
 class _StacFixtures:
@@ -837,9 +987,7 @@ class TestEstimateInputPixelFromStac(_StacFixtures):
         assert self._estimate(backend_implementation, process_graph) == 100.0
         bodies = [r.json() for r in stac.request_history if r.method == "POST"]
         assert bodies
-        assert all(
-            b["filter"] == {"op": "<=", "args": [{"property": "eo:cloud_cover"}, 20]} for b in bodies
-        )
+        assert all(b["filter"] == {"op": "<=", "args": [{"property": "eo:cloud_cover"}, 20]} for b in bodies)
 
     def test_no_stac_collection(self, backend_implementation, stac):
         process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
@@ -996,6 +1144,94 @@ class TestMemoryTuning:
             assert profile.is_small_job(SmallJobCriteria(included_collections=list(criteria.included_collections)))
             assert profile.is_small_job(attrs.evolve(criteria, max_nodes=1)) is False
         assert check.call_count == 2
+
+
+@pytest.mark.usefixtures("fake_stac_dimension_sizes")
+class TestPythonMemoryTuner:
+    EXPECTED = {"python-memory": "disable", "executor-memoryOverhead": "1536m"}
+
+    @staticmethod
+    def _graph(extra: dict = None, extent: dict = TestSmallJobOptions.LARGE_EXTENT) -> dict:
+        process_graph = TestSmallJobOptions._load_collection_graph(extent)
+        if extra:
+            del process_graph["lc"]["result"]
+            process_graph.update(extra)
+        return process_graph
+
+    def _determine(self, backend_implementation, process_graph, tuners=None, **config) -> dict:
+        config = {"default_executor_memoryOverhead": "512m", **config}
+        with gps_config_overrides(job_option_tuners=tuners or [PythonMemoryTuner()], **config):
+            return TestSmallJobOptions()._determine(backend_implementation, process_graph)
+
+    def test_large_job_without_python(self, backend_implementation):
+        assert self._determine(backend_implementation, self._graph()) == self.EXPECTED
+
+    def test_overhead_at_least_backend_default(self, backend_implementation):
+        assert self._determine(backend_implementation, self._graph(), default_executor_memoryOverhead="2G") == {
+            **self.EXPECTED,
+            "executor-memoryOverhead": "2048m",
+        }
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"sar": {"process_id": "sar_backscatter", "arguments": {"data": {"from_node": "lc"}}, "result": True}},
+            {
+                "apply": {
+                    "process_id": "apply",
+                    "arguments": {
+                        "data": {"from_node": "lc"},
+                        "process": {
+                            "process_graph": {
+                                "udf": {
+                                    "process_id": "run_udf",
+                                    "arguments": {"data": {"from_parameter": "x"}, "udf": "x", "runtime": "Python"},
+                                    "result": True,
+                                }
+                            }
+                        },
+                    },
+                    "result": True,
+                }
+            },
+            {"udp": {"process_id": "my_udp", "namespace": "user", "arguments": {}, "result": True}},
+            {
+                "save": {
+                    "process_id": "save_result",
+                    "arguments": {"data": {"from_node": "lc"}, "format": "json"},
+                    "result": True,
+                }
+            },
+        ],
+    )
+    def test_python_used(self, backend_implementation, extra):
+        assert self._determine(backend_implementation, self._graph(extra)) == {}
+
+    def test_gtiff_output(self, backend_implementation):
+        save = {
+            "save": {
+                "process_id": "save_result",
+                "arguments": {"data": {"from_node": "lc"}, "format": "GTiff"},
+                "result": True,
+            }
+        }
+        assert self._determine(backend_implementation, self._graph(save)) == self.EXPECTED
+
+    @pytest.mark.parametrize("data_source_type", ["creodias-s1-backscatter", "file-s3"])
+    def test_python_collection(self, backend_implementation, data_source_type):
+        catalog = backend_implementation.batch_jobs._catalog
+        metadata = deepcopy(catalog.get_collection_metadata("COPERNICUS_30"))
+        metadata.setdefault("_vito", {}).setdefault("data_source", {})["type"] = data_source_type
+        with mock.patch.object(catalog, "get_collection_metadata", return_value=metadata):
+            assert self._determine(backend_implementation, self._graph()) == {}
+
+    def test_memory_tuner_first_for_small_jobs(self, backend_implementation):
+        tuners = [
+            FirstApplicableTuner(tuners=[MemoryTuner(small_job=TestSmallJobOptions._criteria()), PythonMemoryTuner()])
+        ]
+        small = self._graph(extent=TestMemoryTuning.EXTENT)
+        assert self._determine(backend_implementation, small, tuners=tuners) == TestMemoryTuning.EXPECTED
+        assert self._determine(backend_implementation, self._graph(), tuners=tuners) == self.EXPECTED
 
 
 def test_extra_validation_layer_too_large_copernicus_30(backend_implementation):

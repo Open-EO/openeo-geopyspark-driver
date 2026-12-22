@@ -40,6 +40,7 @@ without compromising stable operations.
   See [docs/job_options.md](docs/job_options.md). [#2009](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2009), part of [#1842](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1842)
 - `load_collection`: avoid a redundant shuffle before temporal reductions and time-series processing by partitioning spatially upfront when loading per product ([openeo-geotrellis-extensions#1081](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1081)).
 - Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs). ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
+- Batch jobs can use STAC estimates to scale executor counts with input size and allocate less memory to jobs without Python. ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 
 
 ## 0.74.0

@@ -10,6 +10,7 @@ More info on small jobs: https://github.com/Open-EO/openeo-geopyspark-driver/iss
 from __future__ import annotations
 
 import abc
+import math
 from typing import (
     TYPE_CHECKING,
     Dict,
@@ -142,6 +143,45 @@ class ExecutorTuning(JobOptionTuner):
 MaxExecutorsTuner = ExecutorTuning
 
 
+def _validate_max_executors_bounds(instance, attribute, value):
+    lower, upper = value
+    if not (1 <= lower <= upper):
+        raise ValueError(f"max_executors_bounds should satisfy 1 <= lower <= upper, got {value}")
+
+
+def _validate_scaling_min_executors(instance, attribute, value):
+    if not (0 <= value <= instance.max_executors_bounds[0]):
+        raise ValueError(
+            f"min_executors should be between 0 and the lower max_executors bound"
+            f" ({instance.max_executors_bounds[0]}), got {value}"
+        )
+
+
+@attrs.frozen
+class ScalingExecutorTuner(JobOptionTuner):
+    """
+    `max-executors` proportional to the estimated input pixels:
+    one executor per `pixels_per_executor`, clamped to `max_executors_bounds`.
+    Only applies to jobs that meet `criteria` (by default no upper limit on the estimated input pixels).
+    """
+
+    owned_options = frozenset({"max-executors", "min-executors"})
+
+    criteria: SmallJobCriteria = attrs.Factory(lambda: SmallJobCriteria(max_estimated_input_pixel=math.inf))
+    pixels_per_executor: float = attrs.field(default=250_000_000, validator=attrs.validators.gt(0))
+    max_executors_bounds: Tuple[int, int] = attrs.field(
+        default=(1, 20), converter=tuple, validator=_validate_max_executors_bounds
+    )
+    min_executors: int = attrs.field(default=1, validator=_validate_scaling_min_executors)
+
+    def tune(self, profile: JobProfile) -> Dict[str, object]:
+        if not profile.is_small_job(self.criteria):
+            return {}
+        lower, upper = self.max_executors_bounds
+        needed = math.ceil(profile.estimated_input_pixel / self.pixels_per_executor)
+        return {"max-executors": min(max(needed, lower), upper), "min-executors": self.min_executors}
+
+
 @attrs.frozen
 class FirstApplicableTuner(JobOptionTuner):
     """
@@ -176,7 +216,47 @@ def _default_data_source_type_hints() -> Dict[str, ResourceHints]:
         # Sentinel 3 and Sentinel 5P loading
         "file-s3": ResourceHints(uses_python=True),
         "file-s5p": ResourceHints(uses_python=True),
+        # Sentinel 1 backscatter computed with Orfeo
+        "creodias-s1-backscatter": ResourceHints(uses_python=True),
     }
+
+
+def _job_resource_hints(
+    profile: JobProfile,
+    process_hints: Dict[str, ResourceHints],
+    data_source_type_hints: Dict[str, ResourceHints],
+) -> List[ResourceHints]:
+    """Resource hints of all processes and collections in the job."""
+    hints = [h for node in profile.nodes if (h := process_hints.get(node.get("process_id", "")))]
+    for collection_id in profile.collection_ids:
+        hints.append(_collection_hint(profile, collection_id, data_source_type_hints))
+    return hints
+
+
+def _collection_hint(
+    profile: JobProfile,
+    collection_id: str,
+    data_source_type_hints: Dict[str, ResourceHints],
+    _seen: FrozenSet[str] = frozenset(),
+) -> ResourceHints:
+    if collection_id in _seen:
+        raise ValueError(f"Circular collection reference {collection_id!r}")
+    vito = profile.get_collection_metadata(collection_id).get("_vito") or {}
+    data_source = vito.get("data_source") or {}
+    if merged := data_source.get("merged_collections"):
+        # Virtual merged collection: combine the hints of the underlying collections.
+        return _combine_hints(
+            [_collection_hint(profile, cid, data_source_type_hints, _seen | {collection_id}) for cid in merged]
+        )
+    type_hint = data_source_type_hints.get(data_source.get("type", ""), ResourceHints())
+    if resources := vito.get("resources"):
+        # Explicit catalog hints override the data source type fallback field by field.
+        return ResourceHints.from_dict(resources, defaults=type_hint)
+    return type_hint
+
+
+def _overhead_mib(overheads: Sequence[str]) -> str:
+    return f"{-(-max(_overhead_bytes(v) for v in overheads) // 1024**2)}m"
 
 
 @attrs.frozen
@@ -197,41 +277,58 @@ class MemoryTuner(JobOptionTuner):
     def tune(self, profile: JobProfile) -> Dict[str, object]:
         if not profile.is_small_job(self.small_job):
             return {}
-        hints = self._resource_hints(profile)
+        hints = _job_resource_hints(profile, self.process_hints, self.data_source_type_hints)
         if any(h.uses_python for h in hints):
             return {}
         # TODO: scale executor-memory (in tiers) with the estimated input pixels
         overheads = [self.min_executor_memory_overhead]
         overheads += [h.min_executor_memory_overhead for h in hints if h.min_executor_memory_overhead]
-        overhead_mib = -(-max(_overhead_bytes(v) for v in overheads) // 1024**2)
         return {
             "python-memory": "disable",
             "executor-memory": self.executor_memory,
-            "executor-memoryOverhead": f"{overhead_mib}m",
+            "executor-memoryOverhead": _overhead_mib(overheads),
         }
 
-    def _resource_hints(self, profile: JobProfile) -> Sequence[ResourceHints]:
-        """Resource hints of all processes and collections in the job."""
-        hints = [h for node in profile.nodes if (h := self.process_hints.get(node.get("process_id", "")))]
-        for collection_id in profile.collection_ids:
-            hints.append(self._collection_hint(profile, collection_id))
-        return hints
 
-    def _collection_hint(
-        self, profile: JobProfile, collection_id: str, _seen: FrozenSet[str] = frozenset()
-    ) -> ResourceHints:
-        if collection_id in _seen:
-            raise ValueError(f"Circular collection reference {collection_id!r}")
-        vito = profile.get_collection_metadata(collection_id).get("_vito") or {}
-        data_source = vito.get("data_source") or {}
-        if merged := data_source.get("merged_collections"):
-            # Virtual merged collection: combine the hints of the underlying collections.
-            return _combine_hints([self._collection_hint(profile, cid, _seen | {collection_id}) for cid in merged])
-        type_hint = self.data_source_type_hints.get(data_source.get("type", ""), ResourceHints())
-        if resources := vito.get("resources"):
-            # Explicit catalog hints override the data source type fallback field by field.
-            return ResourceHints.from_dict(resources, defaults=type_hint)
-        return type_hint
+@attrs.frozen
+class PythonMemoryTuner(JobOptionTuner):
+    """
+    `python-memory: disable` for jobs without Python code on the executors, regardless of their size.
+
+    Python code runs on the executors for UDFs, user-defined processes (which may contain UDFs),
+    processes and collections with a `uses_python` resource hint (e.g. `sar_backscatter`, Sentinel 3/5P loading)
+    and JSON output: such jobs are not tuned.
+
+    Without python-memory, executors still need headroom for native memory (e.g. GDAL) on top of the JVM heap:
+    in practice jobs used part of the python-memory for that.
+    So `executor-memoryOverhead` is raised to at least `min_executor_memory_overhead`
+    (and never below the backend default or the resource hints).
+    """
+
+    owned_options = frozenset({"python-memory", "executor-memoryOverhead"})
+
+    min_executor_memory_overhead: str = "1536m"
+    process_hints: Dict[str, ResourceHints] = attrs.Factory(_default_process_hints)
+    data_source_type_hints: Dict[str, ResourceHints] = attrs.Factory(_default_data_source_type_hints)
+    # `save_result` formats that are written by Python code on the executors.
+    python_output_formats: FrozenSet[str] = attrs.field(
+        default=frozenset({"JSON"}), converter=lambda formats: frozenset(f.upper() for f in formats)
+    )
+
+    def tune(self, profile: JobProfile) -> Dict[str, object]:
+        if profile.has_udf_or_user_defined_process or not profile.has_only_load_collection_sources:
+            return {}
+        for node in profile.nodes:
+            if node.get("process_id") == "save_result":
+                output_format = (node.get("arguments") or {}).get("format")
+                if not isinstance(output_format, str) or output_format.upper() in self.python_output_formats:
+                    return {}
+        hints = _job_resource_hints(profile, self.process_hints, self.data_source_type_hints)
+        if any(h.uses_python for h in hints):
+            return {}
+        overheads = [self.min_executor_memory_overhead, BACKEND_DEFAULT]
+        overheads += [h.min_executor_memory_overhead for h in hints if h.min_executor_memory_overhead]
+        return {"python-memory": "disable", "executor-memoryOverhead": _overhead_mib(overheads)}
 
 
 def validate_disjoint_tuners(instance, attribute, tuners: Sequence[JobOptionTuner]):

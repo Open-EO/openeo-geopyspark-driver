@@ -55,7 +55,7 @@ from openeo_driver.constants import DEFAULT_LOG_LEVEL_RETRIEVAL, DEFAULT_LOG_LEV
 from openeo_driver.datacube import DriverDataCube, DriverVectorCube
 from openeo_driver.datastructs import SarBackscatterArgs
 from openeo_driver.delayed_vector import DelayedVector
-from openeo_driver.dry_run import SourceConstraint, DryRunDataCube, DryRunDataTracer, DataSource
+from openeo_driver.dry_run import SourceConstraint, SourceId, DryRunDataCube, DryRunDataTracer, DataSource
 from openeo_driver.errors import (
     InternalException,
     JobNotFinishedException,
@@ -1653,17 +1653,32 @@ class GpsProcessing(ConcreteProcessing):
 
     @typechecked
     def calculate_estimated_input_pixel(
-        self, env: EvalEnv, source_constraints: List[SourceConstraint], strict: bool = False
+        self,
+        env: EvalEnv,
+        source_constraints: List[SourceConstraint],
+        strict: bool = False,
+        use_stac: bool = False,
+        ignore_resampling: bool = False,
+        tile_based_geometries: bool = False,
+        stac_time_budget: Optional[float] = None,
     ) -> Optional[float]:
         """
         Estimate the total input pixels (pixels x temporal observations x bands)
         loaded by all `load_collection` source constraints.
 
+        A `load_collection` node used by multiple branches has a source constraint per branch, but is only loaded once:
+        it is counted once, with the largest estimate of its source constraints.
+
         :param strict: fail (return None) when no GSD was found for a collection, instead of assuming a default.
+        :param use_stac: use STAC based dimension size estimates where available (see `estimate_load_collection_pixels`).
+        :param ignore_resampling: estimate at native resolution, ignoring `resample_spatial`.
+        :param tile_based_geometries: only count the tiles covering aggregation geometries (e.g. `aggregate_spatial`).
+        :param stac_time_budget: time budget (in seconds) of the STAC requests per `load_collection`
+            (default: `stac_size_estimation_time_budget` config).
 
         :return: estimated input pixels, or None if any `load_collection` could not be estimated.
         """
-        total_pixels = 0.0
+        pixels_per_source: Dict[SourceId, float] = {}
         # copy because _extract_load_parameters is stateful
         env = env.push({ENV_MAX_BUFFER: {}, ENV_SOURCE_CONSTRAINTS: deepcopy(source_constraints)})
         for source_id, _constraints in deepcopy(source_constraints):
@@ -1672,13 +1687,39 @@ class GpsProcessing(ConcreteProcessing):
             cid = source_id.arguments[0]
             load_params = _extract_load_parameters(env, source_id=source_id)
             pixels, error = estimate_load_collection_pixels(
-                collection_id=cid, load_params=load_params, env=env, strict=strict
+                collection_id=cid,
+                load_params=load_params,
+                env=env,
+                strict=strict,
+                use_stac=use_stac,
+                stac_time_budget=(
+                    stac_time_budget
+                    if stac_time_budget is not None
+                    else get_backend_config().stac_size_estimation_time_budget
+                ),
+                ignore_resampling=ignore_resampling,
+                tile_based_geometries=tile_based_geometries,
             )
             if error:
                 logger.warning(f"calculate_estimated_input_pixel: failed to estimate {cid!r}: {error}")
                 return None
-            total_pixels += pixels
-        return total_pixels
+            pixels_per_source[source_id] = max(pixels, pixels_per_source.get(source_id, 0.0))
+        return float(sum(pixels_per_source.values()))
+
+    def estimate_input_pixel_for_tuning(
+        self, env: EvalEnv, source_constraints: List[SourceConstraint], stac_time_budget: Optional[float] = None
+    ) -> Optional[float]:
+        """Estimated input pixels as used by job option tuning: the amount of data to read."""
+        return self.calculate_estimated_input_pixel(
+            env,
+            source_constraints,
+            strict=True,
+            use_stac=get_backend_config().stac_size_estimation == "on",
+            # The data to read does not shrink with e.g. resampling to a coarser resolution.
+            ignore_resampling=True,
+            tile_based_geometries=True,
+            stac_time_budget=stac_time_budget,
+        )
 
     @typechecked
     def estimate_input_pixel_from_stac(
@@ -2507,7 +2548,7 @@ class GpsBatchJobs(backend.BatchJobs):
         log the STAC based estimate of each `load_collection` next to the legacy one, without affecting the job.
         """
         config = get_backend_config()
-        if config.stac_size_estimation != "shadow":
+        if config.stac_size_estimation not in ("shadow", "on"):
             return
         try:
             env, source_constraints = dry_run()
@@ -2558,11 +2599,11 @@ class GpsBatchJobs(backend.BatchJobs):
             if config.job_option_tuning_input_pixel_estimation == "legacy":
                 return GpsProcessing().calculate_estimated_input_pixel(env, source_constraints, strict=True)
             # The STAC requests also respect the overall deadline, so that a timed out thread ends soon as well.
-            return GpsProcessing().estimate_input_pixel_from_stac(
+            # `stop_above` (early out) is not needed: the estimate per `load_collection` is cheap apart from STAC.
+            return GpsProcessing().estimate_input_pixel_for_tuning(
                 env,
                 source_constraints,
-                time_budget=min(config.stac_size_estimation_time_budget, deadline - time.monotonic()),
-                stop_above=stop_above,
+                stac_time_budget=max(0.0, min(config.stac_size_estimation_time_budget, deadline - time.monotonic())),
             )
 
         profile = JobProfile(

@@ -19,7 +19,13 @@ import dateutil.parser
 import numpy
 import pyproj
 import shapely
-from openeo.metadata._estimates import StacSizeEstimator, _RequestFailure, _SpatialGrid, _bbox_to_wgs84, _cql2_filter_from_properties
+from openeo.metadata._estimates import (
+    StacSizeEstimator,
+    _RequestFailure,
+    _SpatialGrid,
+    _bbox_to_wgs84,
+    _cql2_filter_from_properties,
+)
 from openeo.util import BBoxDict, normalize_crs_or_passthrough
 from openeo.utils.caching import CACHE_MISS, BasicCache
 from openeo_driver.backend import LoadParameters
@@ -120,6 +126,59 @@ def _grid_from_steps(metadata: dict) -> Optional[_SpatialGrid]:
     return None
 
 
+# Size (in degrees) of the bounding box around the center of the spatial extent to estimate the temporal
+# dimension size from: the number of observations at a single location, rather than the number of distinct
+# acquisition days anywhere in a large extent (which would e.g. approach daily for Sentinel-2 over a continent).
+TEMPORAL_PROBE_SIZE = 0.01
+
+
+def _temporal_probe_bbox(bbox: BBoxDict) -> BBoxDict:
+    """Small bounding box (in EPSG:4326) around the center of the given one, or the bounding box itself."""
+    bounds = _bbox_to_wgs84(bbox)
+    if not bounds:
+        return bbox
+    west, south, east, north = bounds
+    if west > east or (east - west <= TEMPORAL_PROBE_SIZE and north - south <= TEMPORAL_PROBE_SIZE):
+        return bbox
+    x, y, d = (west + east) / 2, (south + north) / 2, TEMPORAL_PROBE_SIZE / 2
+    return BBoxDict(west=x - d, south=y - d, east=x + d, north=y + d, crs=4326)
+
+
+def _estimate_temporal_dimension_size(
+    estimator: StacSizeEstimator, *, bbox: BBoxDict, datetime, exclusive_end, filter: Optional[dict]
+) -> Optional[int]:
+    """Like `StacSizeEstimator.estimate_temporal_dimension_size`, but unknown for a full single-day probe page."""
+    t = estimator.estimate_temporal_dimension_size(
+        bbox=bbox, datetime=datetime, exclusive_end=exclusive_end, filter=filter
+    )
+    bounds = _bbox_to_wgs84(bbox)
+    probe = estimator._probe(bounds, datetime, filter) if bounds else None
+    if t is not None and t < 2 and probe and len(probe.features) >= estimator.limit:
+        # Full probe page within a single day: can not be extrapolated, so the actual size is unknown.
+        return None
+    return t
+
+
+def cql2_filter_from_properties(metadata: dict, properties: Optional[dict]) -> Optional[dict]:
+    """
+    CQL2-JSON filter from the `properties` (property filter process graphs) of a `load_collection`,
+    with the `property_filter_adaptations` of the collection (if any),
+    falling back on the generic translation of the openeo client, or None when not possible.
+    """
+    from openeogeotrellis.stac.property_filter import AdaptingPropertyFilter, PropertyFilter
+
+    if not properties:
+        return None
+    data_source = (metadata.get("_vito") or {}).get("data_source") or {}
+    adaptations = (data_source.get("load_stac_feature_flags") or {}).get("property_filter_adaptations")
+    try:
+        if adaptations:
+            return AdaptingPropertyFilter(properties, adaptations=adaptations).to_cql2_json()
+        return PropertyFilter(properties).to_cql2_json()
+    except Exception:
+        return _cql2_filter_from_properties(properties)
+
+
 def estimate_load_collection_dimension_sizes(
     *,
     metadata: dict,
@@ -130,6 +189,7 @@ def estimate_load_collection_dimension_sizes(
 ) -> Optional[DimensionSizeEstimate]:
     """
     Estimate the native dimension sizes of a `load_collection` from the STAC collection behind it.
+    The temporal dimension size is estimated as the number of observations around the center of the spatial extent.
 
     :param metadata: layer catalog metadata of the collection
     :param spatial_extent: bounding box (`west`, `south`, `east`, `north` and optional `crs`) to load
@@ -137,6 +197,7 @@ def estimate_load_collection_dimension_sizes(
     :param time_budget: overall time budget (in seconds) of the STAC requests
     :param properties: (optional) `properties` of the `load_collection` (e.g. cloud cover predicates),
         best-effort translated to a CQL2 filter on the STAC item search.
+        When the filtered temporal estimate fails, it is retried without filter (an upper limit).
 
     :return: estimated dimension sizes, or None when there is no STAC collection to estimate from.
     """
@@ -151,7 +212,7 @@ def estimate_load_collection_dimension_sizes(
         crs=spatial_extent.get("crs") or 4326,
     )
     start, end = temporal_extent
-    cql2_filter = _cql2_filter_from_properties(properties)
+    cql2_filter = cql2_filter_from_properties(metadata, properties)
     estimator = StacSizeEstimator(url, time_budget=time_budget, cache=_request_cache)
     x, y = estimator.estimate_spatial_dimension_sizes(
         bbox=bbox, datetime=(start, end), fallback_grid=_grid_from_steps(metadata), filter=cql2_filter
@@ -161,7 +222,14 @@ def estimate_load_collection_dimension_sizes(
     if smart_bool(data_source.get("consider_as_singular_time_step", False)):
         t = 1
     else:
-        t = estimator.estimate_temporal_dimension_size(bbox=bbox, datetime=(start, end), exclusive_end=end, filter=cql2_filter)
+        t = None
+        probe_bbox = _temporal_probe_bbox(bbox)
+        for f in ([cql2_filter] if cql2_filter else []) + [None]:
+            t = _estimate_temporal_dimension_size(
+                estimator, bbox=probe_bbox, datetime=(start, end), exclusive_end=end, filter=f
+            )
+            if t is not None:
+                break
     return DimensionSizeEstimate(x=x, y=y, t=t, crs=crs)
 
 
@@ -183,7 +251,6 @@ def _round_up_to_chunk(size: float) -> float:
     if size > _MAX_ROUNDED_CHUNK_PIXELS:
         return size
     return float(max(_MIN_CHUNK_PIXELS, 2 ** math.ceil(math.log2(max(size, 1)))))
-
 
 
 def _geometry_coverage_fraction(
@@ -344,7 +411,10 @@ def estimate_load_collection_pixels_from_stac(
     if stac_estimate is None:
         return None, {"code": "NoStacEstimate", "message": f"No STAC collection for {collection_id!r}"}
     if None in (stac_estimate.x, stac_estimate.y, stac_estimate.t):
-        return None, {"code": "NoStacEstimate", "message": f"Incomplete STAC estimate for {collection_id!r}: {stac_estimate}"}
+        return None, {
+            "code": "NoStacEstimate",
+            "message": f"Incomplete STAC estimate for {collection_id!r}: {stac_estimate}",
+        }
 
     nr_bands = params.nr_bands
     native_pixels = float(stac_estimate.x * stac_estimate.y * stac_estimate.t * nr_bands)
