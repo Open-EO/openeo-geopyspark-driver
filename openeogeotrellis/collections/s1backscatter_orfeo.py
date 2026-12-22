@@ -356,6 +356,9 @@ class S1BackscatterOrfeo:
         For legacy client: keeps legacy format, returns opensearch-formatted properties.
         """
         if use_stac_client:
+            if "properties.sat:orbit_state" in extra_properties:
+                extra_properties = dict(extra_properties)
+                extra_properties["sat:orbit_state"] = extra_properties.pop("properties.sat:orbit_state")
             # STAC client allows both legacy and STAC property keys.
             allowed_property_keys = set(S1BackscatterOrfeo._PROPERTY_KEYS_MAPPING.keys())
             user_props = {k: v for k, v in extra_properties.items() if k in allowed_property_keys}

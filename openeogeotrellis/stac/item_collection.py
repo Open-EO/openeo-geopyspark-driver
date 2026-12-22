@@ -53,7 +53,12 @@ from openeogeotrellis.stac.extents import (
 )
 from openeogeotrellis.stac.item_deduplicator import ItemDeduplicator, deduplicator_from_feature_flags
 from openeogeotrellis.stac.own_job import await_dependency_job
-from openeogeotrellis.stac.property_filter import AdaptingPropertyFilter, PropertyFilter, PropertyFilterPGMap
+from openeogeotrellis.stac.property_filter import (
+    AdaptingPropertyFilter,
+    PropertyFilter,
+    PropertyFilterPGMap,
+    auto_orbit_keys,
+)
 from openeogeotrellis.stac.stac_object_fetching import (
     STAC_API_BACKOFF_FACTOR,
     STAC_API_RETRY_TOTAL,
@@ -227,6 +232,7 @@ class ItemCollection:
         original_url: str = "n/a",
         per_page_limit: int = STAC_API_PER_PAGE_LIMIT_DEFAULT,
         max_items: Union[int, None] = STAC_API_MAX_ITEMS_DEFAULT,
+        require_complete: bool = False,
         filter_by_geometry: bool = False,
         spatial_filtering_geometries: Union[SpatialFilteringGeometries, None] = None,
         post_query_property_filtering: bool = POST_QUERY_PROPERTY_FILTERING_DEFAULT,
@@ -337,7 +343,8 @@ class ItemCollection:
                     collections=collection.id,
                     bbox=query_bbox,
                     intersects=intersects_geometry,
-                    max_items=max_items,
+                    # Probe one extra raw item to distinguish an exact fit from truncation.
+                    max_items=max_items + 1 if require_complete and max_items else max_items,
                     limit=per_page_limit,
                     datetime=query_datetime,
                     filter=cql2_filter,
@@ -364,7 +371,14 @@ class ItemCollection:
                     )
                 )
                 _dev_log.info(f"ItemCollection.from_stac_api: {tracking_iter_raw=!s} {tracking_iter_filtered=!s}")
-                if max_items and tracking_iter_raw.count >= max_items:
+                if require_complete and max_items and tracking_iter_raw.count > max_items:
+                    raise LoadStacException(
+                        url=original_url,
+                        status_code=400,
+                        info="AUTO orbit selection requires a complete search, but the STAC query exceeded "
+                        f"{max_items} items. Narrow the extent or specify an orbit state.",
+                    )
+                if not require_complete and max_items and tracking_iter_raw.count >= max_items:
                     logger.warning(
                         f"load_stac:  {collection.id} reached {max_items=}: {tracking_iter_raw!s}, item collection is probably incomplete"
                     )
@@ -374,6 +388,8 @@ class ItemCollection:
                     seen_item_ids.update(item.id for item in items)
 
             _dev_log.info(f"ItemCollection.from_stac_api: Collected {len(items)} items (from {query_bboxes=})")
+        except LoadStacException:
+            raise
         except Exception as e:
             raise LoadStacException(
                 url=original_url, info=f"failed to construct ItemCollection from STAC API. {query_info=} {e=}"
@@ -400,6 +416,17 @@ class ItemCollection:
         items = deduplicator.deduplicate(items=self.items)
         _dev_log.info(f"ItemCollection.deduplicated: from {orig_count} to {len(items)} items")
         return ItemCollection(items=items)
+
+    def predominant_orbit(self) -> "ItemCollection":
+        """Keep the most frequent valid orbit state, preferring ascending on ties."""
+        ascending, descending = [], []
+        for item in self.items:
+            state = str(item.properties.get("sat:orbit_state")).lower()
+            if state == "ascending":
+                ascending.append(item)
+            elif state == "descending":
+                descending.append(item)
+        return ItemCollection(items=ascending if len(ascending) >= len(descending) else descending)
 
     def iter_items_with_band_assets(self) -> Iterator[Tuple[pystac.Item, Dict[str, pystac.Asset]]]:
         """Iterate over items along with their band assets only."""
@@ -573,6 +600,7 @@ def construct_item_collection(
     feature_flags = feature_flags or {}
 
     netcdf_with_time_dimension = False
+    auto_orbit = False
 
     if source_resolvers is None:
         source_resolvers = _default_source_resolvers(user=user, batch_jobs=batch_jobs, stac_io=stac_io)
@@ -627,6 +655,12 @@ def construct_item_collection(
             band_names = stac_metadata_parser.bands_from_stac_collection(collection=collection).band_names()
             _dev_log.info(f"construct_item_collection: STAC API Collection {collection.id!r}, {band_names=}, {netcdf_with_time_dimension=}")
 
+            # AUTO is a local selection over the full search result, never a STAC query value.
+            if collection.id.lower() in {"sentinel-1-grd", "sentinel1-grd"}:
+                if keys := auto_orbit_keys(property_filter_pg_map, env):
+                    auto_orbit = True
+                    property_filter_pg_map = {k: v for k, v in property_filter_pg_map.items() if k not in keys}
+
             # TODO: _experimental_properties_prefix is just a temporary feature flag to allow easy fall back to old behavior.
             #       Ideally however, this prefix stuff should just be dropped #1584
             properties_prefix = feature_flags.get("_experimental_properties_prefix", "")
@@ -656,6 +690,7 @@ def construct_item_collection(
                     # TODO #1312 why skipping datetime filter especially for netcdf with time dimension?
                     skip_datetime_filter=netcdf_with_time_dimension,
                     per_page_limit=feature_flags.get("stac_api_per_page_limit", STAC_API_PER_PAGE_LIMIT_DEFAULT),
+                    require_complete=auto_orbit,
                     max_items=feature_flags.get("stac_api_max_items", STAC_API_MAX_ITEMS_DEFAULT),
                     filter_by_geometry=feature_flags.get(
                         "stac_api_filter_by_geometry", stac_api_filter_by_geometry_default
@@ -691,6 +726,9 @@ def construct_item_collection(
     #       - enable by default or only do it on STAC API usage?
     if deduplicator := deduplicator_from_feature_flags(feature_flags=feature_flags, id=url):
         item_collection = item_collection.deduplicated(deduplicator=deduplicator)
+
+    if auto_orbit:
+        item_collection = item_collection.predominant_orbit()
 
     return StacSource(
         item_collection=item_collection,
