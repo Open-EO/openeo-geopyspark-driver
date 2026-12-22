@@ -15,6 +15,7 @@ import pytest
 import requests
 from elasticsearch.exceptions import ConnectionTimeout
 from openeo.util import deep_get
+from openeo_driver.constants import ASSET_PROPERTY
 from openeo_driver.jobregistry import JOB_STATUS, JobRegistryInterface
 from openeo_driver.testing import (
     TEST_USER,
@@ -855,7 +856,7 @@ class TestBatchJobs:
                 "assets": {
                     "openEO_2017-11-21Z.tif": {
                         "href": f"{job_dir}/openEO_2017-11-21Z.tif",
-                        "output_dir": str(job_dir),  # dir on local file, not in object storage
+                        ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),  # dir on local file, not in object storage
                         "type": "image/tiff; application=geotiff",
                         "roles": ["data"],
                         "bands": [{"name": "ndvi", "common_name": None, "wavelength_um": None}],
@@ -925,6 +926,7 @@ class TestBatchJobs:
             'assets': {
                 'openEO_2017-11-21Z.tif': {
                     'href': f'{output_dir_s3_url}/openEO_2017-11-21Z.tif',
+                    # Legacy (pre-#1888) property name, as persisted for older jobs.
                     'output_dir': output_dir_s3_url,  # Will not exist on the local file system at download time.
                     'type': 'image/tiff; application=geotiff',
                     'roles': ['data'],
@@ -1077,6 +1079,7 @@ class TestBatchJobs:
             'assets': {
                 'openEO_2017-11-21Z.tif': {
                     'href': f'{output_dir_s3_url}/openEO_2017-11-21Z.tif',
+                    # Legacy (pre-#1888) property name, as persisted for older jobs.
                     'output_dir': output_dir_s3_url,  # Will not exist on the local file system at download time.
                     'type': 'image/tiff; application=geotiff',
                     'roles': ['data'],
@@ -1173,7 +1176,7 @@ class TestBatchJobs:
             'assets': {
                 'openEO_2017-11-21Z.tif': {
                     'href': f'{job_dir}/openEO_2017-11-21Z.tif',
-                    'output_dir': str(job_dir),  # dir on local file, not in object storage
+                    ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),  # dir on local file, not in object storage
                     'type': 'image/tiff; application=geotiff',
                     'roles': ['data'],
                     'bands': [{
@@ -1720,7 +1723,7 @@ class TestBatchJobs:
             "assets": {
                 "openEO_2017-11-21Z.tif": {
                     "href": f"{job_dir}/openEO_2017-11-21Z.tif",
-                    "output_dir": str(job_dir),  # dir on local file, not in object storage
+                    ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),  # dir on local file, not in object storage
                     "type": "image/tiff; application=geotiff",
                     "roles": ["data"],
                     "bands": [{"name": "ndvi", "common_name": None, "wavelength_um": None}],
@@ -1830,7 +1833,7 @@ class TestBatchJobs:
             "assets": {
                 "openEO_2017-11-21Z.tif": {
                     "href": f"{job_dir}/openEO_2017-11-21Z.tif",
-                    "output_dir": str(job_dir),  # dir on local file, not in object storage
+                    ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),  # dir on local file, not in object storage
                     "type": "image/tiff; application=geotiff",
                     "roles": ["data"],
                     "bands": [{"name": "ndvi", "common_name": None, "wavelength_um": None}],

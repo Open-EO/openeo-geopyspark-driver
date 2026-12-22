@@ -13,6 +13,7 @@ import pyproj
 import shapely.geometry
 from openeo.internal.process_graph_visitor import ProcessGraphVisitor
 from openeo.util import Rfc3339
+from openeo_driver.constants import ASSET_PROPERTY
 from openeo_driver.datacube import DriverVectorCube
 from openeo_driver.delayed_vector import DelayedVector
 from openeo_driver.dry_run import DryRunDataTracer
@@ -304,6 +305,31 @@ def convert_asset_outputs_to_s3_urls(job_metadata: dict, *, output_href: Callabl
         replace_hrefs(item.get("assets", {}))
 
     return job_metadata
+
+
+# Legacy names of internal properties, as possibly persisted in the results metadata of older jobs
+# (`job_metadata.json` or job registry) before they were prefixed with an underscore.
+# TODO: remove once results of jobs from before the switch have expired. (#1888)
+_LEGACY_ASSET_PROPERTIES = {"output_dir": ASSET_PROPERTY.OUTPUT_DIR}
+
+
+def convert_legacy_properties(results_metadata: dict) -> dict:
+    """
+    Rename legacy internal properties of assets in (persisted) results metadata
+    to their current counterparts. Modifies the given dict in place and returns it.
+    """
+    if not results_metadata:
+        return results_metadata
+
+    containers = [results_metadata, *(results_metadata.get("items") or [])]
+    for container in containers:
+        for asset in (container.get("assets") or {}).values():
+            for legacy_name, name in _LEGACY_ASSET_PROPERTIES.items():
+                if legacy_name in asset:
+                    value = asset.pop(legacy_name)
+                    asset.setdefault(name, value)
+
+    return results_metadata
 
 
 def href_from_job_local_path(
