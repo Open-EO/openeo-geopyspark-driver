@@ -194,6 +194,16 @@ class PropertyFilter:
         return PropertyFilter(properties, env=self._env, properties_prefix=self._properties_prefix)
 
 
+def auto_orbit_keys(properties: PropertyFilterPGMap, env: EvalEnv) -> List[str]:
+    """Original property keys requesting local orbit selection."""
+    return [
+        key
+        for key, condition in properties.items()
+        if PropertyFilter._strip_properties_prefix(key) in {"sat:orbit_state", "orbitDirection"}
+        and str(filter_properties.extract_literal_match(condition, env=env).get("eq")).lower() == "auto"
+    ]
+
+
 class AdaptingPropertyFilter(PropertyFilter):
     """
     PropertyFilter subclass with extra mapping of (legacy) property names and values.

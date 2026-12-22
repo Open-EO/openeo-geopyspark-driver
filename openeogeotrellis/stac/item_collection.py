@@ -33,7 +33,6 @@ import pystac_client
 import pystac_client.stac_api_io
 from openeo.metadata import _StacMetadataParser
 from openeo.util import Rfc3339, dict_no_none, TimingLogger
-from openeo_driver import filter_properties
 from openeo_driver.backend import BatchJobMetadata
 from openeo_driver.errors import (
     ProcessParameterUnsupportedException,
@@ -54,7 +53,12 @@ from openeogeotrellis.stac.extents import (
 )
 from openeogeotrellis.stac.item_deduplicator import ItemDeduplicator, deduplicator_from_feature_flags
 from openeogeotrellis.stac.own_job import await_dependency_job
-from openeogeotrellis.stac.property_filter import AdaptingPropertyFilter, PropertyFilter, PropertyFilterPGMap
+from openeogeotrellis.stac.property_filter import (
+    AdaptingPropertyFilter,
+    PropertyFilter,
+    PropertyFilterPGMap,
+    auto_orbit_keys,
+)
 from openeogeotrellis.stac.stac_object_fetching import (
     STAC_API_BACKOFF_FACTOR,
     STAC_API_RETRY_TOTAL,
@@ -228,6 +232,7 @@ class ItemCollection:
         original_url: str = "n/a",
         per_page_limit: int = STAC_API_PER_PAGE_LIMIT_DEFAULT,
         max_items: Union[int, None] = STAC_API_MAX_ITEMS_DEFAULT,
+        require_complete: bool = False,
         filter_by_geometry: bool = False,
         spatial_filtering_geometries: Union[SpatialFilteringGeometries, None] = None,
         post_query_property_filtering: bool = POST_QUERY_PROPERTY_FILTERING_DEFAULT,
@@ -338,7 +343,8 @@ class ItemCollection:
                     collections=collection.id,
                     bbox=query_bbox,
                     intersects=intersects_geometry,
-                    max_items=max_items,
+                    # Probe one extra raw item to distinguish an exact fit from truncation.
+                    max_items=max_items + 1 if require_complete and max_items else max_items,
                     limit=per_page_limit,
                     datetime=query_datetime,
                     filter=cql2_filter,
@@ -365,7 +371,14 @@ class ItemCollection:
                     )
                 )
                 _dev_log.info(f"ItemCollection.from_stac_api: {tracking_iter_raw=!s} {tracking_iter_filtered=!s}")
-                if max_items and tracking_iter_raw.count >= max_items:
+                if require_complete and max_items and tracking_iter_raw.count > max_items:
+                    raise LoadStacException(
+                        url=original_url,
+                        status_code=400,
+                        info="AUTO orbit selection requires a complete search, but the STAC query exceeded "
+                        f"{max_items} items. Narrow the extent or specify an orbit state.",
+                    )
+                if not require_complete and max_items and tracking_iter_raw.count >= max_items:
                     logger.warning(
                         f"load_stac:  {collection.id} reached {max_items=}: {tracking_iter_raw!s}, item collection is probably incomplete"
                     )
@@ -375,6 +388,8 @@ class ItemCollection:
                     seen_item_ids.update(item.id for item in items)
 
             _dev_log.info(f"ItemCollection.from_stac_api: Collected {len(items)} items (from {query_bboxes=})")
+        except LoadStacException:
+            raise
         except Exception as e:
             raise LoadStacException(
                 url=original_url, info=f"failed to construct ItemCollection from STAC API. {query_info=} {e=}"
@@ -641,15 +656,10 @@ def construct_item_collection(
             _dev_log.info(f"construct_item_collection: STAC API Collection {collection.id!r}, {band_names=}, {netcdf_with_time_dimension=}")
 
             # AUTO is a local selection over the full search result, never a STAC query value.
-            if (
-                collection.id.lower() in {"sentinel-1-grd", "sentinel1-grd"}
-                and "sat:orbit_state" in property_filter_pg_map
-            ):
-                match = filter_properties.extract_literal_match(property_filter_pg_map["sat:orbit_state"], env=env)
-                auto_orbit = match in ({"eq": "AUTO"}, {"eq": "auto"})
-                if auto_orbit:
-                    property_filter_pg_map = dict(property_filter_pg_map)
-                    del property_filter_pg_map["sat:orbit_state"]
+            if collection.id.lower() in {"sentinel-1-grd", "sentinel1-grd"}:
+                if keys := auto_orbit_keys(property_filter_pg_map, env):
+                    auto_orbit = True
+                    property_filter_pg_map = {k: v for k, v in property_filter_pg_map.items() if k not in keys}
 
             # TODO: _experimental_properties_prefix is just a temporary feature flag to allow easy fall back to old behavior.
             #       Ideally however, this prefix stuff should just be dropped #1584
@@ -680,6 +690,7 @@ def construct_item_collection(
                     # TODO #1312 why skipping datetime filter especially for netcdf with time dimension?
                     skip_datetime_filter=netcdf_with_time_dimension,
                     per_page_limit=feature_flags.get("stac_api_per_page_limit", STAC_API_PER_PAGE_LIMIT_DEFAULT),
+                    require_complete=auto_orbit,
                     max_items=feature_flags.get("stac_api_max_items", STAC_API_MAX_ITEMS_DEFAULT),
                     filter_by_geometry=feature_flags.get(
                         "stac_api_filter_by_geometry", stac_api_filter_by_geometry_default

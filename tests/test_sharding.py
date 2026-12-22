@@ -14,10 +14,13 @@ from openeo_driver.backend import LoadParameters
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import RasterCubeResult
+from openeo_driver.utils import EvalEnv
 from py4j.protocol import Py4JJavaError
 from pyspark.errors.exceptions.captured import convert_exception
 
+from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.deploy.batch_job import run_job
+from openeogeotrellis.layercatalog import GeoPySparkLayerCatalog
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube
 from openeogeotrellis.job_results.items import SaveResultFormatOptions
 from openeogeotrellis.sharding import (
@@ -67,6 +70,21 @@ def _graph(
             "result": True,
         },
     }
+
+
+@pytest.mark.parametrize("key", ["sat:orbit_state", "properties.sat:orbit_state", "orbitDirection"])
+@pytest.mark.parametrize("orbit", ["AUTO", "auto", "ascending", "descending"])
+def test_orbit_shard_planning(key, orbit, monkeypatch):
+    catalog = GeoPySparkLayerCatalog(all_metadata=[])
+    monkeypatch.setattr(catalog, "_load_collection_cached", lambda *args, **kwargs: "loaded")
+    eq = {"process_id": "eq", "arguments": {"x": {"from_parameter": "value"}, "y": orbit}, "result": True}
+    params = LoadParameters(properties={key: {"process_graph": {"eq": eq}}})
+    env = EvalEnv({EVAL_ENV_KEY.SHARD: Shard.planning(), EVAL_ENV_KEY.DO_EXTENT_CHECK: False})
+    if orbit.lower() == "auto":
+        with pytest.raises(ShardingNotPossible, match="full load extent"):
+            catalog.load_collection("SENTINEL1_GRD", params, env)
+    else:
+        assert catalog.load_collection("SENTINEL1_GRD", params, env) == "loaded"
 
 
 class TestIneligibilityReason:

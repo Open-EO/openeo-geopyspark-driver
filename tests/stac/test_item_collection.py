@@ -18,6 +18,7 @@ from openeo_driver.util.geometry import BoundingBox
 
 from openeogeotrellis.backend import GpsBatchJobs
 from openeogeotrellis.job_registry import InMemoryJobRegistry
+from openeogeotrellis.stac.exceptions import LoadStacException
 from openeogeotrellis.stac.extents import SpatioTemporalExtent
 from openeogeotrellis.stac.item_collection import (
     STAC_API_PER_PAGE_LIMIT_DEFAULT,
@@ -879,7 +880,8 @@ def test_supports_item_search(tmp_path, catalog, expected):
         (None, ["ascending", "descending"], ["0", "1"]),
     ],
 )
-def test_sentinel1_orbit_selection(orbit, states, expected):
+@pytest.mark.parametrize("key_name", ["sat:orbit_state", "properties.sat:orbit_state"])
+def test_sentinel1_orbit_selection(orbit, states, expected, key_name):
     server = DummyStacApiServer()
     collection_id = "sentinel-1-grd"
     server.define_collection(collection_id)
@@ -909,7 +911,7 @@ def test_sentinel1_orbit_selection(orbit, states, expected):
                 }
             }
         }
-        for key, value in [("platform", "s1a"), ("sat:orbit_state", orbit)]
+        for key, value in [("platform", "s1a"), (key_name, orbit)]
         if value is not None
     }
     with server.serve() as root:
@@ -920,3 +922,28 @@ def test_sentinel1_orbit_selection(orbit, states, expected):
             feature_flags={"use-filter-extension": orbit != "ascending"},
         )
     assert sorted(item.id for item in source.item_collection.items) == expected
+
+
+def test_auto_orbit_search_limit():
+    server = DummyStacApiServer()
+    server.define_collection("sentinel-1-grd")
+    for i, state in enumerate(["ascending", "descending", "descending"]):
+        server.define_item(
+            collection_id="sentinel-1-grd",
+            item_id=str(i),
+            datetime=f"2024-01-0{i+1}T12:00:00Z",
+            bbox=[3, 50, 4, 51],
+            properties={"sat:orbit_state": state},
+        )
+    eq = {"process_id": "eq", "arguments": {"x": {"from_parameter": "value"}, "y": "AUTO"}, "result": True}
+    filters = {"sat:orbit_state": {"process_graph": {"eq": eq}}}
+    with server.serve() as root:
+        url = f"{root}/collections/sentinel-1-grd"
+        with pytest.raises(LoadStacException, match="exceeded 2 items") as exc:
+            construct_item_collection(url=url, property_filter_pg_map=filters, feature_flags={"stac_api_max_items": 2})
+        assert exc.value.status_code == 400
+
+        source = construct_item_collection(
+            url=url, property_filter_pg_map=filters, feature_flags={"stac_api_max_items": 3}
+        )
+        assert sorted(item.id for item in source.item_collection.items) == ["1", "2"]

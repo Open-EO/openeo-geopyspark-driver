@@ -46,6 +46,12 @@ requires_orfeo_toolbox = pytest.mark.skipif(
 class TestBuildFilterProperties:
     """Tests for S1BackscatterOrfeo._build_filter_properties"""
 
+    def test_prefixed_auto_orbit(self):
+        result = S1BackscatterOrfeo._build_filter_properties(
+            extra_properties={"properties.sat:orbit_state": "AUTO"}, use_stac_client=True
+        )
+        assert result["sat:orbit_state"] == "auto"
+
     def test_stac_client_defaults(self):
         """STAC client should return default STAC-formatted properties when no extra properties provided."""
         result = S1BackscatterOrfeo._build_filter_properties(extra_properties={}, use_stac_client=True)

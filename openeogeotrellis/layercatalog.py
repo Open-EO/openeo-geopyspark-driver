@@ -45,6 +45,8 @@ from openeogeotrellis.constants import EVAL_ENV_KEY
 from openeogeotrellis.geopysparkdatacube import GeopysparkDataCube, GeopysparkCubeMetadata
 from openeogeotrellis.geopysparkcubemetadata import clean_number_pair
 from openeogeotrellis.load_stac import load_stac
+from openeogeotrellis.sharding import ShardingNotPossible
+from openeogeotrellis.stac.property_filter import auto_orbit_keys
 from openeogeotrellis.util.projection import is_utm_epsg_code
 from openeogeotrellis.processgraphvisiting import GeotrellisTileProcessGraphVisitor
 from openeo_driver.util.logging import DeveloperLogger
@@ -129,6 +131,9 @@ class GeoPySparkLayerCatalog(CollectionCatalog):
                     )
 
         if shard := env.get(EVAL_ENV_KEY.SHARD):
+            # During planning the callback parameters are available and the extent is still global.
+            if auto_orbit_keys(load_params.properties or {}, env):
+                raise ShardingNotPossible("AUTO orbit selection requires the full load extent")
             load_params = shard.restrict_load_params(load_params)
 
         return self._load_collection_cached(
