@@ -867,3 +867,56 @@ def test_supports_item_search(tmp_path, catalog, expected):
 
     collection = pystac.Collection.from_dict(StacDummyBuilder.collection(links=links))
     assert _supports_item_search(collection) == expected
+
+
+@pytest.mark.parametrize(
+    ["orbit", "states", "expected"],
+    [
+        ("AUTO", ["ascending", "descending", "DESCENDING", None], ["1", "2"]),
+        ("auto", ["descending", "ascending"], ["1"]),
+        ("AUTO", [None, "unknown"], []),
+        ("ascending", ["ascending", "descending", "descending"], ["0"]),
+        (None, ["ascending", "descending"], ["0", "1"]),
+    ],
+)
+def test_sentinel1_orbit_selection(orbit, states, expected):
+    server = DummyStacApiServer()
+    collection_id = "sentinel-1-grd"
+    server.define_collection(collection_id)
+    for i, state in enumerate(states):
+        server.define_item(
+            collection_id=collection_id,
+            item_id=str(i),
+            datetime=f"2024-01-0{i+1}T12:00:00Z",
+            bbox=[3, 50, 4, 51],
+            properties={"platform": "s1a", **({"sat:orbit_state": state} if state else {})},
+        )
+    # This item would break the tie in favor of descending if counted before filtering.
+    server.define_item(
+        collection_id=collection_id,
+        item_id="excluded",
+        datetime="2024-01-09T12:00:00Z",
+        bbox=[3, 50, 4, 51],
+        properties={"platform": "s1b", "sat:orbit_state": "descending"},
+    )
+    filters = {
+        key: {
+            "process_graph": {
+                "eq": {
+                    "process_id": "eq",
+                    "arguments": {"x": {"from_parameter": "value"}, "y": value},
+                    "result": True,
+                }
+            }
+        }
+        for key, value in [("platform", "s1a"), ("sat:orbit_state", orbit)]
+        if value is not None
+    }
+    with server.serve() as root:
+        source = construct_item_collection(
+            url=f"{root}/collections/{collection_id}",
+            property_filter_pg_map=filters,
+            # The dummy server cannot evaluate two CQL predicates joined by AND.
+            feature_flags={"use-filter-extension": orbit != "ascending"},
+        )
+    assert sorted(item.id for item in source.item_collection.items) == expected

@@ -33,6 +33,7 @@ import pystac_client
 import pystac_client.stac_api_io
 from openeo.metadata import _StacMetadataParser
 from openeo.util import Rfc3339, dict_no_none, TimingLogger
+from openeo_driver import filter_properties
 from openeo_driver.backend import BatchJobMetadata
 from openeo_driver.errors import (
     ProcessParameterUnsupportedException,
@@ -401,6 +402,17 @@ class ItemCollection:
         _dev_log.info(f"ItemCollection.deduplicated: from {orig_count} to {len(items)} items")
         return ItemCollection(items=items)
 
+    def predominant_orbit(self) -> "ItemCollection":
+        """Keep the most frequent valid orbit state, preferring ascending on ties."""
+        ascending, descending = [], []
+        for item in self.items:
+            state = str(item.properties.get("sat:orbit_state")).lower()
+            if state == "ascending":
+                ascending.append(item)
+            elif state == "descending":
+                descending.append(item)
+        return ItemCollection(items=ascending if len(ascending) >= len(descending) else descending)
+
     def iter_items_with_band_assets(self) -> Iterator[Tuple[pystac.Item, Dict[str, pystac.Asset]]]:
         """Iterate over items along with their band assets only."""
         for item in self.items:
@@ -573,6 +585,7 @@ def construct_item_collection(
     feature_flags = feature_flags or {}
 
     netcdf_with_time_dimension = False
+    auto_orbit = False
 
     if source_resolvers is None:
         source_resolvers = _default_source_resolvers(user=user, batch_jobs=batch_jobs, stac_io=stac_io)
@@ -626,6 +639,17 @@ def construct_item_collection(
 
             band_names = stac_metadata_parser.bands_from_stac_collection(collection=collection).band_names()
             _dev_log.info(f"construct_item_collection: STAC API Collection {collection.id!r}, {band_names=}, {netcdf_with_time_dimension=}")
+
+            # AUTO is a local selection over the full search result, never a STAC query value.
+            if (
+                collection.id.lower() in {"sentinel-1-grd", "sentinel1-grd"}
+                and "sat:orbit_state" in property_filter_pg_map
+            ):
+                match = filter_properties.extract_literal_match(property_filter_pg_map["sat:orbit_state"], env=env)
+                auto_orbit = match in ({"eq": "AUTO"}, {"eq": "auto"})
+                if auto_orbit:
+                    property_filter_pg_map = dict(property_filter_pg_map)
+                    del property_filter_pg_map["sat:orbit_state"]
 
             # TODO: _experimental_properties_prefix is just a temporary feature flag to allow easy fall back to old behavior.
             #       Ideally however, this prefix stuff should just be dropped #1584
@@ -691,6 +715,9 @@ def construct_item_collection(
     #       - enable by default or only do it on STAC API usage?
     if deduplicator := deduplicator_from_feature_flags(feature_flags=feature_flags, id=url):
         item_collection = item_collection.deduplicated(deduplicator=deduplicator)
+
+    if auto_orbit:
+        item_collection = item_collection.predominant_orbit()
 
     return StacSource(
         item_collection=item_collection,
