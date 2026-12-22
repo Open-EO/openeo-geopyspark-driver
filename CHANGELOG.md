@@ -27,9 +27,6 @@ without compromising stable operations.
 - `aggregate_spatial`: Parquet and in-memory results are no longer converted to CSV and read back again: JSON, GeoParquet, NetCDF, CovJSON and vector cube conversion use the data directly, and a CSV file is only written when the result is requested as CSV (or for `run_udf`). Recommended settings: [docs/aggregate_spatial_output.md](docs/aggregate_spatial_output.md) ([openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671))
 - `scripts/batch_job_log4j2.xml`: log `org.apache.parquet` at `warn`, as its per-row `debug` logging made writing Parquet 4–5x slower. ([openeo-geotrellis-extensions#1012](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1012))
 - `save_result`: by default, include process graph node ID in output file names of type `GTiff`, `netCDF` and `Zarr`. This breaking change only applies to STAC 1.1 job results and `filename_prefix` can still be used to override it. ([#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
-- New backend config `stac_size_estimation` (default `"off"`): in `"shadow"` mode, batch job start logs a STAC based size estimate of each `load_collection` (based on the `derived_from` STAC collection) next to the legacy estimate, without affecting the job ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
-- `stac_size_estimation`: new mode `"on"` that uses the STAC based dimension sizes for the estimated input pixels of job option tuning (not for the extent check). The temporal size is now estimated around the center of the spatial extent, applies the `load_collection` property filters (e.g. `eo:cloud_cover`) and is unknown for a full single-day probe page ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
-- Batch jobs: better automatic job options. The number of executors now scales with the amount of input data, and jobs without Python use less memory, so resources better match what a job actually needs. ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 - `job_tracker_v2`: log the final Spark application error message at INFO instead of ERROR level.
 - Advertise the `filename_prefix` option for Zarr output. ([#2070](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2070))
 - Layer catalog management: preserve STAC 1.1 top-level band metadata (`eo:common_name`, wavelengths, `gsd`, etc.) when extracting collection band metadata. ([#2114](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2114))
@@ -43,6 +40,7 @@ without compromising stable operations.
   See [docs/job_options.md](docs/job_options.md). [#2009](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2009), part of [#1842](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1842)
 - `load_collection`: avoid a redundant shuffle before temporal reductions and time-series processing by partitioning spatially upfront when loading per product ([openeo-geotrellis-extensions#1081](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1081)).
 - Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs). ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
+- Batch jobs can use STAC estimates to scale executor counts with input size and allocate less memory to jobs without Python. ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 
 
 ## 0.74.0
