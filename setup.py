@@ -70,7 +70,7 @@ setup(
     ],
     tests_require=tests_require,
     install_requires=[
-        "openeo>=0.55.0",
+        "openeo>=0.56.0a4",
         "openeo_driver>=0.142.0a12.dev",
         "opentelemetry-api>=1.0.0",
         "prometheus-client>=0.20.0",

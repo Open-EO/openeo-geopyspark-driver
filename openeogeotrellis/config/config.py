@@ -309,6 +309,30 @@ class GpsBackendConfig(OpenEoBackendConfig):
     small_job_max_estimated_input_pixel: Optional[float] = None
     small_job_included_collections: Optional[List[str]] = None
 
+    """
+    STAC based estimation of the dimension sizes of `load_collection` data cubes
+    (see `openeogeotrellis.stac.size_estimation` and issue #1104):
+    - "off": disabled
+    - "shadow": estimate at batch job start and only log the result (next to the legacy estimate),
+      without affecting the job
+    """
+    stac_size_estimation: str = attrs.field(default="off", validator=attrs.validators.in_(["off", "shadow"]))
+    """Overall time budget (in seconds) for the STAC requests of a single STAC based size estimation."""
+    stac_size_estimation_time_budget: float = 5.0
+    """
+    Input pixel estimation used by job option tuning (e.g. small job detection):
+    - "legacy": heuristic estimate (`GpsProcessing.calculate_estimated_input_pixel`)
+    - "stac": STAC based estimate (`GpsProcessing.estimate_input_pixel_from_stac`)
+    """
+    job_option_tuning_input_pixel_estimation: str = attrs.field(
+        default="legacy", validator=attrs.validators.in_(["legacy", "stac"])
+    )
+    """
+    Timeout (in seconds) for determining automatic job options (dry run and input pixel estimation)
+    during the (synchronous) start job request. On timeout, no job options are tuned.
+    """
+    job_option_tuning_timeout: float = 30.0
+
     default_driver_memory: str = "8G"
 
     default_driver_memoryOverhead: str = "2G"

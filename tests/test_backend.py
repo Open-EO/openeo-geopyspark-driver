@@ -6,6 +6,8 @@ import math
 
 import os
 import re
+import threading
+import time
 from copy import deepcopy
 from typing import Union
 from unittest.mock import MagicMock
@@ -44,6 +46,8 @@ from openeogeotrellis.config.job_option_tuning import MaxExecutorsTuner, MemoryT
 from openeogeotrellis.config.job_option_tuning import ExecutorTuning, FirstApplicableTuner
 from openeogeotrellis.job_option_tuning import JobProfile, determine_auto_job_options
 from openeogeotrellis.job_options import JobOptions
+import openeogeotrellis.stac.size_estimation
+from openeogeotrellis.stac.size_estimation import DimensionSizeEstimate
 from openeogeotrellis.config import GpsBackendConfig, get_backend_config
 from openeogeotrellis.config.s3_config import S3Config
 from openeogeotrellis.geopysparkcubemetadata import Band
@@ -290,7 +294,13 @@ def test_calculate_estimated_input_pixel_sentinel2_real_job(backend_implementati
     assert estimated == pytest.approx(170479349.9419, rel=0.0001)  # actual result
 
 
+@pytest.mark.usefixtures("fake_stac_dimension_sizes")
 class TestSmallJobOptions:
+    @pytest.fixture(autouse=True)
+    def _stac_estimation(self):
+        with gps_config_overrides(job_option_tuning_input_pixel_estimation="stac"):
+            yield
+
     @staticmethod
     def _load_collection_graph(spatial_extent: dict, extra_nodes: int = 0) -> dict:
         process_graph = {
@@ -349,7 +359,9 @@ class TestSmallJobOptions:
             process_graph=process_graph,
             dry_run=dry_run or self._dry_run(backend_implementation, process_graph),
             process_registry=GpsProcessing().get_process_registry(api_version=self._API_VERSION),
-            estimate_input_pixel=lambda env, sc: GpsProcessing().calculate_estimated_input_pixel(env, sc, strict=True),
+            estimate_input_pixel=lambda env, sc, stop_above=None: GpsProcessing().estimate_input_pixel_from_stac(
+                env, sc, stop_above=stop_above
+            ),
             get_collection_metadata=batch_jobs._catalog.get_collection_metadata,
         )
 
@@ -372,6 +384,55 @@ class TestSmallJobOptions:
             assert [source_id.process_id for source_id, _ in source_constraints] == ["load_collection"]
             assert dry_run() == (env, source_constraints)
             assert dry_run_source_constraints.call_count == 1
+
+    def test_lazy_dry_run_thread_safe(self, backend_implementation):
+        batch_jobs = backend_implementation.batch_jobs
+        original = batch_jobs._dry_run_source_constraints
+
+        def slow_dry_run(**kwargs):
+            time.sleep(0.2)
+            return original(**kwargs)
+
+        with mock.patch.object(batch_jobs, "_dry_run_source_constraints", side_effect=slow_dry_run) as dry_run_mock:
+            dry_run = self._dry_run(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT))
+            results = []
+            threads = [threading.Thread(target=lambda: results.append(dry_run())) for _ in range(3)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert dry_run_mock.call_count == 1
+            assert len(results) == 3 and all(r is results[0] for r in results)
+
+    def test_timeout(self, backend_implementation, caplog):
+        batch_jobs = backend_implementation.batch_jobs
+        original = batch_jobs._dry_run_source_constraints
+
+        def slow_dry_run(**kwargs):
+            time.sleep(1)
+            return original(**kwargs)
+
+        process_graph = self._load_collection_graph(self.SMALL_EXTENT)
+        with gps_config_overrides(job_option_tuning_timeout=0.1), mock.patch.object(
+            batch_jobs, "_dry_run_source_constraints", side_effect=slow_dry_run
+        ) as dry_run_mock:
+            dry_run = self._dry_run(backend_implementation, process_graph)
+            start = time.monotonic()
+            assert (
+                batch_jobs._determine_auto_job_options(
+                    process_graph=process_graph,
+                    api_version=self._API_VERSION,
+                    dry_run=dry_run,
+                    logger_adapter=self._LOGGER_ADAPTER,
+                )
+                == {}
+            )
+            assert time.monotonic() - start < 0.5
+            assert "Determining automatic job options timed out after 0.1s" in caplog.text
+            # The request thread reuses the dry run of the abandoned tuning thread
+            env, source_constraints = dry_run()
+            assert [source_id.process_id for source_id, _ in source_constraints] == ["load_collection"]
+            assert dry_run_mock.call_count == 1
 
     def test_no_dry_run_when_too_many_nodes(self, backend_implementation):
         process_graph = self._load_collection_graph(self.SMALL_EXTENT, extra_nodes=9)
@@ -453,10 +514,15 @@ class TestSmallJobOptions:
         }
         assert self._check(backend_implementation, process_graph) is True
         with mock.patch(
-            "openeogeotrellis.backend.estimate_load_collection_pixels",
+            "openeogeotrellis.backend.estimate_load_collection_pixels_from_stac",
             side_effect=[(10, None), (None, {"code": "Failed"})],
         ):
             assert self._check(backend_implementation, process_graph) is False
+
+    def test_no_stac_estimate(self, backend_implementation, fake_stac_dimension_sizes):
+        fake_stac_dimension_sizes.side_effect = None
+        fake_stac_dimension_sizes.return_value = None
+        assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {}
 
     def test_non_load_collection_source(self, backend_implementation):
         process_graph = {
@@ -507,17 +573,19 @@ class TestSmallJobOptions:
         ["extent", "expected"],
         [
             # Very small: only the first tuner applies
-            ({"west": 5.0, "south": 51.0, "east": 5.001, "north": 51.001}, {"max-executors": 1, "min-executors": 1}),
+            (SMALL_EXTENT, {"max-executors": 1, "min-executors": 1}),
             # Small, but not very small: falls back to the second tuner
-            (SMALL_EXTENT, {"max-executors": 5, "min-executors": 1}),
+            ({"west": 5.0, "south": 51.0, "east": 5.1, "north": 51.1}, {"max-executors": 5, "min-executors": 1}),
             (LARGE_EXTENT, {}),
         ],
     )
     def test_first_applicable_tuner(self, backend_implementation, extent, expected):
         small_job = self._criteria()
-        # Very small: fewer estimated input pixels than SMALL_EXTENT
+        # Very small: fewer estimated input pixels than a 0.1 degree extent
+        # (tiny extents are all rounded up to the same minimal chunk size)
         small_extent_pixels = self._profile(
-            backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)
+            backend_implementation,
+            self._load_collection_graph({"west": 5.0, "south": 51.0, "east": 5.1, "north": 51.1}),
         ).estimated_input_pixel
         very_small_job = attrs.evolve(small_job, max_estimated_input_pixel=small_extent_pixels)
         tuner = FirstApplicableTuner(
@@ -531,6 +599,267 @@ class TestSmallJobOptions:
             assert self._determine(backend_implementation, self._load_collection_graph(extent)) == expected
 
 
+class _StacFixtures:
+    STAC_ROOT_URL = "https://stac.test/v1"
+    STAC_COLLECTION_URL = f"{STAC_ROOT_URL}/collections/dem"
+    STAC_SEARCH_URL = f"{STAC_ROOT_URL}/search"
+
+    @pytest.fixture(autouse=True)
+    def _clear_request_cache(self):
+        openeogeotrellis.stac.size_estimation._request_cache.clear()
+
+    @pytest.fixture
+    def stac(self, requests_mock):
+        requests_mock.get(
+            self.STAC_COLLECTION_URL,
+            json={
+                "type": "Collection",
+                "stac_version": "1.0.0",
+                "id": "dem",
+                "description": "DEM",
+                "license": "proprietary",
+                "extent": {"spatial": {"bbox": [[-180, -90, 180, 90]]}, "temporal": {"interval": [[None, None]]}},
+                "links": [{"rel": "root", "href": self.STAC_ROOT_URL}],
+            },
+        )
+        requests_mock.get(
+            self.STAC_ROOT_URL,
+            json={
+                "type": "Catalog",
+                "stac_version": "1.0.0",
+                "id": "root",
+                "description": "root",
+                "conformsTo": [
+                    "https://api.stacspec.org/v1.0.0/item-search",
+                    "https://api.stacspec.org/v1.0.0/item-search#filter",
+                    "http://www.opengis.net/spec/cql2/1.0/conf/cql2-json",
+                ],
+                "links": [{"rel": "search", "href": self.STAC_SEARCH_URL, "method": "POST"}],
+            },
+        )
+        requests_mock.post(
+            self.STAC_SEARCH_URL,
+            json={
+                "features": [
+                    {
+                        "properties": {"datetime": "2020-01-01T00:00:00Z", "proj:code": "EPSG:4326"},
+                        "assets": {"DEM": {"proj:transform": [0.001, 0, 0, 0, -0.001, 0]}},
+                    }
+                ]
+            },
+        )
+        return requests_mock
+
+    @pytest.fixture
+    def catalog_with_stac_link(self, backend_implementation):
+        catalog = backend_implementation.batch_jobs._catalog
+        metadata = deepcopy(catalog.get_collection_metadata("COPERNICUS_30"))
+        metadata.setdefault("links", []).append({"rel": "derived_from", "href": self.STAC_COLLECTION_URL})
+        # Patch on class level: the dry run uses its own catalog instance
+        with mock.patch.object(type(catalog), "get_collection_metadata", return_value=metadata):
+            yield
+
+
+class TestShadowStacSizeEstimation(_StacFixtures):
+    def _shadow(self, backend_implementation, process_graph: dict):
+        batch_jobs = backend_implementation.batch_jobs
+        logger_adapter = logging.LoggerAdapter(logging.getLogger(__name__), extra={})
+        dry_run = batch_jobs._lazy_dry_run(
+            process_graph=process_graph, api_version="1.2.0", user_id="john", logger_adapter=logger_adapter
+        )
+        batch_jobs._shadow_stac_size_estimation(dry_run=dry_run, logger_adapter=logger_adapter)
+
+    def test_off(self, backend_implementation, stac, catalog_with_stac_link, caplog):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        with gps_config_overrides(stac_size_estimation="off"):
+            self._shadow(backend_implementation, process_graph)
+        assert stac.call_count == 0
+        assert "STAC size estimation" not in caplog.text
+
+    def test_shadow(self, backend_implementation, stac, catalog_with_stac_link, caplog):
+        caplog.set_level(logging.INFO)
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        with gps_config_overrides(stac_size_estimation="shadow"):
+            self._shadow(backend_implementation, process_graph)
+        [message] = [r.getMessage() for r in caplog.records if "STAC size estimation shadow mode" in r.getMessage()]
+        comparison = json.loads(message.split(": ", 1)[1])
+        assert comparison == {
+            "collection_id": "COPERNICUS_30",
+            "nr_bands": 1,
+            "legacy": {"pixels": dirty_equals.IsPositiveFloat, "t": 1, "message": None},
+            "stac": {"url": self.STAC_COLLECTION_URL, "x": 10, "y": 10, "t": 1, "pixels": 100.0},
+        }
+
+    def test_shadow_failure_is_contained(self, backend_implementation, stac, catalog_with_stac_link, caplog):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        with gps_config_overrides(stac_size_estimation="shadow"), mock.patch(
+            "openeogeotrellis.backend.compare_load_collection_size_estimates", side_effect=RuntimeError("boom")
+        ):
+            self._shadow(backend_implementation, process_graph)
+        assert "STAC size estimation shadow mode: failed for 'COPERNICUS_30': RuntimeError('boom')" in caplog.text
+
+
+class TestEstimateInputPixelFromStac(_StacFixtures):
+    @pytest.fixture(autouse=True)
+    def no_chunk_rounding(self, monkeypatch):
+        monkeypatch.setattr("openeogeotrellis.stac.size_estimation._MAX_ROUNDED_CHUNK_PIXELS", 0)
+
+    def _estimate(self, backend_implementation, process_graph: dict):
+        dry_run = backend_implementation.batch_jobs._lazy_dry_run(
+            process_graph=process_graph,
+            api_version="1.2.0",
+            user_id="john",
+            logger_adapter=logging.LoggerAdapter(logging.getLogger(__name__), extra={}),
+        )
+        return GpsProcessing().estimate_input_pixel_from_stac(*dry_run())
+
+    @staticmethod
+    def _resample_graph(resolution, projection) -> dict:
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        del process_graph["lc"]["result"]
+        process_graph["resample"] = {
+            "process_id": "resample_spatial",
+            "arguments": {"data": {"from_node": "lc"}, "resolution": resolution, "projection": projection},
+            "result": True,
+        }
+        return process_graph
+
+    def test_native_resolution(self, backend_implementation, stac, catalog_with_stac_link, caplog):
+        caplog.set_level(logging.INFO)
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        # 0.01 degree extent on a 0.001 degree grid, 1 band, 1 observation
+        assert self._estimate(backend_implementation, process_graph) == 100.0
+        assert "native_pixels=100 (x=10 y=10)" in caplog.text
+
+    def test_resample_at_load_time(self, backend_implementation, stac, catalog_with_stac_link, caplog):
+        caplog.set_level(logging.INFO)
+        process_graph = self._resample_graph(resolution=0.002, projection=4326)
+        assert self._estimate(backend_implementation, process_graph) == 25.0
+        # Pixels at highest resolution are still logged
+        assert "native_pixels=100 (x=10 y=10)" in caplog.text
+
+    def test_resample_to_utm(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = self._resample_graph(resolution=100, projection=32631)
+        # About 700m x 1100m
+        assert self._estimate(backend_implementation, process_graph) == pytest.approx(8 * 12, abs=10)
+
+    def test_resample_without_projection_uses_native_crs(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = self._resample_graph(resolution=0.002, projection=None)
+        # Native CRS of the (test) collection is EPSG:4326
+        assert self._estimate(backend_implementation, process_graph) == 25.0
+
+    def test_resample_without_target_resolution(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = self._resample_graph(resolution=0, projection=4326)
+        assert self._estimate(backend_implementation, process_graph) == 100.0
+
+    def test_single_date(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        process_graph["lc"]["arguments"]["temporal_extent"] = ["2020-01-01", "2020-01-01"]
+        assert self._estimate(backend_implementation, process_graph) == 100.0
+        [search] = [r for r in stac.request_history if r.method == "POST"]
+        assert search.json()["datetime"] == "2020-01-01T00:00:00Z/2020-01-02T00:00:00Z"
+
+    def test_small_extent_rounded_up_to_chunk(self, backend_implementation, stac, catalog_with_stac_link, monkeypatch):
+        monkeypatch.setattr("openeogeotrellis.stac.size_estimation._MAX_ROUNDED_CHUNK_PIXELS", 512)
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        # 10x10 pixels are loaded as a minimal 128x128 chunk
+        assert self._estimate(backend_implementation, process_graph) == 128 * 128
+
+    def test_time_budget_exhausted(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        env, constraints = backend_implementation.batch_jobs._lazy_dry_run(
+            process_graph=process_graph,
+            api_version="1.2.0",
+            user_id="john",
+            logger_adapter=logging.LoggerAdapter(logging.getLogger(__name__), extra={}),
+        )()
+        assert GpsProcessing().estimate_input_pixel_from_stac(env, constraints, time_budget=0) is None
+        assert not stac.request_history
+
+    def test_stop_above(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        del process_graph["lc"]["result"]
+        process_graph["lc2"] = deepcopy(process_graph["lc"])
+        process_graph["lc2"]["arguments"]["temporal_extent"] = ["2020-02-01", "2020-02-02"]
+        process_graph["merge"] = {
+            "process_id": "merge_cubes",
+            "arguments": {"cube1": {"from_node": "lc"}, "cube2": {"from_node": "lc2"}},
+            "result": True,
+        }
+        dry_run = backend_implementation.batch_jobs._lazy_dry_run(
+            process_graph=process_graph,
+            api_version="1.2.0",
+            user_id="john",
+            logger_adapter=logging.LoggerAdapter(logging.getLogger(__name__), extra={}),
+        )
+        env, constraints = dry_run()
+        assert GpsProcessing().estimate_input_pixel_from_stac(env, constraints) == 200.0
+        # Early out after the first source
+        assert GpsProcessing().estimate_input_pixel_from_stac(env, constraints, stop_above=50) == 100.0
+        assert len([r for r in stac.request_history if r.method == "POST"]) == 3
+
+    def test_identical_loads_counted_once(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        dry_run = backend_implementation.batch_jobs._lazy_dry_run(
+            process_graph=process_graph,
+            api_version="1.2.0",
+            user_id="john",
+            logger_adapter=logging.LoggerAdapter(logging.getLogger(__name__), extra={}),
+        )
+        env, constraints = dry_run()
+        assert GpsProcessing().estimate_input_pixel_from_stac(env, constraints * 3) == 100.0
+
+    def test_reuse_estimate_of_same_extent(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        del process_graph["lc"]["result"]
+        process_graph["lc2"] = deepcopy(process_graph["lc"])
+        process_graph["merge"] = {
+            "process_id": "merge_cubes",
+            "arguments": {"cube1": {"from_node": "lc"}, "cube2": {"from_node": "lc2"}},
+            "result": True,
+        }
+        assert self._estimate(backend_implementation, process_graph) == 200.0
+        assert len([r for r in stac.request_history if r.method == "POST"]) == 1
+
+    def test_property_filter(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        process_graph["lc"]["arguments"]["properties"] = {
+            "eo:cloud_cover": {
+                "process_graph": {
+                    "lte": {
+                        "process_id": "lte",
+                        "arguments": {"x": {"from_parameter": "value"}, "y": 20},
+                        "result": True,
+                    }
+                }
+            }
+        }
+        assert self._estimate(backend_implementation, process_graph) == 100.0
+        bodies = [r.json() for r in stac.request_history if r.method == "POST"]
+        assert bodies
+        assert all(
+            b["filter"] == {"op": "<=", "args": [{"property": "eo:cloud_cover"}, 20]} for b in bodies
+        )
+
+    def test_no_stac_collection(self, backend_implementation, stac):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        assert self._estimate(backend_implementation, process_graph) is None
+        assert stac.call_count == 0
+
+    def test_load_stac_source(self, backend_implementation):
+        process_graph = {
+            "ls": {
+                "process_id": "load_stac",
+                "arguments": {"url": "https://stac.test/collections/foo"},
+                "result": True,
+            }
+        }
+        with mock.patch("openeogeotrellis.backend.estimate_load_collection_pixels_from_stac") as estimate:
+            assert self._estimate(backend_implementation, process_graph) is None
+        estimate.assert_not_called()
+
+
+@pytest.mark.usefixtures("fake_stac_dimension_sizes")
 class TestMemoryTuning:
     EXTENT = {"west": 5.0, "south": 51.0, "east": 5.01, "north": 51.01}
     EXPECTED = {"python-memory": "disable", "executor-memory": "1400m", "executor-memoryOverhead": "600m"}
