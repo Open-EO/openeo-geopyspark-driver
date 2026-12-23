@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from openeo_driver.constants import ASSET_PROPERTY
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.save_result import JSONResult, NullResult
 
@@ -9,6 +10,7 @@ from openeogeotrellis.job_results.result_metadata import (
     _extract_temporal_extent_from_items,
     assemble_result_metadata,
     convert_asset_outputs_to_s3_urls,
+    convert_legacy_properties,
     extract_result_metadata,
     href_from_job_local_path,
 )
@@ -279,3 +281,39 @@ class TestExtractResultMetadataTemporalExtent:
         metadata = extract_result_metadata(tracer, stac_items=items)
         assert metadata["start_datetime"] == "2021-01-01T00:00:00Z"
         assert metadata["end_datetime"] == "2021-02-01T00:00:00Z"
+
+
+def test_convert_legacy_properties():
+    results_metadata = {
+        "assets": {"a.tif": {"href": "/jobs/j-123/a.tif", "output_dir": "/jobs/j-123"}},
+        "items": [
+            {
+                "id": "item1",
+                "assets": {"b.tif": {"href": "s3://bucket/j-123/b.tif", "output_dir": "s3://bucket/j-123"}},
+            }
+        ],
+    }
+
+    assert convert_legacy_properties(results_metadata) == {
+        "assets": {"a.tif": {"href": "/jobs/j-123/a.tif", ASSET_PROPERTY.OUTPUT_DIR: "/jobs/j-123"}},
+        "items": [
+            {
+                "id": "item1",
+                "assets": {
+                    "b.tif": {"href": "s3://bucket/j-123/b.tif", ASSET_PROPERTY.OUTPUT_DIR: "s3://bucket/j-123"}
+                },
+            }
+        ],
+    }
+
+
+def test_convert_legacy_properties_current_properties_take_precedence():
+    results_metadata = {"assets": {"a.tif": {"output_dir": "/legacy", ASSET_PROPERTY.OUTPUT_DIR: "/current"}}}
+
+    assert convert_legacy_properties(results_metadata) == {"assets": {"a.tif": {ASSET_PROPERTY.OUTPUT_DIR: "/current"}}}
+
+
+def test_convert_legacy_properties_empty():
+    assert convert_legacy_properties({}) == {}
+    assert convert_legacy_properties(None) is None
+    assert convert_legacy_properties({"assets": None, "items": None}) == {"assets": None, "items": None}

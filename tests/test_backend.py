@@ -23,7 +23,7 @@ from geopyspark import Pyramid, TiledRasterLayer, LayerType
 from openeo.utils.version import ComparableVersion
 from openeo_driver.backend import BatchJobMetadata
 from openeo_driver.config.load import ConfigGetter
-from openeo_driver.constants import JOB_STATUS
+from openeo_driver.constants import ASSET_PROPERTY, ITEM_LINK_PROPERTY, JOB_STATUS
 from openeo_driver.datacube import DriverVectorCube
 from openeo_driver.datastructs import SarBackscatterArgs
 from openeo_driver.delayed_vector import DelayedVector
@@ -2729,7 +2729,7 @@ class TestGpsBatchJobs:
                 "assets": {
                     "openEO": {
                         "href": "file:///path/to/openEO.tif",
-                        "output_dir": dirty_equals.IsStr(regex="/batch_jobs/j-.*"),
+                        ASSET_PROPERTY.OUTPUT_DIR: dirty_equals.IsStr(regex="/batch_jobs/j-.*"),
                         "file:local_path": "openEO.tif",
                     }
                 },
@@ -2741,6 +2741,61 @@ class TestGpsBatchJobs:
                 "href": "file:///path/to/aux.json",
             }
         ]
+
+    def test_get_result_metadata_legacy_properties(self, kube_no_zk, backend_implementation, job_registry, tmp_path):
+        job_metadata = self._create_dummy_batch_job(backend_implementation, self._dummy_user)
+        job_id = job_metadata.id
+
+        job_metadata_json_path = tmp_path / "job_metadata.json"
+        with open(job_metadata_json_path, "w") as f:
+            json.dump(
+                {
+                    "items": [
+                        {
+                            "id": "item1",
+                            "assets": {
+                                "openEO": {
+                                    "href": "s3://bucket/batch_jobs/j-123/openEO.tif",
+                                    "output_dir": "s3://bucket/batch_jobs/j-123",
+                                    "file:local_path": "openEO.tif",
+                                }
+                            },
+                            "links": [
+                                {"rel": "aux", "href": "file:///path/to/item_aux.json", "_expose_auxiliary": True},
+                            ],
+                        },
+                    ],
+                    "links": [
+                        {"rel": "aux", "href": "file:///path/to/aux.json", "_expose_auxiliary": True},
+                    ],
+                },
+                fp=f,
+            )
+        job_registry.set_status(job_id=job_id, status=JOB_STATUS.FINISHED)
+        job_registry.set_results_metadata_uri(job_id=job_id, results_metadata_uri=f"file://{job_metadata_json_path}")
+
+        result_metadata = backend_implementation.batch_jobs.get_result_metadata(
+            job_id=job_id, user_id=self._dummy_user.user_id
+        )
+        assert result_metadata.items == {
+            "item1": {
+                "id": "item1",
+                "assets": {
+                    "openEO": {
+                        "href": "s3://bucket/batch_jobs/j-123/openEO.tif",
+                        ASSET_PROPERTY.OUTPUT_DIR: "s3://bucket/batch_jobs/j-123",
+                        "file:local_path": "openEO.tif",
+                    }
+                },
+                "links": [
+                    {"rel": "aux", "href": "file:///path/to/item_aux.json", ITEM_LINK_PROPERTY.EXPOSE_AUXILIARY: True},
+                ],
+            }
+        }
+        assert result_metadata.links == [
+            {"rel": "aux", "href": "file:///path/to/aux.json", ITEM_LINK_PROPERTY.EXPOSE_AUXILIARY: True},
+        ]
+        assert result_metadata.get_downloadable_by_filename("aux.json") == result_metadata.links[0]
 
     def test_get_result_metadata_file_local_path(self, kube_no_zk, backend_implementation, job_registry, tmp_path):
         job_metadata = self._create_dummy_batch_job(backend_implementation, self._dummy_user)

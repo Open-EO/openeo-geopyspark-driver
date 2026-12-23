@@ -14,6 +14,7 @@ from unittest import mock
 import dirty_equals
 import pytest
 from mock import MagicMock
+from openeo_driver.constants import ASSET_PROPERTY
 from openeo_driver.datacube import DriverVectorCube
 from openeo_driver.dry_run import DryRunDataTracer
 from openeo_driver.save_result import ImageCollectionResult
@@ -1976,7 +1977,7 @@ def get_job_metadata_without_s3(job_dir: Path) -> dict:
     def assets():
         return {
             "openEO_2017-11-21Z.tif": {
-                "output_dir": str(job_dir),
+                ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),
                 "bands": [{"common_name": None, "name": "ndvi", "wavelength_um": None}],
                 "href": f"{job_dir / 'openEO_2017-11-21Z.tif'}",
                 "nodata": 255,
@@ -1984,7 +1985,7 @@ def get_job_metadata_without_s3(job_dir: Path) -> dict:
                 "type": "image/tiff; application=geotiff",
             },
             "a-second-asset-file.tif": {
-                "output_dir": str(job_dir),
+                ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),
                 "bands": [{"common_name": None, "name": "ndvi", "wavelength_um": None}],
                 "href": f"{job_dir / 'a-second-asset-file.tif'}",
                 "nodata": 255,
