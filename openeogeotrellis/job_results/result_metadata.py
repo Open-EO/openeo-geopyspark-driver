@@ -321,9 +321,8 @@ def convert_legacy_properties(results_metadata: dict) -> dict:
     if not results_metadata:
         return results_metadata
 
-    containers = [results_metadata, *(results_metadata.get("items") or [])]
-    for container in containers:
-        for asset in (container.get("assets") or {}).values():
+    for asset_container in [results_metadata, *(results_metadata.get("items") or [])]:
+        for asset in (asset_container.get("assets") or {}).values():
             for legacy_name, name in _LEGACY_ASSET_PROPERTIES.items():
                 if legacy_name in asset:
                     value = asset.pop(legacy_name)
