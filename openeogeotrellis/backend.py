@@ -51,7 +51,7 @@ from openeo_driver.backend import (
     JobListing, BatchJobResultMetadata,
 )
 from openeo_driver.config.load import ConfigGetter
-from openeo_driver.constants import DEFAULT_LOG_LEVEL_RETRIEVAL, DEFAULT_LOG_LEVEL_PROCESSING
+from openeo_driver.constants import ASSET_PROPERTY, DEFAULT_LOG_LEVEL_RETRIEVAL, DEFAULT_LOG_LEVEL_PROCESSING
 from openeo_driver.datacube import DriverDataCube, DriverVectorCube
 from openeo_driver.datastructs import SarBackscatterArgs
 from openeo_driver.delayed_vector import DelayedVector
@@ -89,7 +89,7 @@ from openeo_driver.util.geometry import BoundingBox
 from openeo_driver.util.http import requests_with_retry
 from openeo_driver.util.utm import area_in_square_meters
 from openeo_driver.utils import EvalEnv, generate_unique_id, to_hashable, WhiteListEvalEnv, smart_bool
-from openeogeotrellis.job_results.result_metadata import CollectUniqueProcessIdsVisitor
+from openeogeotrellis.job_results.result_metadata import CollectUniqueProcessIdsVisitor, convert_legacy_properties
 from pandas import Timedelta
 from py4j.java_gateway import JVMView
 from py4j.protocol import Py4JJavaError
@@ -2734,8 +2734,8 @@ class GpsBatchJobs(backend.BatchJobs):
         # ml_model_metadata is added to the metadata when a batch job is completed.
         ml_model_metadata = results_metadata.get("ml_model_metadata", None)
         if ml_model_metadata is not None:
-            ml_model_metadata['ml_model_metadata'] = True
-            ml_model_metadata['asset'] = False
+            ml_model_metadata[ASSET_PROPERTY.ML_MODEL_METADATA] = True
+            ml_model_metadata[ASSET_PROPERTY.ASSET] = False
             results_dict['ml_model_metadata.json'] = ml_model_metadata
 
         # If we are retrieving the result files from object storage (S3) then the job directory
@@ -2750,8 +2750,8 @@ class GpsBatchJobs(backend.BatchJobs):
             if os.path.isfile(job_dir / 'out'):
                 results_dict['out'] = {
                     # TODO: give meaningful filename and extension
-                    "asset": True,
-                    "output_dir": str(job_dir),
+                    ASSET_PROPERTY.ASSET: True,
+                    ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),
                     BatchJobs.ASSET_LOCAL_PATH: "out",
                     "type": media_type,
                     "bands": bands,
@@ -2760,8 +2760,8 @@ class GpsBatchJobs(backend.BatchJobs):
 
             if os.path.isfile(job_dir / 'profile_dumps.tar.gz'):
                 results_dict['profile_dumps.tar.gz'] = {
-                    "asset": True,
-                    "output_dir": str(job_dir),
+                    ASSET_PROPERTY.ASSET: True,
+                    ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),
                     BatchJobs.ASSET_LOCAL_PATH: "profile_dumps.tar.gz",
                     "type": "application/gzip"
                 }
@@ -2769,15 +2769,15 @@ class GpsBatchJobs(backend.BatchJobs):
             for file_name in os.listdir(job_dir):
                 if file_name.endswith("_metadata.json") and file_name != JOB_METADATA_FILENAME:
                     results_dict[file_name] = {
-                        "asset": True,
-                        "output_dir": str(job_dir),
+                        ASSET_PROPERTY.ASSET: True,
+                        ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),
                         BatchJobs.ASSET_LOCAL_PATH: file_name,
                         "type": "application/json"
                     }
                 elif file_name.endswith("_MULTIBAND.tif"):
                     results_dict[file_name] = {
-                        "asset": True,
-                        "output_dir": str(job_dir),
+                        ASSET_PROPERTY.ASSET: True,
+                        ASSET_PROPERTY.OUTPUT_DIR: str(job_dir),
                         BatchJobs.ASSET_LOCAL_PATH: file_name,
                         "type": "image/tiff; application=geotiff"
                     }
@@ -2786,12 +2786,12 @@ class GpsBatchJobs(backend.BatchJobs):
         #Batch jobs should construct the full metadata, which can be passed on, and only augmented if needed
         for asset_key, asset in out_assets.items():
             if asset_key not in results_dict:
-                asset['asset'] = True
+                asset[ASSET_PROPERTY.ASSET] = True
 
                 # When we have retrieved the job metadata from S3 then output_dir will already be filled in,
                 # and the value will point to the S3 storage. In that case we don't want to overwrite it here.
                 if not ConfigParams().use_object_storage:
-                    asset["output_dir"] = str(job_dir)
+                    asset[ASSET_PROPERTY.OUTPUT_DIR] = str(job_dir)
 
                 if "bands" in asset:
                     asset["bands"] = [Band.from_dict(b) for b in asset["bands"]]
@@ -2799,7 +2799,7 @@ class GpsBatchJobs(backend.BatchJobs):
                 asset.setdefault(
                     # older jobs don't specify "file:local_path" explicitly
                     BatchJobs.ASSET_LOCAL_PATH,
-                    relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir),
+                    relative_asset_path(asset["href"], base_dir=asset.get(ASSET_PROPERTY.OUTPUT_DIR) or job_dir),
                 )
                 results_dict[asset_key] = asset
 
@@ -2811,13 +2811,13 @@ class GpsBatchJobs(backend.BatchJobs):
         items = deepcopy(results_metadata.get("items", []))
         for item in items:
             for asset in item["assets"].values():
-                if "output_dir" not in asset and not asset["href"].startswith("s3://"):
-                    asset["output_dir"] = str(job_dir)
+                if ASSET_PROPERTY.OUTPUT_DIR not in asset and not asset["href"].startswith("s3://"):
+                    asset[ASSET_PROPERTY.OUTPUT_DIR] = str(job_dir)
 
                 asset.setdefault(
                     # older jobs don't specify "file:local_path" explicitly
                     BatchJobs.ASSET_LOCAL_PATH,
-                    relative_asset_path(asset["href"], base_dir=asset.get("output_dir") or job_dir),
+                    relative_asset_path(asset["href"], base_dir=asset.get(ASSET_PROPERTY.OUTPUT_DIR) or job_dir),
                 )
         return {item["id"]: item for item in items}
 
@@ -2841,7 +2841,7 @@ class GpsBatchJobs(backend.BatchJobs):
             logger.debug("Loading results metadata from job registry", extra={"job_id": job_id})
             results_metadata = job_dict["results_metadata"]
 
-        return results_metadata
+        return convert_legacy_properties(results_metadata)
 
     def _read_results_metadata(self, job_id: str, job_storage: JobStorage, key: str) -> dict:
         """Read results metadata JSON file from given job storage, defaulting to {} when not available."""
