@@ -1,6 +1,6 @@
 import copy
 import datetime
-from typing import List, Tuple
+from typing import List
 from unittest import skip
 
 import numpy as np
@@ -147,10 +147,13 @@ def overlap_jep_multiresolution_test(image_collection, size, overlap, udf_code, 
         env=EvalEnv()
     )
 
-    input_array: List[Tuple[SpaceTimeKey, Tile]] = image_collection.get_max_level().to_numpy_rdd().sortByKey().collect()
-    result_array: List[Tuple[SpaceTimeKey, Tile]] = result.get_max_level().to_numpy_rdd().sortByKey().collect()
-    input_head_cells = input_array[0][1].cells
-    result_head_cells = result_array[0][1].cells
+    # Only the first tile by key is compared. Avoid sorting and recomputing the UDF in Spark.
+    input_array = image_collection.get_max_level().to_numpy_rdd().collect()
+    result_array = result.get_max_level().to_numpy_rdd().collect()
+    input_key, input_tile = min(input_array, key=lambda pair: pair[0])
+    result_key, result_tile = min(result_array, key=lambda pair: pair[0])
+    input_head_cells = input_tile.cells
+    result_head_cells = result_tile.cells
 
     # Compare if resulting array has 2x the size of the input array
     expected_shape = (2, size * 2, size * 2)
@@ -163,7 +166,7 @@ def overlap_jep_multiresolution_test(image_collection, size, overlap, udf_code, 
     output_nr_pixels = len(result_array) * result_head_cells.shape[0] * result_head_cells.shape[1] * result_head_cells.shape[2]
     assert input_nr_pixels * 4 == output_nr_pixels
     # Check if the date changed
-    assert input_array[0][0].instant == result_array[0][0].instant
+    assert input_key.instant == result_key.instant
 
 
 def test_apply_neighborhood_overlap_jep_multiresolution(imagecollection_with_two_bands_and_one_date_multiple_values):

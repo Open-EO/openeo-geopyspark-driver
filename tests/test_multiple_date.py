@@ -571,7 +571,10 @@ def rct_savitzky_golay(udf_data:UdfData):
         )
 
         data_cube_parameters = jvm.org.openeo.geotrelliscommon.DataCubeParameters()
-        getattr(data_cube_parameters, "tileSize_$eq")(256)
+        # Keep the 2x2 and 40x40 tile layouts and the same partition counts with smaller tiles.
+        tile_size = 64
+        data_cube_parameters.setMaxPartitionSize(16)
+        getattr(data_cube_parameters, "tileSize_$eq")(tile_size)
         getattr(data_cube_parameters, "layoutScheme_$eq")("FloatingLayoutScheme")
 
         def build_plain_spatio_temporal_data_cube(resolution):
@@ -581,10 +584,10 @@ def rct_savitzky_golay(udf_data:UdfData):
             datacube = GeopysparkDataCube(pyramid=Pyramid({0: srdd}), metadata=m)
             return datacube
 
-        datacube_lores = build_plain_spatio_temporal_data_cube(1000.0)
+        datacube_lores = build_plain_spatio_temporal_data_cube(256_000 / tile_size)
         partitions_lores = datacube_lores.get_max_level().getNumPartitions()
 
-        datacube_hires = build_plain_spatio_temporal_data_cube(50.0)
+        datacube_hires = build_plain_spatio_temporal_data_cube(12_800 / tile_size)
         datacube_hires = datacube_hires.rename_labels("bands", ["band1_hires", "band2_hires"])
         partitions_hires = datacube_hires.get_max_level().getNumPartitions()
         print("Partitions: ", partitions_lores, partitions_hires)

@@ -78,6 +78,21 @@ def pytest_collection_modifyitems(config,
         for test in items:
             test.own_markers = [marker for marker in test.own_markers if marker.name not in ('skip', 'skipif')]
 
+
+@pytest.fixture(scope="session", autouse=True)
+def fast_test_server_shutdown():
+    """Avoid waiting up to 0.5 s per Flask or Moto server for Werkzeug to notice shutdown."""
+    from werkzeug.serving import BaseWSGIServer
+
+    serve_forever = BaseWSGIServer.serve_forever
+
+    def serve(self, poll_interval=0.01):
+        return serve_forever(self, poll_interval=poll_interval)
+
+    with mock.patch.object(BaseWSGIServer, "serve_forever", serve):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def clear_stac_cache():
     """Clear the module-level STAC response cache between tests."""
