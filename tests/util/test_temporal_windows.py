@@ -5,6 +5,7 @@ from dateutil.relativedelta import relativedelta
 
 from openeogeotrellis.util.temporal_windows import (
     TemporalWindows,
+    find_day_with_multiple_instants,
     parse_iso8601_duration,
     window_anchor,
 )
@@ -331,3 +332,49 @@ class TestTemporalWindows:
             overlap=relativedelta(months=2, microseconds=1),
         )
         assert windows.to_jvm_args() == (-86_400_000_000, 13, 90_061_500_000, 2, 1)
+
+
+class TestFindDayWithMultipleInstants:
+    def test_empty_and_single_per_day(self):
+        assert find_day_with_multiple_instants([]) is None
+        assert find_day_with_multiple_instants([dt(2017, 9, 25, 11, 37)]) is None
+        # Repeated identical timestamps (e.g. across spatial tiles) are one sample on that day.
+        assert (
+            find_day_with_multiple_instants([dt(2017, 9, 25, 11, 37), dt(2017, 9, 25, 11, 37), dt(2017, 9, 26, 0, 37)])
+            is None
+        )
+        # Less than 24h apart but on different UTC calendar days.
+        assert find_day_with_multiple_instants([dt(2017, 9, 25, 23, 0), dt(2017, 9, 26, 1, 0)]) is None
+
+    def test_multiple_on_same_utc_day(self):
+        result = find_day_with_multiple_instants(
+            [dt(2017, 9, 25, 18, 0), dt(2017, 9, 26, 11, 0), dt(2017, 9, 25, 6, 0)]
+        )
+        assert result == (datetime.date(2017, 9, 25), (dt(2017, 9, 25, 6, 0), dt(2017, 9, 25, 18, 0)))
+
+    def test_timezone_aware_converted_to_utc(self):
+        utc = datetime.timezone.utc
+        plus2 = datetime.timezone(datetime.timedelta(hours=2))
+        # 2017-09-25T23:00Z and 2017-09-26T00:30+02:00 (= 2017-09-25T22:30Z) are on the same UTC day.
+        result = find_day_with_multiple_instants(
+            [
+                datetime.datetime(2017, 9, 25, 23, 0, tzinfo=utc),
+                datetime.datetime(2017, 9, 26, 0, 30, tzinfo=plus2),
+            ]
+        )
+        assert result == (datetime.date(2017, 9, 25), (dt(2017, 9, 25, 22, 30), dt(2017, 9, 25, 23, 0)))
+
+    def test_epoch_milliseconds(self):
+        t1 = int(datetime.datetime(2017, 9, 25, 6, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        t2 = int(datetime.datetime(2017, 9, 25, 18, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        t3 = int(datetime.datetime(2017, 9, 26, 11, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        assert find_day_with_multiple_instants([t1, t1, t3]) is None
+        assert find_day_with_multiple_instants([t2, t3, t1]) == (
+            datetime.date(2017, 9, 25),
+            (dt(2017, 9, 25, 6, 0), dt(2017, 9, 25, 18, 0)),
+        )
+        # Pre-1970 epoch ms
+        assert find_day_with_multiple_instants([-1000, -5000]) == (
+            datetime.date(1969, 12, 31),
+            (dt(1969, 12, 31, 23, 59, 55), dt(1969, 12, 31, 23, 59, 59)),
+        )

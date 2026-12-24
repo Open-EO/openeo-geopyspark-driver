@@ -62,7 +62,11 @@ from openeogeotrellis.ml.aggregatespatialvectorcube import (
 from openeogeotrellis.util.aggregate_spatial_output import AggregateSpatialOutput
 from openeogeotrellis.util.datetime import to_datetime_naive, to_datetime_utc
 from openeogeotrellis.util.geometry import bbox_to_geojson
-from openeogeotrellis.util.temporal_windows import TemporalWindows, parse_iso8601_duration
+from openeogeotrellis.util.temporal_windows import (
+    TemporalWindows,
+    find_day_with_multiple_instants,
+    parse_iso8601_duration,
+)
 from openeogeotrellis.job_results import items as job_items
 from openeogeotrellis.job_results.util import reproject_geometry
 from openeogeotrellis.utils import (
@@ -1613,6 +1617,23 @@ class GeopysparkDataCube(DriverDataCube):
                         node_id=process.node_id,
                     )
                 elif temporal_size_value == "P1D" and temporal_window_overlap is None:
+                    multi_sample_day = self._find_day_with_multiple_samples(fallback_cube=retiled_collection)
+                    if multi_sample_day is not None:
+                        day, (first_dt, second_dt) = multi_sample_day
+                        samples = f"{first_dt.isoformat()}Z, {second_dt.isoformat()}Z"
+                        reason = (
+                            f"temporal size 'P1D' (without overlap) cannot be used when there is more than one "
+                            f"observation per UTC day (found multiple observations on {day.isoformat()}: {samples}). "
+                            f"The legacy 'P1D' path processes each observation individually without a 't' dimension (3D). "
+                            f"Use temporal size 'PT24H' instead to group observations per UTC day with a 't' dimension (4D) "
+                            f"(see https://github.com/Open-EO/openeo-geopyspark-driver/issues/2066)."
+                        )
+                        UserFacingLogger(_log).error(f"apply_neighborhood with a UDF: {reason}")
+                        raise ProcessParameterInvalidException(
+                            parameter="size",
+                            process="apply_neighborhood",
+                            reason=reason,
+                        )
                     UserFacingLogger(_log).warning(
                         "apply_neighborhood with a UDF and temporal size 'P1D' (without overlap) is deprecated: "
                         "it currently processes each observation individually without a 't' dimension (3D). "
@@ -1687,6 +1708,45 @@ class GeopysparkDataCube(DriverDataCube):
                                                                                       overlap_y))
 
         return result_collection
+
+    @staticmethod
+    def _partitioner_space_time_instants_ms(layer: TiledRasterLayer) -> Optional[Iterable[int]]:
+        """
+        If `layer` uses a SpacePartitioner whose index already knows all SpaceTimeKeys on the driver
+        (`SparseSpaceTimePartitioner` or `SparseSpaceOnlyPartitioner`), return an iterable of their
+        epoch-millisecond instants without launching a Spark job.
+        """
+        partitioner_opt = layer.srdd.rdd().partitioner()
+        if not partitioner_opt.isDefined():
+            return None
+        partitioner = partitioner_opt.get()
+        if partitioner.getClass().getSimpleName() != "SpacePartitioner":
+            return None
+        index = partitioner.index()
+        if index.getClass().getSimpleName() not in ("SparseSpaceTimePartitioner", "SparseSpaceOnlyPartitioner"):
+            return None
+        keys_opt = index.theKeys()
+        if not keys_opt.isDefined():
+            return None
+        return (k.instant() for k in keys_opt.get())
+
+    def _find_day_with_multiple_samples(
+        self, fallback_cube: Optional["GeopysparkDataCube"] = None
+    ) -> Optional[Tuple[datetime.date, Tuple[datetime.datetime, datetime.datetime]]]:
+        """
+        Return `(utc_date, (first_instant, second_instant))` if the cube has more than one distinct
+        timestamp on the same UTC day, or `None` otherwise.
+
+        Inspects `SparseSpaceTimePartitioner` / `SparseSpaceOnlyPartitioner` keys on `self` first to
+        avoid a Spark job when possible; otherwise collects keys from `fallback_cube` (or `self`).
+        """
+        instants: Optional[Iterable[Union[datetime.datetime, int]]] = self._partitioner_space_time_instants_ms(
+            self.pyramid.levels[self.pyramid.max_zoom]
+        )
+        if instants is None:
+            target = fallback_cube if fallback_cube is not None else self
+            instants = (k.instant for k in target.pyramid.levels[target.pyramid.max_zoom].collect_keys())
+        return find_day_with_multiple_instants(instants)
 
     def _checkpoint_rdd(self, cube_to_checkpoint, context):
         """
