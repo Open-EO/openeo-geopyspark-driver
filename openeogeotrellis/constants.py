@@ -16,6 +16,7 @@ class EVAL_ENV_KEY:
     STAC_API_FILTER_BY_GEOMETRY = "stac_api_filter_by_geometry"
     SHARD = "shard"
     FORCE_S3PROXY = "force_s3proxy"
+    AGGREGATE_SPATIAL_FILTER_BBOX = "aggregate_spatial_filter_bbox"
 
 
 JOB_OPTION_LOG_LEVEL = "log_level"

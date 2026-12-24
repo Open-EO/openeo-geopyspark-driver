@@ -322,6 +322,9 @@ def run_job(
             "vault_token": vault_token,
             EVAL_ENV_KEY.JOB_DIR: job_dir,
             EVAL_ENV_KEY.FORCE_S3PROXY: smart_bool(job_options.get("force-s3proxy", False)),
+            EVAL_ENV_KEY.AGGREGATE_SPATIAL_FILTER_BBOX: smart_bool(
+                job_options.get(EVAL_ENV_KEY.AGGREGATE_SPATIAL_FILTER_BBOX, False)
+            ),
         }
         job_option_whitelist = [
             "data_mask_optimization",
