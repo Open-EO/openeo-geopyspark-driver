@@ -42,6 +42,7 @@ without compromising stable operations.
 - Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs). ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 - Batch jobs can use STAC estimates to scale executor counts with input size and allocate less memory to jobs without Python. ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 - Batch job results: internal asset properties are now prefixed with an underscore (`_output_dir`, `_asset`, `_ml_model_metadata`); the legacy `output_dir` in the results metadata of older jobs is still supported. ([#1888](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1888))
+- Sentinel-5P: speed up tile generation by vectorizing the footprint mask and sharing nearest-neighbor lookups across bands.
 
 
 ## 0.74.0

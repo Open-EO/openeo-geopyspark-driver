@@ -17,7 +17,7 @@ import antimeridian
 import numpy as np
 import shapely.geometry
 from netCDF4 import Dataset, num2date
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.geometry.multipolygon import MultiPolygon
 from shapely.geometry.polygon import orient
@@ -255,14 +255,7 @@ def get_mask_from_polygon(lon: np.ndarray, lat: np.ndarray, polygon: BaseGeometr
         mask (Array of bool): Boolean mask for the coordinates inside the polygon.
 
     """
-    # Create meshgrid of lon, lat
-    shape_data = lat.shape
-    # Flatten meshgrid for vectorized point-in-polygon test
-    points = np.column_stack((lon.ravel(), lat.ravel()))
-    # Use list comprehension for shapely point-in-polygon
-    mask_flat = np.array([polygon.contains(Point(x, y)) for x, y in points])
-    mask = mask_flat.reshape(shape_data)
-    return mask
+    return shapely.contains_xy(polygon, lon, lat)
 
 
 @typechecked

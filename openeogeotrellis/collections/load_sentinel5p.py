@@ -63,7 +63,6 @@ from openeogeotrellis.collections.sentinel5p_functions import (
     apply_quality_filter,
     get_gas_variables,
     get_mask_from_polygon,
-    interpolate,
     load_data_from_file,
     parse_gas_from_filename,
     resample_data,
@@ -294,27 +293,17 @@ def read_product(
     if xmin > xmax:  # anti-meridian crossing
         source_coords, target_coords = adapt_coordinates(source_coords, target_coords)
 
-    # Resample quality mask with "nearest" (preserves boolean semantics) QA Always need to be nearest interpolation.
-    qa_flat = raw_data["qa_value_mask"].ravel().astype(np.float64)
-    qa_grid = interpolate(source_coords, qa_flat, target_coords, method="nearest").reshape(n_y, n_x).astype(bool)
-    qa_grid = np.where(bounds_mask, qa_grid, False)  # also mask out pixels outside the raw data's bounding polygon
+    # All bands and the quality mask use the same nearest source pixel.
+    from scipy.spatial import cKDTree
 
-    # Resample each band and apply quality mask
-    band_grids = []
-    for band in bands_to_load:
-        grid = (
-            interpolate(source_coords, raw_data[band].ravel(), target_coords, method="nearest")
-            .reshape(n_y, n_x)
-            .astype(np.float32)
-        )
-        grid = np.where(qa_grid, grid, np.nan)
-        grid = np.where(bounds_mask, grid, np.nan)  # also mask out pixels outside the raw data's bounding polygon
-        band_grids.append(grid)
+    nearest = cKDTree(source_coords).query(target_coords)[1].reshape(n_y, n_x)
+    quality_mask = np.asarray(raw_data["qa_value_mask"], dtype=bool)
+    invalid = ~(bounds_mask & quality_mask.ravel()[nearest])
 
-    if not band_grids:
-        return []
-
-    combined = np.stack(band_grids, axis=0)  # (n_bands, n_y, n_x)
+    combined = np.empty((len(bands_to_load), n_y, n_x), dtype=np.float32)
+    for grid, band in zip(combined, bands_to_load):
+        grid[:] = raw_data[band].ravel()[nearest]
+        grid[invalid] = np.nan
 
     if np.isnan(combined).all():
         return []

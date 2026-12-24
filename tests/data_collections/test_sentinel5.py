@@ -255,6 +255,36 @@ def test_read_product_returns_tiles(synthetic_co_file):
     assert tile.cells.shape[2] == 4, "Expected tile_size cols"
 
 
+def test_read_product_nearest_bands_and_masks(tmp_path):
+    from netCDF4 import Dataset
+
+    path = tmp_path / "S5P_OFFL_L2__CO_____20240902T094132_20240902T112301_00001_03_020600_20240903T232407.nc"
+    values = np.arange(200, dtype=np.float32).reshape(20, 10)
+    values[2, 0] = -0.0
+    values[2, 1] = 0.03125
+    bands = {"carbonmonoxide_total_column": values, "carbonmonoxide_total_column_corrected": values + 1000}
+    _create_synthetic_s5p_nc(path, bands=bands, qa_value=0.75)
+    with Dataset(path, "r+") as ds:
+        ds["PRODUCT/qa_value"][0, 4, 1] = 0.0
+
+    feature = {
+        "key": {"col": 0, "row": 0, "instant": calendar.timegm(datetime(2024, 9, 2, 10, 5).timetuple()) * 1000},
+        "key_extent": {"xmin": 3.85, "ymin": 50.65, "xmax": 4.25, "ymax": 51.05},
+        "key_epsg": 4326,
+    }
+    [(_, tile)] = read_product((path, [feature]), band_names=list(bands), tile_size=4, resolution=0.1)
+
+    # The first column is outside the swath. One interior pixel fails the quality threshold.
+    expected = np.array(
+        [[np.nan, -0.0, 0.03125, 22], [np.nan, 40, np.nan, 42], [np.nan, 60, 61, 62], [np.nan, 80, 81, 82]],
+        dtype=np.float32,
+    )
+    expected_bands = np.stack([expected, expected + 1000])
+    assert tile.cells.dtype == np.float32
+    # Compare float32 bits so even changes to signed zero or NaN representations are visible.
+    np.testing.assert_array_equal(tile.cells.view(np.uint32), expected_bands.view(np.uint32))
+
+
 def test_read_product_default_bands(synthetic_co_file):
     """read_product uses default CO band when band_names is empty."""
     instant_ms = calendar.timegm(datetime(2024, 9, 2, 10, 5).timetuple()) * 1000
