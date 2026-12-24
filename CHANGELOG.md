@@ -42,6 +42,7 @@ without compromising stable operations.
 - Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs). ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 - Batch jobs can use STAC estimates to scale executor counts with input size and allocate less memory to jobs without Python. ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 - Batch job results: internal asset properties are now prefixed with an underscore (`_output_dir`, `_asset`, `_ml_model_metadata`); the legacy `output_dir` in the results metadata of older jobs is still supported. ([#1888](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1888))
+- Batch job results in STAC 1.1 mode: items get a deterministic ID instead of a random UUID, derived from the filename prefix or the output file name (e.g. `openEO_2023-01-01Z`, `out` for `out.png`, `timeseries.json` for results that only return assets). Collection-level asset keys (`{item_id}_{asset_key}`) become deterministic as well. `export_workspace` prefixes item IDs with the job ID (e.g. `j-123_openEO_2023-01-01Z`) to keep them unique across jobs. ([#1259](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1259))
 
 
 ## 0.74.0

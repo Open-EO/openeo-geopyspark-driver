@@ -2,7 +2,6 @@
 Writing a single Zarr output shard by shard, see ``openeogeotrellis.sharding``.
 """
 
-import uuid
 from pathlib import Path
 from typing import Dict, Union
 
@@ -50,5 +49,5 @@ class ShardedZarrSaveResult(ShardedSaveResult):
         # TODO: add the bbox and temporal extent that the item of an unsharded write has
         #   (needs the JVM to describe the whole output)
         assets = GeopysparkDataCube.zarr_assets(str(directory), zarr_file, to_zip=format_opts.to_zip)
-        item_id = str(uuid.uuid4())
+        item_id = format_opts.filename_prefix or Path(zarr_file).stem
         return {item_id: {"id": item_id, "assets": assets}}

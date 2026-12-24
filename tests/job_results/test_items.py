@@ -143,14 +143,17 @@ class TestItemsFromJava:
 
 class TestSingleAssetItem:
     def test_basic_shape(self):
-        result = single_asset_item(asset_key="openEO", asset={"href": "/a.png", "type": "image/png", "roles": ["data"]})
+        result = single_asset_item(
+            item_id="openEO_save1", asset_key="openEO", asset={"href": "/a.png", "type": "image/png", "roles": ["data"]}
+        )
         (item_id, item), = result.items()
-        assert item["id"] == item_id
+        assert item_id == item["id"] == "openEO_save1"
         assert item["assets"] == {"openEO": {"href": "/a.png", "type": "image/png", "roles": ["data"]}}
         assert "properties" not in item
 
     def test_item_extra_merged_in(self):
         result = single_asset_item(
+            item_id="openEO_save1",
             asset_key="openEO",
             asset={"href": "/a.json", "roles": ["data"]},
             item_extra={"properties": {"datetime": None}, "geometry": None, "bbox": None},
@@ -159,11 +162,6 @@ class TestSingleAssetItem:
         assert item["properties"] == {"datetime": None}
         assert item["geometry"] is None
         assert item["bbox"] is None
-
-    def test_ids_are_unique(self):
-        a = single_asset_item(asset_key="openEO", asset={"href": "/a"})
-        b = single_asset_item(asset_key="openEO", asset={"href": "/b"})
-        assert list(a.keys()) != list(b.keys())
 
 
 class TestAddGdalinfoObjects:

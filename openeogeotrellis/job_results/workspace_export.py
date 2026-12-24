@@ -16,7 +16,11 @@ from openeo_driver.util.stac_utils import find_stac_root, get_files_from_stac_ca
 from openeo_driver.workspace import MergeOptions
 from openeo_driver.workspacerepository import Workspace, WorkspaceRepository
 
-from .stac_export import write_exported_stac_collection, write_exported_stac_collection_from_item
+from .stac_export import (
+    exported_item_id,
+    write_exported_stac_collection,
+    write_exported_stac_collection_from_item,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +118,7 @@ def export_result_to_workspaces(
             assert isinstance(imported_collection, pystac.Catalog)  # includes Collection
 
             for item in imported_collection.get_items(recursive=True):
-                item_key = item.id if stac11_mode else None
+                item_key = item.id.removeprefix(exported_item_id(job_id, "")) if stac11_mode else None
                 for asset_key, asset in item.get_assets().items():
                     (workspace_uri,) = asset.extra_fields["alternate"].values()
                     workspace_uris.setdefault((item_key, asset_key), []).append(
