@@ -649,6 +649,21 @@ class TestSmallJobOptions:
         }
         assert self._determine(backend_implementation, process_graph) == {}
 
+    def test_vector_load_url_source(self, backend_implementation):
+        # Vector data from `load_url` loads no raster input pixels: ignored for tuning
+        process_graph = self._load_collection_graph(self.SMALL_EXTENT)
+        env, source_constraints = self._dry_run(backend_implementation, process_graph)()
+        load_url = SourceId(
+            process_id="load_url", arguments=("https://vector.test/fields.geojson", "GeoJSON", ()), pg_node_id="lu"
+        )
+        auto_job_options = backend_implementation.batch_jobs._determine_auto_job_options(
+            process_graph=process_graph,
+            api_version=self._API_VERSION,
+            dry_run=lambda: (env, [(load_url, {}), *source_constraints]),
+            logger_adapter=self._LOGGER_ADAPTER,
+        )
+        assert auto_job_options == self.TUNED
+
     def test_disabled(self, backend_implementation):
         with gps_config_overrides(job_option_tuners=[]):
             assert self._determine(backend_implementation, self._load_collection_graph(self.SMALL_EXTENT)) == {}
@@ -1005,6 +1020,20 @@ class TestEstimateInputPixelFromStac(_StacFixtures):
         with mock.patch("openeogeotrellis.backend.estimate_load_collection_pixels_from_stac") as estimate:
             assert self._estimate(backend_implementation, process_graph) is None
         estimate.assert_not_called()
+
+    def test_vector_load_url_source_ignored(self, backend_implementation, stac, catalog_with_stac_link):
+        process_graph = TestSmallJobOptions._load_collection_graph(TestSmallJobOptions.SMALL_EXTENT)
+        env, source_constraints = backend_implementation.batch_jobs._lazy_dry_run(
+            process_graph=process_graph,
+            api_version="1.2.0",
+            user_id="john",
+            logger_adapter=logging.LoggerAdapter(logging.getLogger(__name__), extra={}),
+        )()
+        load_url = SourceId(
+            process_id="load_url", arguments=("https://vector.test/fields.geojson", "GeoJSON", ()), pg_node_id="lu"
+        )
+        constraints = [(load_url, {}), *source_constraints]
+        assert GpsProcessing().estimate_input_pixel_from_stac(env, constraints) == 100.0
 
 
 @pytest.mark.usefixtures("fake_stac_dimension_sizes")

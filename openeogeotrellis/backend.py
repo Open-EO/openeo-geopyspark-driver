@@ -55,7 +55,14 @@ from openeo_driver.constants import DEFAULT_LOG_LEVEL_RETRIEVAL, DEFAULT_LOG_LEV
 from openeo_driver.datacube import DriverDataCube, DriverVectorCube
 from openeo_driver.datastructs import SarBackscatterArgs
 from openeo_driver.delayed_vector import DelayedVector
-from openeo_driver.dry_run import SourceConstraint, SourceId, DryRunDataCube, DryRunDataTracer, DataSource
+from openeo_driver.dry_run import (
+    VECTOR_SOURCE_PROCESSES,
+    SourceConstraint,
+    SourceId,
+    DryRunDataCube,
+    DryRunDataTracer,
+    DataSource,
+)
 from openeo_driver.errors import (
     InternalException,
     JobNotFinishedException,
@@ -1733,6 +1740,7 @@ class GpsProcessing(ConcreteProcessing):
         Estimate the total input pixels (pixels x temporal observations x bands)
         loaded by all `load_collection` source constraints, based on STAC metadata
         (see `estimate_load_collection_pixels_from_stac`).
+        Vector sources (e.g. `load_url`) are ignored: they load no raster input pixels.
 
         :param time_budget: overall time budget (in seconds) for the STAC requests of all sources
             (when exhausted, the estimate is unknown: None).
@@ -1750,6 +1758,8 @@ class GpsProcessing(ConcreteProcessing):
         # copy because _extract_load_parameters is stateful
         env = env.push({ENV_MAX_BUFFER: {}, ENV_SOURCE_CONSTRAINTS: deepcopy(source_constraints)})
         for source_id, _constraints in deepcopy(source_constraints):
+            if source_id.process_id in VECTOR_SOURCE_PROCESSES:
+                continue
             if source_id.process_id != "load_collection":
                 # Pixels of other sources (e.g. load_stac) are not estimated: total would be an under-estimate
                 logger.warning(f"estimate_input_pixel_from_stac: unsupported source {source_id.process_id!r}")

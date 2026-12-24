@@ -15,7 +15,7 @@ from copy import deepcopy
 from functools import cached_property
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from openeo_driver.dry_run import SourceConstraint
+from openeo_driver.dry_run import VECTOR_SOURCE_PROCESSES, SourceConstraint
 from openeo_driver.processes import ProcessRegistry
 from openeo_driver.utils import EvalEnv
 
@@ -71,9 +71,8 @@ class JobProfile:
     @cached_property
     def collection_ids(self) -> List[str]:
         """Ids of the loaded collections. Fails for other sources, which are out of scope for tuning."""
-        _, source_constraints = self._dry_run()
         collection_ids = []
-        for source_id, _ in source_constraints:
+        for source_id, _ in self._raster_source_constraints():
             if source_id.process_id != "load_collection":
                 raise ValueError(f"Unsupported source {source_id.process_id!r}")
             collection_ids.append(source_id.arguments[0])
@@ -92,10 +91,14 @@ class JobProfile:
                 return True
         return False
 
+    def _raster_source_constraints(self) -> List[SourceConstraint]:
+        """Source constraints of the dry run, without vector sources (e.g. `load_url`), which load no raster input pixels."""
+        _, source_constraints = self._dry_run()
+        return [(s, c) for s, c in source_constraints if s.process_id not in VECTOR_SOURCE_PROCESSES]
+
     @cached_property
     def has_only_load_collection_sources(self) -> bool:
-        _, source_constraints = self._dry_run()
-        return all(source_id.process_id == "load_collection" for source_id, _ in source_constraints)
+        return all(source_id.process_id == "load_collection" for source_id, _ in self._raster_source_constraints())
 
     def is_small_job(self, criteria: SmallJobCriteria) -> bool:
         if criteria not in self._is_small_job:
@@ -114,10 +117,9 @@ class JobProfile:
             return False
 
         # Input pixels can only be estimated for load_collection, and only reliably for some collections.
-        _, source_constraints = self._dry_run()
         if any(
             source_id.process_id != "load_collection" or source_id.arguments[0] not in criteria.included_collections
-            for source_id, _ in source_constraints
+            for source_id, _ in self._raster_source_constraints()
         ):
             return False
         estimated_input_pixel = self.estimated_input_pixel_bounded(stop_above=criteria.max_estimated_input_pixel)

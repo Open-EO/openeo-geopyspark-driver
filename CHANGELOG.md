@@ -42,6 +42,7 @@ without compromising stable operations.
 - Batch job results: every asset now specifies its path relative to the job directory as `file:local_path` (also for older jobs). ([#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 - Batch jobs can use STAC estimates to scale executor counts with input size and allocate less memory to jobs without Python. ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 - Add the `aggregate_spatial_filter_bbox` job option: `aggregate_spatial` only loads the `load_url` vector features within the spatial extent of the raster data. ([openeo-python-driver#487](https://github.com/Open-EO/openeo-python-driver/issues/487))
+- Job option tuning and STAC input pixel estimation ignore vector sources from `load_url`, instead of skipping the tuning or estimate for those jobs. ([openeo-python-driver#487](https://github.com/Open-EO/openeo-python-driver/issues/487))
 
 
 ## 0.74.0
