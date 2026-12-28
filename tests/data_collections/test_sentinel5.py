@@ -32,6 +32,7 @@ from openeogeotrellis.collections.load_sentinel5p import load_level2_data, read_
 from openeogeotrellis.collections.sentinel5p_functions import (
     all_gases,
     parse_gas_from_filename,
+    resample_data,
 )
 
 np.random.seed(42)
@@ -253,6 +254,44 @@ def test_read_product_returns_tiles(synthetic_co_file):
     assert tile.cells.shape[0] == 2, "Expected 2 bands"
     assert tile.cells.shape[1] == 4, "Expected tile_size rows"
     assert tile.cells.shape[2] == 4, "Expected tile_size cols"
+
+
+@pytest.mark.parametrize("method", ["Nearest", "linear", "cubic"])
+@pytest.mark.parametrize("crossing", [False, True])
+def test_resample_data_matches_per_band_interpolation(method, crossing, monkeypatch):
+    from scipy import interpolate
+
+    lon, lat = np.meshgrid([0.0, 0.8, 2.0], [0.0, 1.1, 2.0])
+    data = {
+        "longitude": np.where(lon < 1, lon + 179, lon - 181) if crossing else lon,
+        "latitude": lat,
+        "qa_value_mask": lat > 1,
+        "a": (lon * lat).astype(np.float32),
+        "b": lon + lat,
+        "ignored": lon,
+    }
+    extent = (179, 0, -179, 2) if crossing else (0, 0, 2, 2)
+    griddata = interpolate.griddata
+    calls = []
+
+    def tracked(*args, **kwargs):
+        calls.append(kwargs["method"])
+        return griddata(*args, **kwargs)
+
+    monkeypatch.setattr(interpolate, "griddata", tracked)
+    result = resample_data(data, ["a", "b"], extent, 0.5, method)
+    assert calls == (["nearest"] if method == "Nearest" else ["nearest", method])
+    assert set(result) == {"longitude", "latitude", "qa_value_mask", "a", "b"}
+    points = np.column_stack((lon.ravel() + (179 if crossing else 0), lat.ravel()))
+    for key in ["qa_value_mask", "a", "b"]:
+        expected = griddata(
+            points,
+            data[key].ravel(),
+            (result["longitude"], result["latitude"]),
+            method="nearest" if key == "qa_value_mask" else method.lower(),
+        )
+        np.testing.assert_allclose(result[key], expected, rtol=1e-12, atol=1e-12)
+        assert result[key].dtype == expected.dtype
 
 
 def test_read_product_nearest_bands_and_masks(tmp_path):

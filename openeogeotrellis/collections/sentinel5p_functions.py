@@ -551,12 +551,12 @@ def interpolate(
 
     Args:
         source_coordinates (Array of float): 2-d array of shape (n, 2) representing source coordinates (lon, lat).
-        source_data (Array of float): 1-d array of shape (n,) representing source data values.
+        source_data (Array of float): Source values of shape (n,) or (n, bands).
         target_coordinates (Array of float): 2-d array of shape (m, 2) representing target coordinates (lon, lat).
         method (str): Interpolation method. Options are "Nearest", "Linear", "Cubic".
 
     Returns:
-        interpolated_data (Array of float): 1-d array of shape (m,) representing interpolated data values at target coordinates.
+        interpolated_data (Array of float): Interpolated values of shape (m,) or (m, bands).
     """
     from typing import Literal, cast
 
@@ -627,20 +627,21 @@ def resample_data(
     if spatial_extent[0] > spatial_extent[2]:  # anti-meridian crossing
         source_coordinates, target_coordinates = adapt_coordinates(source_coordinates, target_coordinates)
 
-    # Interpolate qa_value_mask to new grid with nearest method for masking
-    # Do not use other methods as it can create intermediate values
-    # which can lead to incorrect masking.
-    interpolated_data["qa_value_mask"] = interpolate(
-        source_coordinates, data["qa_value_mask"].ravel(), target_coordinates, method="nearest"
-    ).reshape(target_shape)
+    # griddata supports multiple values per source point. Share its tree or triangulation
+    # across bands, but always use nearest neighbours for the discrete quality mask.
+    keys = [key for key in data if key in bands and key != "qa_value_mask"]
+    if interpolation_method.lower() == "nearest":
+        keys.insert(0, "qa_value_mask")
+    else:
+        interpolated_data["qa_value_mask"] = interpolate(
+            source_coordinates, data["qa_value_mask"].ravel(), target_coordinates, method="nearest"
+        ).reshape(target_shape)
 
-    # all other bands
-    for key, val in data.items():
-        if key in bands:
-            # interpolate to new grid
-            interpolated_data[key] = interpolate(
-                source_coordinates, val.ravel(), target_coordinates, method=interpolation_method
-            ).reshape(target_shape)
+    if keys:
+        values = np.column_stack([data[key].ravel() for key in keys])
+        grids = interpolate(source_coordinates, values, target_coordinates, method=interpolation_method)
+        for key, grid in zip(keys, grids.T):
+            interpolated_data[key] = grid.reshape(target_shape)
     return interpolated_data
 
 
