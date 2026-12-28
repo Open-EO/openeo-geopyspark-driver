@@ -25,6 +25,29 @@ from unittest.mock import Mock
 
 from tests.data import get_test_data_file
 
+
+def test_slstr_multiband_without_angle_grid(tmp_path):
+    # Only the main geolocation grid is needed. The masked-out pixel inside the crop
+    # should pick its nearest neighbour on the left in both bands.
+    lon, lat = np.meshgrid(np.arange(5) - 0.5, 2.5 - np.arange(4))
+    lon[1, 1:3] = [0.625, 10.0]
+    dims = ("rows", "columns")
+    xr.Dataset({"longitude_in": (dims, lon), "latitude_in": (dims, lat)}).to_netcdf(tmp_path / "geodetic_in.nc")
+    values = np.arange(20, dtype=np.float32).reshape(4, 5)
+    xr.Dataset({"LST": (dims, values), "uncertainty": (dims, values / 8)}).to_netcdf(tmp_path / "LST_in.nc")
+
+    result = create_s3_toa(
+        SLSTR_PRODUCT_TYPE,
+        tmp_path,
+        ["LST_in:LST", "LST_in:uncertainty"],
+        [0, 0, 3, 2],
+        digital_numbers=False,
+        final_grid_resolution=1.0,
+    )
+    expected = np.array([[6, 6, 8], [11, 12, 13]], dtype=np.float64)
+    np.testing.assert_array_equal(result, np.stack([expected, expected / 8]))
+
+
 def test_read_single():
 
     tiles = [

@@ -54,6 +54,24 @@ def test_input_ds(input_grid_edges, num_rows_global, aoi_size_degrees):
     )
     return ds
 
+
+@pytest.mark.parametrize("factor", [1, 2, 3])
+def test_multiband_binning_with_missing_pixels(factor):
+    lon, lat = np.meshgrid(np.arange(4) + 0.5, np.arange(2) + 0.5)
+    dims = ("y", "x")
+    ds = xr.Dataset(
+        {
+            "a": (dims, [[1, np.nan, np.nan, np.nan], [2, 3, np.nan, np.nan]]),
+            "b": (dims, [[1, -1, 0.125, 0.125], [2, -2, 0.125, 0.125]]),
+        },
+        coords={"lat": (dims, lat), "lon": (dims, lon)},
+    )
+    result = binning.bin_to_grid(ds, ["a", "b"], np.array([0, 2]), np.array([0, 2, 4]), super_sampling=factor)
+    # An empty bin in one band must not affect a valid zero or the count in another band.
+    np.testing.assert_array_equal(result.a.values, [[2.0, np.nan]])
+    np.testing.assert_array_equal(result.b.values, [[0.0, 0.125]])
+
+
 def test_bin_to_same_grid(test_input_ds, input_grid_edges):
     lat_edges, lon_edges = input_grid_edges
     binned = binning.bin_to_grid(test_input_ds, ["band1", "band2"], lat_edges, lon_edges)

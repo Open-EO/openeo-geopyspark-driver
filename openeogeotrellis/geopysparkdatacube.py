@@ -1462,7 +1462,7 @@ class GeopysparkDataCube(DriverDataCube):
         #converting a numpy array into a geotrellis tile seems non-trivial :-)
         kernel = factor * kernel.astype(np.float64)
         kernel_tile = Tile.from_numpy_array(kernel, no_data_value=None)
-        rdd = pysc.parallelize([(gps.SpatialKey(0,0), kernel_tile)])
+        rdd = pysc.parallelize([(gps.SpatialKey(0, 0), kernel_tile)], numSlices=1)
         metadata = {'cellType': str(kernel.dtype),
                     'extent': {'xmin': 0.0, 'ymin': 0.0, 'xmax': 1.0, 'ymax': 1.0},
                     'crs': '+proj=longlat +datum=WGS84 +no_defs ',
@@ -1473,7 +1473,7 @@ class GeopysparkDataCube(DriverDataCube):
                         'extent': {'xmin': 0.0, 'ymin': 0.0, 'xmax': 1.0, 'ymax': 1.0},
                         'tileLayout': {'tileCols': 5, 'tileRows': 5, 'layoutCols': 1, 'layoutRows': 1}}}
         geopyspark_layer = TiledRasterLayer.from_numpy_rdd(gps.LayerType.SPATIAL, rdd, metadata)
-        geotrellis_tile = geopyspark_layer.srdd.rdd().collect()[0]._2().band(0)
+        geotrellis_tile = geopyspark_layer.srdd.rdd().first()._2().band(0)
 
         if self.pyramid.layer_type == gps.LayerType.SPACETIME:
             result_collection = self._apply_to_levels_geotrellis_rdd(
@@ -1493,8 +1493,8 @@ class GeopysparkDataCube(DriverDataCube):
         @ensure_executor_logging
         def get_metadata(x):
             return _run_apply_metadata_udf(udf_code, metadata, context)
-        metadata_list = pysc.parallelize([0]).map(get_metadata).collect()
-        result_metadata: GeopysparkCubeMetadata = metadata_list[0]
+
+        result_metadata: GeopysparkCubeMetadata = pysc.parallelize([0], numSlices=1).map(get_metadata).first()
 
         _log.info(f"run_udf: apply_metadata resulted in {result_metadata}")
         if metadata.has_band_dimension() and not result_metadata.has_band_dimension():
@@ -3042,22 +3042,15 @@ class GeopysparkDataCube(DriverDataCube):
 
     @classmethod
     def _reproject_extent(cls, src_crs, dst_crs, xmin, ymin, xmax, ymax):
-        src_proj = pyproj.Proj(src_crs)
-        dst_proj = pyproj.Proj(dst_crs)
-
-        def reproject_point(x, y):
-            transformer = pyproj.Transformer.from_crs(src_crs, dst_crs, always_xy=True)
-            return tuple(float(coordinate) for coordinate in transformer.transform(x, y))
-
-        reprojected_xmin1, reprojected_ymin1 = reproject_point(xmin, ymin)
-        reprojected_xmax1, reprojected_ymax1 = reproject_point(xmax, ymax)
-        reprojected_xmin2, reprojected_ymax2 = reproject_point(xmin, ymax)
-        reprojected_xmax2, reprojected_ymin2 = reproject_point(xmax, ymin)
-        crop_bounds = \
-            Extent(xmin=min(reprojected_xmin1,reprojected_xmin2), ymin=min(reprojected_ymin1,reprojected_ymin2),
-                   xmax=max(reprojected_xmax1,reprojected_xmax2), ymax=max(reprojected_ymax1,reprojected_ymax2))
-        return crop_bounds
-
+        # Project the four corners together, keeping the original per-edge bounds.
+        transformer = pyproj.Transformer.from_crs(src_crs, dst_crs, always_xy=True)
+        xs, ys = transformer.transform([xmin, xmin, xmax, xmax], [ymin, ymax, ymin, ymax])
+        return Extent(
+            xmin=float(min(xs[0], xs[1])),
+            ymin=float(min(ys[0], ys[2])),
+            xmax=float(max(xs[3], xs[2])),
+            ymax=float(max(ys[3], ys[1])),
+        )
 
     def _save_stitched(self, spatial_rdd, path, gtiff_options, crop_bounds=None, zlevel=6) -> 'Extent':
         jvm = get_jvm()

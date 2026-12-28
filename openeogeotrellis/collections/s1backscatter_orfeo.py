@@ -22,7 +22,6 @@ from rasterio import DatasetReader
 import geopyspark
 import numpy
 import numpy as np
-import pyproj
 import pyspark
 import shapely.geometry
 import shapely.geometry.polygon
@@ -33,7 +32,7 @@ from pyspark import TaskContext
 from openeo.util import TimingLogger
 from openeo_driver.datastructs import SarBackscatterArgs
 from openeo_driver.errors import OpenEOApiException, FeatureUnsupportedException
-from openeo_driver.util.geometry import BoundingBox
+from openeo_driver.util.geometry import BoundingBox, reproject_geometry
 from openeo_driver.utils import smart_bool
 from openeogeotrellis.collections import convert_scala_metadata
 from openeogeotrellis.config import get_backend_config
@@ -970,10 +969,7 @@ class S1BackscatterOrfeo:
         :return: tempfile.TemporaryDirectory to be used as context manager (for automatic cleanup)
         """
         # Get "bounding box" of DEM tiles
-        bbox_lonlat = shapely.ops.transform(
-            pyproj.Transformer.from_crs(crs_from=bbox_epsg, crs_to=4326, always_xy=True).transform,
-            shapely.geometry.box(*bbox)
-        )
+        bbox_lonlat = reproject_geometry(shapely.geometry.box(*bbox), bbox_epsg, 4326)
         bbox_indices = shapely.ops.transform(
             lambda x, y: lonlat_to_mercator_tile_indices(x, y, zoom=zoom, tile_size=dem_tile_size, flip_y=True),
             bbox_lonlat
@@ -1010,12 +1006,7 @@ class S1BackscatterOrfeo:
         :return: tempfile.TemporaryDirectory to be used as context manager (for automatic cleanup)
         """
         # Convert bbox to degrees (EPSG:4326).
-        bbox_lonlat: shapely.geometry.Polygon = shapely.ops.transform(
-            pyproj.Transformer.from_crs(
-                crs_from=bbox_epsg, crs_to=4326, always_xy=True
-            ).transform,
-            shapely.geometry.box(*bbox),
-        )
+        bbox_lonlat = reproject_geometry(shapely.geometry.box(*bbox), bbox_epsg, 4326)
         # Divide bbox_lonlat.bounds into 1x1 degree tiles, get the indices (northing, easting) for each tile.
         tile_indices = []
         import math
@@ -1060,12 +1051,7 @@ class S1BackscatterOrfeo:
         :return: tempfile.TemporaryDirectory to be used as context manager (for automatic cleanup)
         """
         # Get range of lon-lat tiles to cover
-        to_lonlat = pyproj.Transformer.from_crs(
-            crs_from=bbox_epsg, crs_to=4326, always_xy=True
-        )
-        bbox_lonlat = shapely.ops.transform(
-            to_lonlat.transform, shapely.geometry.box(*bbox)
-        ).bounds
+        bbox_lonlat = reproject_geometry(shapely.geometry.box(*bbox), bbox_epsg, 4326).bounds
         lon_min, lat_min, lon_max, lat_max = [int(b) for b in bbox_lonlat]
 
         # Unzip to temp dir

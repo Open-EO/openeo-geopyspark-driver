@@ -43,6 +43,8 @@ without compromising stable operations.
 - Batch jobs can use STAC estimates to scale executor counts with input size and allocate less memory to jobs without Python. ([#1104](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1104))
 - Batch job results: internal asset properties are now prefixed with an underscore (`_output_dir`, `_asset`, `_ml_model_metadata`); the legacy `output_dir` in the results metadata of older jobs is still supported. ([#1888](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1888))
 - Sentinel-5P: speed up tile generation by vectorizing the footprint mask and sharing nearest-neighbor lookups across bands.
+- Speed up extent and Sentinel-1 DEM reprojection and use one Spark partition for single-item kernel and metadata jobs.
+- Speed up Sentinel-3 binning and reprojection by sharing coordinate interpolation and pixel masks across bands and skipping unused angle grids.
 
 
 ## 0.74.0

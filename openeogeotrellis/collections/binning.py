@@ -37,8 +37,12 @@ def _bin_with_mean_statistic(ds: xr.Dataset, bands: Iterable[str], lat_edges, lo
     lat2d = ds["lat"].data
     lon2d = ds["lon"].data
 
-    lat = _super_sample_2d(lat2d, super_sampling, kind="linear").ravel()
-    lon = _super_sample_2d(lon2d, super_sampling, kind="linear").ravel()
+    if super_sampling == 1:
+        lat, lon = lat2d.ravel(), lon2d.ravel()
+    else:
+        # Both coordinates use the same triangulation and target points.
+        coordinates = _super_sample_2d(np.stack((lat2d, lon2d), axis=-1), super_sampling, kind="linear")
+        lat, lon = coordinates.reshape(-1, 2).T
 
     width = lon_edges.shape[0] - 1
     height = lat_edges.shape[0] - 1
@@ -52,29 +56,22 @@ def _bin_with_mean_statistic(ds: xr.Dataset, bands: Iterable[str], lat_edges, lo
     counts, _ = np.histogram(bin_idx, width * height, range=(0, width*height))
 
     binned = {}
-    means = None
-    # TODO sampled_data could be pre-allocated here for all bands
-
+    # Keep explicit edges for the weighted histogram to preserve its summation order.
+    edges = np.arange(width * height + 1)
     for band in bands:
-        data = ds[band].data
-        if super_sampling != 1:
-            sampled_data = _super_sample_2d(data, super_sampling)
-        else:
-            sampled_data = data
+        samples = _super_sample_2d(ds[band].data, super_sampling).ravel()
+        weights = np.where(np.isfinite(samples), samples, 0).astype(np.float64, copy=False)
+        hist, _ = np.histogram(bin_idx, bins=edges, weights=weights)
 
-        weights = np.where(np.isfinite(sampled_data), sampled_data, 0).astype(np.float64).reshape(-1)
-        hist, _ = np.histogram(bin_idx, range(width * height + 1), weights=weights, range=(0, width*height))
-
-        # to ignore nan values, we subtract the counts of nan pixels.
-        # If there are only nan pixels, we will have a count of 0, dividing by which leads to a nan in the output
-        # as expected. Without this, purely nan inputs will lead to 0 in the binned output, which can't be
-        # distinguished from a natural 0.
-        nancounts, _ = np.histogram(bin_idx[np.isnan(sampled_data).reshape(-1)], width * height, range=(0, width*height))
-        means = np.divide(hist, counts - nancounts, out=means)
-        # It is important to make a copy here, event if not scaling.
-        # Otherwise, means will be overwritten
-        scaled_means = means.reshape(height, width) * 1.0
-        binned[band] = scaled_means
+        # Exclude missing pixels from the mean. Empty bins remain NaN.
+        missing = np.isnan(samples)
+        valid_counts = counts
+        if missing.any():
+            nancounts, _ = np.histogram(bin_idx[missing], width * height, range=(0, width * height))
+            valid_counts = counts - nancounts
+        with np.errstate(invalid="ignore"):
+            np.divide(hist, valid_counts, out=hist)
+        binned[band] = hist.reshape(height, width)
 
     lat_centers = _compute_pixel_centers_from_edges(lat_edges, pixel_size)
     lon_centers = _compute_pixel_centers_from_edges(lon_edges, pixel_size)
@@ -114,11 +111,11 @@ def _compute_bin_index(input_pixel_centers_lat: NDArray[float], input_pixel_cent
 
 def _super_sample_2d(arr, factor, *, kind="nearest"):
     """
-    Create a super sampled version of the input array ``arr``. Each pixel is repeated ``factor`` times in two dimensions.
+    Super sample the first two axes of ``arr``, preserving any trailing channels.
 
     :param arr: Input array for super-sampling.
     :param factor: Super sampling factor.
-    :returns: Super sampled array of shape ``[d * factor for d in arr.shape]``.
+    :returns: Super sampled array with both spatial dimensions multiplied by ``factor``.
     """
     if factor == 1:
         return arr
@@ -129,14 +126,13 @@ def _super_sample_2d(arr, factor, *, kind="nearest"):
     if kind == "nearest":
         return arr.repeat(factor, axis=1).repeat(factor, axis=0)
     elif kind == "linear":
-        # TODO check order of xi
         cols = np.arange(arr.shape[1])
         rows = np.arange(arr.shape[0])
         xp_x, xp_y = np.meshgrid(cols, rows)
         x_x, x_y = np.meshgrid(_super_sample_1d(cols, factor, kind=kind), _super_sample_1d(rows, factor, kind=kind))
-        interpolated = griddata((xp_y.ravel(), xp_x.ravel()), arr.reshape(-1), (x_y.ravel(), x_x.ravel()), method=kind).reshape(arr.shape[0] * factor, -1)
-        extrapolated = _extrapolate_edges_2d(interpolated, factor // 2)
-        return extrapolated
+        values = arr.reshape(-1, *arr.shape[2:])
+        interpolated = griddata((xp_y.ravel(), xp_x.ravel()), values, (x_y, x_x), method=kind)
+        return _extrapolate_edges_2d(interpolated, factor // 2)
     else:
         raise ValueError(f"Super sampling kind must be 'nearest' or 'linear', found {kind}")
 

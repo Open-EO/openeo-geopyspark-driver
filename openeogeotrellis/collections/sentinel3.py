@@ -28,6 +28,7 @@ from openeogeotrellis.collections import binning
 OLCI_PRODUCT_TYPE = "OL_1_EFR___"
 SYNERGY_PRODUCT_TYPE = "SY_2_SYN___"
 SLSTR_PRODUCT_TYPE = "SL_2_LST___"
+SLSTR_ANGLE_BANDS = {"solar_azimuth_tn", "solar_zenith_tn", "sat_azimuth_tn", "sat_zenith_tn"}
 
 # Mapping from product:timeliness_category values to URL suffixes
 _TIMELINESS_TO_URL_SUFFIX = {
@@ -777,7 +778,11 @@ def create_s3_toa(product_type, creo_path, band_names, bbox_tile, digital_number
         tie_source_coordinates = None
         tie_data_mask = None
 
-    if product_type == SLSTR_PRODUCT_TYPE:
+    # Binning only uses the main grid. Load the extra geolocation file and padded grid on demand.
+    needs_angles = reprojection_type != REPROJECTION_TYPE_BINNING and any(
+        name.split(":")[-1] in SLSTR_ANGLE_BANDS for name in regular_band_names
+    )
+    if product_type == SLSTR_PRODUCT_TYPE and needs_angles:
         angle_geofile = os.path.join(creo_path, 'geodetic_tx.nc')
         _, angle_source_coordinates, angle_data_mask = _read_latlonfile(
             bbox_tile, angle_geofile, lat_band='latitude_tx', lon_band='longitude_tx',
@@ -786,14 +791,18 @@ def create_s3_toa(product_type, creo_path, band_names, bbox_tile, digital_number
         tile_coordinates_with_rim, tile_shape_with_rim = create_final_grid(bbox_tile, resolution=final_grid_resolution,
                                                                            rim_pixels=RIM_PIXELS)
         tile_coordinates_with_rim.shape = tile_shape_with_rim + (2,)
-    elif product_type == "SL_1_RBT___" and {
-        "S1_radiance_an",
-        "S2_radiance_an",
-        "S3_radiance_an",
-        "S4_radiance_an",
-        "S5_radiance_an",
-        "S6_radiance_an",
-    }.intersection(band_names):
+    elif (
+        product_type == "SL_1_RBT___"
+        and reprojection_type != REPROJECTION_TYPE_BINNING
+        and {
+            "S1_radiance_an",
+            "S2_radiance_an",
+            "S3_radiance_an",
+            "S4_radiance_an",
+            "S5_radiance_an",
+            "S6_radiance_an",
+        }.intersection(band_names)
+    ):
         _, angle_source_coordinates, angle_data_mask = _read_latlonfile(
             bbox_tile, os.path.join(creo_path, "geodetic_an.nc"), lat_band='latitude_an', lon_band='longitude_an')
 
@@ -1102,6 +1111,15 @@ def do_reproject(product_type, final_grid_resolution, creo_path, band_names,
             except Exception as e:
                 logger.warning(f"Failed to triangulate OLCI tie points in {creo_path}: {e!r}")
 
+    # read_band drops empty rows and columns. Compute the matching pixel selection once per grid.
+    def pixel_selection(mask):
+        if mask is None:
+            return None
+        values = mask.values
+        return values[np.ix_(values.any(axis=1), values.any(axis=0))].ravel()
+
+    pixels = pixel_selection(data_mask)
+    angle_pixels = pixel_selection(angle_data_mask)
     varOut = []
 
     for full_band_name in band_names:
@@ -1136,32 +1154,28 @@ def do_reproject(product_type, final_grid_resolution, creo_path, band_names,
                 return band_name
             raise ValueError(band_name)
 
-        def readAndReproject(data_mask_, LUT, var_index=None, spatial_dims=None):
+        def readAndReproject(data_mask_, selection, LUT, var_index=None, spatial_dims=None):
             band_data, band_settings = read_band(
                 in_file, in_band=variable_name(band_name), data_mask=data_mask_,
                 var_index=var_index, spatial_dims=spatial_dims,
             )
-            flat = band_data.flatten()
-            #inconvenient approach for compatibility with old xarray version
-            flat_mask = data_mask_.where(data_mask_, drop=True).data.flatten()
-            flat_mask[np.isnan(flat_mask)] = 0
-            filtered = flat[flat_mask.astype(np.bool_)]
+            filtered = band_data.ravel()[selection]
             if LUT is None:
                 return band_settings, filtered
             return band_settings,apply_LUT_on_band(filtered, LUT, band_settings.get('_FillValue', None))
 
-        if product_type == SLSTR_PRODUCT_TYPE and band_name in ["solar_azimuth_tn", "solar_zenith_tn", "sat_azimuth_tn", "sat_zenith_tn",]:
+        if product_type == SLSTR_PRODUCT_TYPE and band_name in SLSTR_ANGLE_BANDS:
               # result is an numpy array with reprojected data
-            band_settings, reprojected_data = readAndReproject(angle_data_mask,LUT_angles)
+            band_settings, reprojected_data = readAndReproject(angle_data_mask, angle_pixels, LUT_angles)
             interpolated = _linearNDinterpolate(reprojected_data)
             reprojected_data = interpolated[RIM_PIXELS:-RIM_PIXELS, RIM_PIXELS:-RIM_PIXELS]
         elif product_type == "SL_1_RBT___" and band_name in ["S1_radiance_an", "S2_radiance_an", "S3_radiance_an", "S4_radiance_an", "S5_radiance_an", "S6_radiance_an"]:
-            band_settings, reprojected_data = readAndReproject(angle_data_mask, LUT_angles)
+            band_settings, reprojected_data = readAndReproject(angle_data_mask, angle_pixels, LUT_angles)
         elif is_olci_tie_point:
             # OLCI tie point grids: read the (sparse, sub-sampled) values, convert to physical
             # units, and linearly interpolate (using real coordinates) onto the target grid.
             band_settings, filtered = readAndReproject(
-                angle_data_mask, None, var_index=var_index, spatial_dims=("tie_rows", "tie_columns")
+                angle_data_mask, angle_pixels, None, var_index=var_index, spatial_dims=("tie_rows", "tie_columns")
             )
             # Values need to be converted to physical units before interpolating: this is required
             # for the sin/cos azimuth trick below, and makes fill values (as NaN) interpolation-safe.
@@ -1174,27 +1188,21 @@ def do_reproject(product_type, final_grid_resolution, creo_path, band_names,
             if 'scale_factor' in band_settings or 'add_offset' in band_settings:
                 filtered = filtered * band_settings.get('scale_factor', 1.0) + band_settings.get('add_offset', 0.0)
 
-            target_shape = target_coordinates_with_rim.shape[:-1]
-            target_points = target_coordinates_with_rim.reshape(-1, 2)
-
-            def interpolate_tie_points(values: np.ndarray) -> np.ndarray:
-                if tie_triangulation is None:
-                    return np.full(target_shape, np.nan, dtype=np.float32)
-                interpolator = LinearNDInterpolator(tie_triangulation, values, fill_value=np.nan)
-                return interpolator(target_points).reshape(target_shape)
-
-            if band_name in OLCI_TIE_AZIMUTH_BANDS:
+            if tie_triangulation is None:
+                reprojected_data = np.full(target_coordinates_with_rim.shape[:-1], np.nan, dtype=np.float32)
+            elif band_name in OLCI_TIE_AZIMUTH_BANDS:
+                # Locate each target point once for both components of the circular angle.
                 radians = np.deg2rad(filtered)
-                sin_interpolated = interpolate_tie_points(np.sin(radians))
-                cos_interpolated = interpolate_tie_points(np.cos(radians))
-                reprojected_data = np.rad2deg(np.arctan2(sin_interpolated, cos_interpolated))
+                components = np.column_stack((np.sin(radians), np.cos(radians)))
+                interpolated = LinearNDInterpolator(tie_triangulation, components)(target_coordinates_with_rim)
+                reprojected_data = np.rad2deg(np.arctan2(interpolated[..., 0], interpolated[..., 1]))
             else:
-                reprojected_data = interpolate_tie_points(filtered)
+                reprojected_data = LinearNDInterpolator(tie_triangulation, filtered)(target_coordinates_with_rim)
             # already converted to physical values above; avoid the generic post-processing below
             # from re-applying the fill value / scaling
             band_settings = {k: v for k, v in band_settings.items() if k not in ('_FillValue', 'scale_factor', 'add_offset')}
         else:
-            band_settings, reprojected_data = readAndReproject(data_mask, LUT)
+            band_settings, reprojected_data = readAndReproject(data_mask, pixels, LUT)
 
 
         if '_FillValue' in band_settings and not digital_numbers:
@@ -1221,25 +1229,16 @@ def _linearNDinterpolate(in_array):
     """
     from scipy.interpolate import LinearNDInterpolator
     logger.info("  Start interpolation...")
-    rownrs = np.arange(in_array.shape[0])  # Column indices (longitude)
-    columnnrs = np.arange(in_array.shape[1])  # Row indices (latitude)
-
-    X, Y = np.meshgrid(rownrs, columnnrs)  # 2D grid for interpolation
-    ok = ~np.isnan(in_array)  # ok= all valid data =True
-    xp = ok.nonzero()[0]  # get the index of all valid pixels
-    if len(xp) < 10:
+    valid = ~np.isnan(in_array)
+    points = np.argwhere(valid)
+    if len(points) < 10:
         logger.warning("Angle files are empty here, skip the interpolation. The not interpolated result(array_in) will be reused")
         return in_array
-    yp = ok.nonzero()[1]
-    fp = in_array[~np.isnan(in_array)]  # get the value of all valid pixels
-    # interp = RegularGridInterpolator((xp, fp), in_array)
-    coordinates = list(zip(xp, yp))
-    interp = LinearNDInterpolator(coordinates, fp, fill_value=np.nan)
-    # X = np.linspace(0, in_array.shape[0], num=1)
-    # Y = np.linspace(0, in_array.shape[1], num=1)
-    # X, Y = np.meshgrid(in_array)
-    Z = interp(X, Y)
-    return Z.T  # we should transpose this array
+
+    interp = LinearNDInterpolator(points, in_array[valid], fill_value=np.nan)
+    # Keep the original column-major traversal without allocating two full coordinate grids.
+    rows, cols = in_array.shape
+    return interp(np.arange(rows), np.arange(cols)[:, None]).T
 
 
 def _read_latlonfile(bbox, latlon_file, lat_band="latitude", lon_band="longitude", interpolation_margin=0, flatten=True):
@@ -1418,7 +1417,7 @@ def read_band(in_file, in_band, data_mask, get_data_array=True, var_index: Optio
         settings["_FillValue"] = None
     elif band == 'cloud_an':
         settings["_FillValue"] = 65535
-    elif band in ['sat_zenith_tn', 'solar_azimuth_tn', 'sat_azimuth_tn', 'solar_zenith_tn']:
+    elif band in SLSTR_ANGLE_BANDS:
         settings["_FillValue"] = None
         settings["dtype"] = 'float32'
 

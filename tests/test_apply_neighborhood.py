@@ -311,7 +311,7 @@ def test_apply_neighborhood_udf_temporal_windows_reduce_time_extends_extent(
     filtered_layer = result.pyramid.levels[0].filter_by_times(
         [datetime.datetime(2017, 9, 1, tzinfo=utc), datetime.datetime(2017, 9, 2, tzinfo=utc)]
     )
-    assert {key.instant for key, _ in filtered_layer.to_numpy_rdd().collect()} == {datetime.datetime(2017, 9, 1)}
+    assert {key.instant for key in filtered_layer.collect_keys()} == {datetime.datetime(2017, 9, 1)}
 
 
 def test_apply_neighborhood_udf_temporal_windows_null_overlap(imagecollection_with_two_bands_and_three_dates):

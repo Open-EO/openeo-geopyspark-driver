@@ -59,7 +59,7 @@ class TestGeopysparkDataCube:
         result = cube.filter_temporal(start=start, end=end)
 
         layer = result.get_max_level()
-        instants = set(layer.to_numpy_rdd().map(lambda kv: kv[0].instant).collect())
+        instants = {key.instant for key in layer.collect_keys()}
         expected = tuple(to_datetime_naive(e) for e in expected)
         assert (min(instants), max(instants)) == expected
 
@@ -68,7 +68,7 @@ class TestGeopysparkDataCube:
         cube = DummyCubeBuilder().build_cube(dates=cube_dates)
         result = cube.filter_temporal(start="2020-09-26", end="2020-09-26")
         layer = result.get_max_level()
-        instants = set(layer.to_numpy_rdd().map(lambda kv: kv[0].instant).collect())
+        instants = {key.instant for key in layer.collect_keys()}
         assert instants == {datetime.datetime(2020, 9, 26, 0, 0)}
         assert "filter_temporal with invalid extent" in caplog.text
 
