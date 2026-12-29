@@ -288,3 +288,24 @@ class TestGeopysparkDataCube:
         processes.mergeCubes_SpaceTime_Spatial.assert_called_once_with(
             wrapped[0], wrapped[1], "subtract", spatial_left
         )
+
+
+@pytest.mark.parametrize("bands", [None, 1, 3])
+def test_stitch_cropped_tiles(bands):
+    from openeogeotrellis.geopysparkdatacube import _stitch_at_time
+
+    # Rectangular tiles, a gap filled with NoData and a crop cutting both axes.
+    raster = np.arange((bands or 1) * 6 * 9, dtype=np.int16).reshape(-1, 6, 9)
+    tiles = []
+    for row in range(3):
+        for col in range(3):
+            block = raster[:, row * 2 : row * 2 + 2, col * 3 : col * 3 + 3]
+            if (col, row) == (1, 1):
+                block[:] = -1
+                continue
+            cells = block if bands else block[0]
+            tiles.append((gps.SpatialKey(col, row), gps.Tile(cells, gps.CellType.INT16, -1)))
+    actual = _stitch_at_time((1, 1, 5, 4), 6, iter(reversed(tiles)))
+    expected = raster[:, ::-1, :].transpose(0, 2, 1)[:, 1:6, 1:5]
+    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == expected.dtype

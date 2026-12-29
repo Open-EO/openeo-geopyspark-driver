@@ -44,7 +44,7 @@ import tempfile
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Iterator, Optional, Sequence, Union
 
 import geopyspark
 import numpy as np
@@ -56,10 +56,9 @@ from openeo_driver.errors import OpenEOApiException
 from openeo_driver.util.geometry import BoundingBox
 from py4j.java_gateway import JavaObject
 
-from openeogeotrellis.collections import convert_scala_metadata
+from openeogeotrellis.collections import convert_scala_metadata, group_tiles_by_product
 from openeogeotrellis.collections.s1backscatter_orfeo import get_total_extent
 from openeogeotrellis.collections.sentinel5p_functions import (
-    adapt_coordinates,
     apply_quality_filter,
     get_gas_variables,
     get_mask_from_polygon,
@@ -220,6 +219,19 @@ def read_product(
         ``TiledRasterLayer``.  Returns an empty list when no valid data falls
         within the requested extent.
     """
+    return list(_iter_product_tiles(product, band_names, tile_size, resolution, collection_id, qa_value_threshold))
+
+
+def _iter_product_tiles(
+    product: tuple[Path | str, list[dict]],
+    band_names: Optional[list[str]],
+    tile_size: int,
+    resolution: float,
+    collection_id: Optional[str] = None,
+    qa_value_threshold: Optional[float] = None,
+) -> Iterator[tuple[geopyspark.SpaceTimeKey, geopyspark.Tile]]:
+    from scipy.spatial import cKDTree
+
     creo_path, features = product
     creo_path = Path(creo_path)
 
@@ -271,7 +283,7 @@ def read_product(
             ]
         ):
             logger.info(f"No S5P data for {creo_path.name} in extent {spatial_extent}: {exc}")
-            return []
+            return
         raise
 
     # Build a regular grid that exactly matches the tile layout
@@ -280,59 +292,50 @@ def read_product(
     n_y = rows * tile_size
     xx = np.linspace(xmin + resolution / 2, xmax - resolution / 2, n_x)
     yy = np.linspace(ymax - resolution / 2, ymin + resolution / 2, n_y)
-    grid_x, grid_y = np.meshgrid(xx, yy)
 
-    # create mask for valid data based on raw data's bounding box
-    bounds_mask = get_mask_from_polygon(grid_x, grid_y, raw_data["bounding_polygon"])
-
+    # Keep the original layout-wide pixel centres, but only query pixels in requested tiles.
     source_lon = raw_data["longitude"].ravel()
-    source_lat = raw_data["latitude"].ravel()
-    source_coords = np.stack((source_lon, source_lat), axis=-1)
-    target_coords = np.stack((grid_x.ravel(), grid_y.ravel()), axis=-1)
+    if xmin > xmax:
+        source_lon = np.where(source_lon < 0, source_lon + 360, source_lon)
+    tree = cKDTree(np.column_stack((source_lon, raw_data["latitude"].ravel())))
+    quality = np.asarray(raw_data["qa_value_mask"], dtype=bool).ravel()
+    bands = [raw_data[name].ravel() for name in bands_to_load]
+    timestamp = _instant_ms_to_minute(instant)
+    count = 0
 
-    if xmin > xmax:  # anti-meridian crossing
-        source_coords, target_coords = adapt_coordinates(source_coords, target_coords)
+    for feature in features:
+        col = feature["key"]["col"]
+        row = feature["key"]["row"]
+        left = (col - col_min) * tile_size
+        top = (row - row_min) * tile_size
+        x = xx[left : left + tile_size]
+        y = yy[top : top + tile_size]
+        inside = get_mask_from_polygon(x[None, :], y[:, None], raw_data["bounding_polygon"])
+        iy, ix = np.nonzero(inside)
+        if not ix.size:
+            continue
 
-    # All bands and the quality mask use the same nearest source pixel.
-    from scipy.spatial import cKDTree
+        lon = x[ix]
+        if xmin > xmax:
+            lon = np.where(lon < 0, lon + 360, lon)
+        nearest = tree.query(np.column_stack((lon, y[iy])))[1]
+        valid = quality[nearest]
+        if not valid.any():
+            continue
 
-    nearest = cKDTree(source_coords).query(target_coords)[1].reshape(n_y, n_x)
-    quality_mask = np.asarray(raw_data["qa_value_mask"], dtype=bool)
-    invalid = ~(bounds_mask & quality_mask.ravel()[nearest])
-
-    combined = np.empty((len(bands_to_load), n_y, n_x), dtype=np.float32)
-    for grid, band in zip(combined, bands_to_load):
-        grid[:] = raw_data[band].ravel()[nearest]
-        grid[invalid] = np.nan
-
-    if np.isnan(combined).all():
-        return []
-
-    tiles = []
-    cell_type = geopyspark.CellType.FLOAT32
-    nodata = np.nan
-
-    for f in features:
-        col = f["key"]["col"]
-        row = f["key"]["row"]
-        c = col - col_min
-        r = row - row_min
-
-        tile_data = combined[
-            :,
-            r * tile_size : (r + 1) * tile_size,
-            c * tile_size : (c + 1) * tile_size,
-        ]
-
+        tile_data = np.full((len(bands), tile_size, tile_size), np.nan, dtype=np.float32)
+        pixels = iy[valid], ix[valid]
+        source = nearest[valid]
+        for grid, band in zip(tile_data, bands):
+            grid[pixels] = band[source]
         if np.isnan(tile_data).all():
             continue
 
-        key = geopyspark.SpaceTimeKey(col=col, row=row, instant=_instant_ms_to_minute(instant))
-        tile = geopyspark.Tile(tile_data, cell_type, no_data_value=nodata)
-        tiles.append((key, tile))
+        key = geopyspark.SpaceTimeKey(col=col, row=row, instant=timestamp)
+        yield key, geopyspark.Tile(tile_data, geopyspark.CellType.FLOAT32, no_data_value=np.nan)
+        count += 1
 
-    logger.info(f"read_product: {creo_path.name} produced {len(tiles)} tile(s)")
-    return tiles
+    logger.info(f"read_product: {creo_path.name} produced {count} tile(s)")
 
 
 @typechecked
@@ -485,15 +488,14 @@ def pyramid(
             "key_epsg": feature["metadata"]["crs_epsg"],
         }
 
-    per_product = pyrdd.map(process_feature).groupByKey().mapValues(list)
-    creo_paths = per_product.keys().collect()
+    per_product = group_tiles_by_product(pyrdd.map(process_feature))
 
     assert native_cell_size.width() == native_cell_size.height()
     resolution = native_cell_size.width()
 
-    tile_rdd = per_product.partitionBy(numPartitions=len(creo_paths), partitionFunc=creo_paths.index).flatMap(
+    tile_rdd = per_product.flatMap(
         partial(
-            read_product,
+            _iter_product_tiles,
             band_names=band_names,
             tile_size=tile_size,
             resolution=resolution,

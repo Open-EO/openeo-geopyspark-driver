@@ -45,6 +45,8 @@ without compromising stable operations.
 - Sentinel-5P: speed up tile generation by vectorizing the footprint mask and sharing nearest-neighbor lookups across bands.
 - Share interpolation work across Sentinel-5P bands, speed up extent and Sentinel-1 DEM reprojection, and use one Spark partition for single-item kernel and metadata jobs.
 - Speed up Sentinel-3 binning and reprojection by sharing coordinate interpolation and pixel masks across bands and skipping unused angle grids.
+- Stream Sentinel-3 and Sentinel-5P tiles, read smaller Sentinel-5P NetCDF windows and reduce Spark work when grouping Sentinel products.
+- Speed up stitching tiles into xarray and stream HTTP assets when copying STAC catalogs.
 
 
 ## 0.74.0

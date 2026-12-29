@@ -737,3 +737,58 @@ def test_read_olci_detector_band_invalid_band_number(tmp_path):
             digital_numbers=False,
             final_grid_resolution=0.05,
         )
+
+
+def test_sparse_product_streams_only_requested_blocks(tmp_path, monkeypatch):
+    from openeogeotrellis.collections import sentinel3
+
+    # Two columns per block. A gap at the start of the first row must not shift later rows.
+    features = [
+        {
+            "key": {"col": col, "row": row, "instant": 100},
+            "key_extent": {"xmin": col, "xmax": col + 1, "ymin": row, "ymax": row + 1},
+            "key_epsg": 4326,
+        }
+        for col, row in [(1, 0), (0, 2), (2, 2)]
+    ]
+    blocks = []
+
+    def read_block(product_type, path, bands, extent, **kwargs):
+        blocks.append(extent)
+        return np.full((1, 1024, 1024), len(blocks), dtype=np.float32)
+
+    monkeypatch.setattr(sentinel3, "create_s3_toa", read_block)
+    tiles = sentinel3._iter_product_tiles((tmp_path, features), SLSTR_PRODUCT_TYPE, ["LST_in:LST"], 1024, 1 / 1024)
+    for i, feature in enumerate(features, 1):
+        key, tile = next(tiles)
+        assert len(blocks) == i
+        assert (key.col, key.row) == (feature["key"]["col"], feature["key"]["row"])
+        assert tile.cells.shape == (1, 1024, 1024)
+        assert np.all(tile.cells == i)
+    assert list(tiles) == []
+    assert blocks == [[1, 0, 2, 1], [0, 2, 1, 3], [2, 2, 3, 3]]
+
+
+@pytest.mark.parametrize("flatten", [True, False])
+def test_latlon_scanline_window_preserves_full_mask(tmp_path, flatten):
+    from openeogeotrellis.collections.sentinel3 import _read_latlonfile
+
+    path = tmp_path / "geolocation.nc"
+    dims = ("rows", "columns")
+    lon, lat = np.meshgrid(np.arange(4), np.arange(6))
+    lon[2, 1] = 100
+    ds = xr.Dataset({"latitude": (dims, lat.astype("int32")), "longitude": (dims, lon.astype("int32"))})
+    for var in ds.data_vars:
+        ds[var].attrs["scale_factor"] = 0.125
+    ds.to_netcdf(path)
+
+    bounds, coords, mask = _read_latlonfile([0.125, 0.125, 0.25, 0.5], path, flatten=flatten)
+    expected = (lat >= 1) & (lat <= 4) & (lon >= 1) & (lon <= 2)
+    assert bounds == [0.125, 0.125, 0.25, 0.5]
+    assert mask.dims == dims
+    np.testing.assert_array_equal(mask.values, expected)
+    if flatten:
+        points = np.column_stack((lon[expected], lat[expected]))
+    else:
+        points = np.where(expected, np.stack((lon, lat)), np.nan)[:, 1:5, 1:3]
+    np.testing.assert_array_equal(coords, points * 0.125)

@@ -8,7 +8,7 @@ import sys
 from datetime import datetime
 from functools import partial
 from glob import glob
-from typing import Dict, List, Optional, Tuple, Union, Any
+from typing import Dict, Iterator, List, Optional, Tuple, Union, Any
 
 import geopyspark
 import numpy as np
@@ -20,7 +20,7 @@ from openeo_driver.util.geometry import BoundingBox
 from pyspark import SparkContext, find_spark_home
 from scipy.spatial import cKDTree  # used for tuning the griddata interpolation settings
 
-from openeogeotrellis.collections import convert_scala_metadata
+from openeogeotrellis.collections import convert_scala_metadata, group_tiles_by_product
 from openeogeotrellis.load_stac import PropertyFilterPGMap
 from openeogeotrellis.utils import ensure_executor_logging, get_jvm
 from openeogeotrellis.collections import binning
@@ -564,14 +564,12 @@ def pyramid(
             "key_epsg": feature["metadata"]["crs_epsg"]
         }
 
-    per_product = pyrdd.map(process_feature).groupByKey().mapValues(list)
-
-    creo_paths = per_product.keys().collect()
+    per_product = group_tiles_by_product(pyrdd.map(process_feature))
 
     assert native_cell_size.width() == native_cell_size.height()
-    tile_rdd = per_product.partitionBy(numPartitions=len(creo_paths), partitionFunc=creo_paths.index).flatMap(
+    tile_rdd = per_product.flatMap(
         partial(
-            read_product,
+            _iter_product_tiles,
             product_type=product_type,
             band_names=band_names,
             tile_size=tile_size,
@@ -608,7 +606,6 @@ def _instant_ms_to_minute(instant: int) -> datetime:
     return datetime(*(datetime.utcfromtimestamp(instant // 1000).timetuple()[:5]))
 
 
-@ensure_executor_logging
 def read_product(
     product,
     product_type,
@@ -617,7 +614,22 @@ def read_product(
     resolution,
     reprojection_type=DEFAULT_REPROJECTION_TYPE,
     binning_args=None,
-) -> List[Tuple[geopyspark.SpaceTimeKey, np.ndarray]]:
+) -> List[Tuple[geopyspark.SpaceTimeKey, geopyspark.Tile]]:
+    return list(
+        _iter_product_tiles(product, product_type, band_names, tile_size, resolution, reprojection_type, binning_args)
+    )
+
+
+@ensure_executor_logging
+def _iter_product_tiles(
+    product,
+    product_type,
+    band_names,
+    tile_size,
+    resolution,
+    reprojection_type=DEFAULT_REPROJECTION_TYPE,
+    binning_args=None,
+) -> Iterator[Tuple[geopyspark.SpaceTimeKey, geopyspark.Tile]]:
     from openeogeotrellis.collections.s1backscatter_orfeo import get_total_extent
 
     creo_path, features = product  # better: "tiles"
@@ -634,7 +646,6 @@ def read_product(
     row_min = min(f["key"]["row"] for f in features)
     row_max = max(f["key"]["row"] for f in features)
     rows = row_max - row_min + 1
-    MAX_KEYS=int(2048/tile_size)
     instants = set(f["key"]["instant"] for f in features)
     assert len(instants) == 1, f"Not single instant: {instants}"
     instant = instants.pop()
@@ -647,87 +658,51 @@ def read_product(
     assert len(key_epsgs) == 1, f"Multiple key CRSs {key_epsgs}"
     layout_epsg = key_epsgs.pop()
 
-    tiles: List[Tuple[geopyspark.SpaceTimeKey, np.ndarray]] = []
+    # Only visit occupied blocks. Anchor the block grid at the layout origin, even
+    # when the first occupied column changes between rows of a sparse layout.
+    block_size = max(1, 2048 // tile_size)
+    blocks = {}
+    for feature in features:
+        position = feature["key"]
+        block = ((position["col"] - col_min) // block_size, (position["row"] - row_min) // block_size)
+        blocks.setdefault(block, []).append(feature)
 
-    for col_start in range(col_min,col_max+1,MAX_KEYS):
-        for row_start in range(row_min, row_max+1, MAX_KEYS):
-            col_end = min(col_start+MAX_KEYS-1,col_max)
-            row_end = min(row_start+MAX_KEYS-1,row_max)
-
-            tiles_subset = [ f for f in features if f["key"]["col"] >= col_start and f["key"]["col"] <= col_end and f["key"]["row"] >= row_start and f["key"]["row"] <= row_end]
-
-            if len(tiles_subset) == 0:
-                continue
-
-            # it is possible that the bounds of subset are smaller than the iteration bounds
-            col_start = min(f["key"]["col"] for f in tiles_subset)
-            col_end = max(f["key"]["col"] for f in tiles_subset)
-            row_start = min(f["key"]["row"] for f in tiles_subset)
-            row_end = max(f["key"]["row"] for f in tiles_subset)
-
-            layout_extent = get_total_extent(tiles_subset)
-
-            logger.info(
-                f"{log_prefix} Layout extent {layout_extent} EPSG {layout_epsg}:"
+    timestamp = _instant_ms_to_minute(instant)
+    for block in sorted(blocks):
+        subset = blocks[block]
+        col_start = min(f["key"]["col"] for f in subset)
+        row_start = min(f["key"]["row"] for f in subset)
+        extent = get_total_extent(subset)
+        logger.info(f"Layout extent {extent} EPSG {layout_epsg}")
+        try:
+            bands = create_s3_toa(
+                product_type,
+                creo_path,
+                band_names,
+                [extent["xmin"], extent["ymin"], extent["xmax"], extent["ymax"]],
+                digital_numbers=False,
+                final_grid_resolution=resolution,
+                reprojection_type=reprojection_type,
+                binning_args=binning_args or {},
             )
+        except Exception as exc:
+            msg = f"Failed to read Sentinel-3 {product_type} {band_names} for {creo_path} and extent {extent}. Error: {exc}"
+            logger.error(msg, exc_info=True)
+            raise InternalException(msg) from exc
+        if bands is None:
+            continue
 
-
-            digital_numbers = False
-
-            try:
-                orfeo_bands = create_s3_toa(
-                    product_type,
-                    creo_path,
-                    band_names,
-                    [layout_extent["xmin"], layout_extent["ymin"], layout_extent["xmax"], layout_extent["ymax"]],
-                    digital_numbers=digital_numbers,
-                    final_grid_resolution=resolution,
-                    reprojection_type=reprojection_type,
-                    binning_args=binning_args or {},
-                )
-                if orfeo_bands is None:
-                    continue
-            except Exception as e:
-                ex_type, ex_value, ex_traceback = sys.exc_info()
-                msg = f"Failed to read Sentinel-3 {product_type} {band_names} for {creo_path} and extent {layout_extent}. Error: {ex_value}"
-                logger.error(msg, exc_info=True)
-                raise InternalException(msg)
-
-            # Split output in tiles
-            logger.info(f"{log_prefix} Split {orfeo_bands.shape} in tiles of {tile_size}")
-            if not digital_numbers:
-                nodata = np.nan
-
-            elif product_type == OLCI_PRODUCT_TYPE:
-                nodata = 65535
-            elif product_type == SYNERGY_PRODUCT_TYPE:
-                nodata = -10000
-            elif product_type == SLSTR_PRODUCT_TYPE:
-                nodata = -32768
-            else:
-                raise ValueError(product_type)
-
-            if digital_numbers:
-                cell_type = geopyspark.CellType.create_user_defined_celltype("int32", nodata)  # TODO: check if right
-            else:
-                cell_type = geopyspark.CellType.FLOAT32
-
-            for f in tiles_subset:
-                col = f["key"]["col"]
-                row = f["key"]["row"]
-                c = col - col_start
-                r = row - row_start
-
-                key = geopyspark.SpaceTimeKey(col=col, row=row, instant=_instant_ms_to_minute(instant))
-                tile = orfeo_bands[:, r * tile_size:(r + 1) * tile_size, c * tile_size:(c + 1) * tile_size]
-                if not (tile == nodata).all():
-                    logger.debug(f"{log_prefix} Create Tile for key {key} from {tile.shape}")
-                    tile = geopyspark.Tile(tile, cell_type, no_data_value=nodata)
-                    tiles.append((key, tile))
-
-            logger.info(f"{log_prefix} Layout extent split in {len(tiles)} tiles")
-
-    return tiles
+        # Yield views of this block before loading the next one.
+        for feature in subset:
+            col = feature["key"]["col"]
+            row = feature["key"]["row"]
+            x = (col - col_start) * tile_size
+            y = (row - row_start) * tile_size
+            key = geopyspark.SpaceTimeKey(col=col, row=row, instant=timestamp)
+            yield key, geopyspark.Tile(
+                bands[:, y : y + tile_size, x : x + tile_size], geopyspark.CellType.FLOAT32, no_data_value=np.nan
+            )
+        del bands
 
 
 def create_s3_toa(product_type, creo_path, band_names, bbox_tile, digital_numbers: bool, final_grid_resolution: float, reprojection_type=DEFAULT_REPROJECTION_TYPE, binning_args=None):
@@ -1268,51 +1243,51 @@ def _read_latlonfile(bbox, latlon_file, lat_band="latitude", lon_band="longitude
     # decode_cf=True forces lat/lon bands from int32 to float64 by filling nans, scaling, and offsetting. This causes OOM errors.
     # Instead, we do the scaling ourselves. Filling nans is not required for coordinates.
     # Note that float32 causes us to lose precision, so we stick to int32.
-    lat_lon_ds = xr.open_dataset(latlon_file, drop_variables=to_drop, decode_cf=False)
-    lat_scale = lat_lon_ds[lat_band].attrs.get('scale_factor', 1.0)
-    lat_offset = lat_lon_ds[lat_band].attrs.get('add_offset', 0.0)
-    lon_scale = lat_lon_ds[lon_band].attrs.get('scale_factor', 1.0)
-    lon_offset = lat_lon_ds[lon_band].attrs.get('add_offset', 0.0)
+    with xr.open_dataset(latlon_file, drop_variables=to_drop, decode_cf=False) as dataset:
+        lat = dataset[lat_band]
+        lon = dataset[lon_band].transpose(*lat.dims)
+        lat_scale = lat.attrs.get("scale_factor", 1.0)
+        lat_offset = lat.attrs.get("add_offset", 0.0)
+        lon_scale = lon.attrs.get("scale_factor", 1.0)
+        lon_offset = lon.attrs.get("add_offset", 0.0)
 
-    # lat_lon_ds is scaled, so we need to inverse scale the bbox as well.
-    xmin_s, ymin_s, xmax_s, ymax_s = (bbox[0]/lon_scale)-lon_offset, (bbox[1]/lat_scale)-lat_offset, (bbox[2]/lon_scale)-lon_offset, (bbox[3]/lat_scale)-lat_offset
-    interpolation_margin_lat = (interpolation_margin/lat_scale)-lat_offset
-    interpolation_margin_lon = (interpolation_margin/lon_scale)-lon_offset
+        # Select scanlines by latitude before loading their longitude coordinates.
+        ymin = bbox[1] / lat_scale - lat_offset
+        ymax = bbox[3] / lat_scale - lat_offset
+        margin_y = interpolation_margin / lat_scale - lat_offset
+        mask = (lat >= ymin - margin_y) & (lat <= ymax + margin_y)
+        rows = np.flatnonzero(mask.values.any(axis=1))
+        if not rows.size:
+            logger.warning("No valid data found in lat/lon file")
+            return None, None, None
+        window = slice(rows[0], rows[-1] + 1)
+        lat = lat[window]
+        lon = lon[window]
+        xmin = bbox[0] / lon_scale - lon_offset
+        xmax = bbox[2] / lon_scale - lon_offset
+        margin_x = interpolation_margin / lon_scale - lon_offset
+        # Update the full grid mask in place. Science bands use it in the original file coordinates.
+        selected = mask.values[window]
+        selected &= (lon.values >= xmin - margin_x) & (lon.values <= xmax + margin_x)
+        if not selected.any():
+            logger.warning("No valid data found in lat/lon file")
+            return None, None, None
 
-    lat_mask = xr.apply_ufunc(lambda lat: (lat >= ymin_s - interpolation_margin_lat) & (lat <= ymax_s + interpolation_margin_lat), lat_lon_ds[lat_band])
-    lon_mask = xr.apply_ufunc(lambda lon: (lon >= xmin_s - interpolation_margin_lon) & (lon <= xmax_s + interpolation_margin_lon), lat_lon_ds[lon_band])
-    data_mask = lat_mask & lon_mask
+        def coordinates(var, scale, offset):
+            if flatten:
+                values = var.values[selected]
+                # Match xarray.where's promotion of integer coordinates before scaling.
+                values = values.astype(np.result_type(values.dtype, np.float32), copy=False)
+            else:
+                values = var.where(mask[window], drop=True).values
+            return values * scale + offset
 
+        lat_orig = coordinates(lat, lat_scale, lat_offset)
+        lon_orig = coordinates(lon, lon_scale, lon_offset)
 
-    # Create the coordinate arrays for latitude and longitude
-    ## Coordinated referring to the CENTER of the pixel
-    # We can rescale to float64 from this point since we are working with smaller arrays.
-    lat_orig = lat_lon_ds[lat_band].where(data_mask, drop=True).values*lat_scale+lat_offset
-    lon_orig = lat_lon_ds[lon_band].where(data_mask, drop=True).values*lon_scale+lon_offset
-    lat_lon_ds.close()
+    bounds = [np.nanmin(lon_orig), np.nanmin(lat_orig), np.nanmax(lon_orig), np.nanmax(lat_orig)]
+    return bounds, np.stack((lon_orig, lat_orig), axis=1 if flatten else 0), mask
 
-    if lat_orig.size == 0 or lon_orig.size == 0:
-        logger.warning("No valid data found in lat/lon file")
-        return None, None, None
-
-    extreme_right_lon = lon_orig[0,-1] # negative degrees (-170)
-    extreme_left_lon = lon_orig[-1,0]  # possitive degrees (169)
-    if extreme_right_lon < extreme_left_lon:
-        passing_date_line = True
-        # self.lon_orig=np.where(self.lon_orig<0, self.lon_orig+360, self.lon_orig) #change grid from -180->180 to 0->360
-
-    x_min, x_max = np.nanmin(lon_orig), np.nanmax(lon_orig)
-    y_min, y_max = np.nanmin(lat_orig), np.nanmax(lat_orig)
-    bbox_original = [x_min, y_min, x_max, y_max]
-    if not flatten:
-        source_coordinates = np.stack((lon_orig, lat_orig), axis=0)
-        return bbox_original, source_coordinates, data_mask
-    lon_flat = lon_orig.flatten()
-    lat_flat = lat_orig.flatten()
-    lon_flat = lon_flat[~np.isnan(lon_flat)]
-    lat_flat = lat_flat[~np.isnan(lat_flat)]
-    source_coordinates = np.column_stack((lon_flat, lat_flat))
-    return bbox_original, source_coordinates, data_mask
 
 def create_index_LUT(coordinates, target_coordinates, max_distance):
     """

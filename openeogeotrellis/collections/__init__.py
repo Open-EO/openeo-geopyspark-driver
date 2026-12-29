@@ -3,6 +3,7 @@ from typing import Callable
 
 import geopyspark
 from py4j.java_gateway import JavaObject
+from pyspark import RDD
 
 
 def convert_scala_metadata(
@@ -43,3 +44,14 @@ def convert_scala_metadata(
     return geopyspark.Metadata(
         bounds=bounds_py, crs=crs_py, cell_type=cell_type_py, extent=extent_py, layout_definition=layout_definition_py
     )
+
+
+def group_tiles_by_product(tiles: RDD) -> RDD:
+    """Group (path, tile metadata) pairs, keeping one product per Spark partition."""
+    grouped = tiles.groupByKey()
+    # Collect just the product paths. Their order matters when merging overlapping tiles.
+    paths = grouped.keys().collect()
+    if len(paths) <= 1:
+        return grouped.coalesce(1).mapValues(list)
+    indices = {path: i for i, path in enumerate(paths)}
+    return grouped.mapValues(list).partitionBy(len(paths), indices.__getitem__)

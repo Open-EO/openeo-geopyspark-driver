@@ -304,12 +304,9 @@ def load_data_from_file(
         # if there is valid data, get the pixel indices representing the spatial extents
         # Load time for each row
         var_path = variable_loc_in_file["delta_time"]
-        delta_time_raw = f[var_path][0]
-        if delta_time_raw.ndim == 2:
-            # Some gas products (e.g. SO2, HCHO, O3) store delta_time per ground pixel
-            # instead of per scanline, even though the value is constant across the row.
-            # Reduce it back to one value per scanline as expected below.
-            delta_time_raw = delta_time_raw[:, 0]
+        # Some products repeat the same scanline timestamp for every ground pixel.
+        delta_time = f[var_path]
+        delta_time_raw = delta_time[0, :, 0] if delta_time.ndim == 3 else delta_time[0]
         time_array = np.array(
             num2date(
                 delta_time_raw,
@@ -325,9 +322,25 @@ def load_data_from_file(
         # Define a mask where data is present based on spatial extent and temporal extents
         lat_path = variable_loc_in_file["latitude"]
         lon_path = variable_loc_in_file["longitude"]
-        file_lat = f[lat_path][0]  # lat and lon are 2-d arrays
-        file_lon = f[lon_path][0]
-        spatial_mask = get_spatial_extent_mask(file_lat, file_lon, spatial_extent)
+        file_lat = f[lat_path][0]
+        if spatial_extent is None:
+            file_lon = f[lon_path][0]
+            spatial_mask = np.ones(file_lat.shape, dtype=bool)
+            row_offset = 0
+        else:
+            west, south, east, north = spatial_extent
+            # Latitude padding needs neighbouring scanlines, longitude padding only neighbouring columns.
+            lat_mask = _padded_mask(file_lat, south, north, axis=0)
+            scanlines = np.flatnonzero(lat_mask.any(axis=1))
+            if not scanlines.size:
+                raise Exception(f"Input spatial extent is not in the file {file_path.name}.")
+            row_offset = scanlines[0]
+            span = slice(row_offset, scanlines[-1] + 1)
+            file_lat = file_lat[span]
+            file_lon = f[lon_path][0, span, :]
+            spatial_mask = lat_mask[span] & _padded_mask(file_lon, west, east, axis=1, wrap=west > east)
+            temporal_mask = temporal_mask[span]
+            time_array = time_array[span]
         if not spatial_mask.any():
             raise Exception(f"Input spatial extent is not in the file {file_path.name}.")
 
@@ -336,10 +349,16 @@ def load_data_from_file(
         if not spatio_temporal_mask.any():
             raise Exception(f"No data is available for given spatial and temporal extent in file {file_path.name}.")
 
-        # mask based on filter value
-        # load qa_value and create mask
+        # NetCDF slices select a rectangle. Keep the mask inside it for gaps in the swath.
+        rows = np.flatnonzero(spatio_temporal_mask.any(axis=1))
+        cols = np.flatnonzero(spatio_temporal_mask.any(axis=0))
+        window = (slice(rows[0], rows[-1] + 1), slice(cols[0], cols[-1] + 1))
+        spatio_temporal_mask = spatio_temporal_mask[window]
+        # Science and quality bands are still indexed from the first scanline of the file.
+        region = (0, slice(row_offset + rows[0], row_offset + rows[-1] + 1), window[1])
         qa_val_path = variable_loc_in_file["qa_value"]
-        filter_mask = f[qa_val_path][0] >= filter_value
+        qa_values = f[qa_val_path][region]
+        filter_mask = qa_values >= filter_value
 
         # combine mask with filter_mask
         combined_mask = spatio_temporal_mask & filter_mask
@@ -354,15 +373,15 @@ def load_data_from_file(
                     # Allow to keep it as debug information
                     continue
                 var_path = variable_loc_in_file[band]
-                band_data = f[var_path][0]  # 0 is for time dimension
+                band_data = qa_values if var_path == qa_val_path else f[var_path][region]
                 # get band data based on combined mask
                 data[band] = fill_and_mask_data(band_data, spatio_temporal_mask)
             except KeyError as e:
                 raise KeyError(f"Band {band} not found in the NetCDF file: {file_path.name}") from e
 
         # Load lat and lon based on combined mask
-        data["latitude"] = _get_2d_data_from_mask(file_lat, spatio_temporal_mask)
-        data["longitude"] = _get_2d_data_from_mask(file_lon, spatio_temporal_mask)
+        data["latitude"] = _get_2d_data_from_mask(file_lat[window], spatio_temporal_mask)
+        data["longitude"] = _get_2d_data_from_mask(file_lon[window], spatio_temporal_mask)
 
         # create a bounding polygon for the data based on lat-lon arrays
         data["bounding_polygon"] = get_bounding_polygon(data["latitude"], data["longitude"])
@@ -371,9 +390,8 @@ def load_data_from_file(
         data["qa_value_mask"] = _get_2d_data_from_mask(filter_mask, spatio_temporal_mask)
 
         # define start_time and end_time for the data
-        rows_idx = np.argwhere(spatio_temporal_mask)[:, 0]
-        data["start_time"] = time_array[rows_idx.min()]  # add start time to the data
-        data["end_time"] = time_array[rows_idx.max()]  # add end time to the data
+        data["start_time"] = time_array[rows[0]]
+        data["end_time"] = time_array[rows[-1]]
         return data
 
 
@@ -448,25 +466,18 @@ def get_spatial_extent_mask(
         return spatial_mask
 
     west, south, east, north = spatial_extent
-    # Latitude mask: a pixel is added on both sides by using np.roll. This covers
-    # cases where data between two large (>20km) pixels is queried (helps in resampling)
-    lat_mask = ((lat >= south) | np.roll(lat >= south, -pixel_pad, axis=0)) & (
-        (lat <= north) | np.roll(lat <= north, pixel_pad, axis=0)
+    return _padded_mask(lat, south, north, axis=0, pad=pixel_pad) & _padded_mask(
+        lon, west, east, axis=1, pad=pixel_pad, wrap=west > east
     )
-    # Longitude mask (handle wrapping)
-    if west > east:
-        # Crosses anti-meridain:   (lon >= west) | (lon <= east)
-        lon_mask = ((lon >= west) | np.roll((lon >= west), -pixel_pad, axis=1)) | (
-            (lon <= east) | np.roll((lon <= east), pixel_pad, axis=1)
-        )
-    else:
-        # Normal case or crosses Meridian  (lon >= west) & (lon <= east)
-        lon_mask = ((lon >= west) | np.roll((lon >= west), -pixel_pad, axis=1)) & (
-            (lon <= east) | np.roll((lon <= east), pixel_pad, axis=1)
-        )
-    # Combine masks
-    mask = lat_mask & lon_mask
-    return mask
+
+
+def _padded_mask(values, lower, upper, *, axis, pad=1, wrap=False):
+    """Include neighbouring pixels to cover extents that fall between pixel centres."""
+    above = values >= lower
+    below = values <= upper
+    above = above | np.roll(above, -pad, axis=axis)
+    below = below | np.roll(below, pad, axis=axis)
+    return above | below if wrap else above & below
 
 
 # def fill_and_mask_data(band_data, mask, resample=False):
@@ -627,16 +638,22 @@ def resample_data(
     if spatial_extent[0] > spatial_extent[2]:  # anti-meridian crossing
         source_coordinates, target_coordinates = adapt_coordinates(source_coordinates, target_coordinates)
 
-    # griddata supports multiple values per source point. Share its tree or triangulation
-    # across bands, but always use nearest neighbours for the discrete quality mask.
     keys = [key for key in data if key in bands and key != "qa_value_mask"]
-    if interpolation_method.lower() == "nearest":
-        keys.insert(0, "qa_value_mask")
-    else:
-        interpolated_data["qa_value_mask"] = interpolate(
-            source_coordinates, data["qa_value_mask"].ravel(), target_coordinates, method="nearest"
-        ).reshape(target_shape)
+    if interpolation_method.lower() == "nearest" and len(source_coordinates):
+        from scipy.spatial import cKDTree
 
+        # Query once and gather one band at a time instead of stacking all input and output bands.
+        nearest = cKDTree(source_coordinates).query(target_coordinates)[1].reshape(target_shape)
+        del source_coordinates, target_coordinates
+        for key in ["qa_value_mask", *keys]:
+            # Match the float64 result of scipy.griddata for real-valued bands.
+            interpolated_data[key] = np.asarray(data[key]).ravel()[nearest].astype(np.float64, copy=False)
+        return interpolated_data
+
+    # Quality flags stay discrete even when the science bands share a linear or cubic triangulation.
+    interpolated_data["qa_value_mask"] = interpolate(
+        source_coordinates, data["qa_value_mask"].ravel(), target_coordinates, method="nearest"
+    ).reshape(target_shape)
     if keys:
         values = np.column_stack([data[key].ravel() for key in keys])
         grids = interpolate(source_coordinates, values, target_coordinates, method=interpolation_method)

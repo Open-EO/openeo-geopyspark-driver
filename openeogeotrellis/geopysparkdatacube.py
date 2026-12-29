@@ -11,6 +11,7 @@ import tempfile
 import uuid
 import datetime
 from functools import partial
+from itertools import chain
 from typing import Dict, List, Union, Tuple, Iterable, Callable, Optional
 
 import geopyspark as gps
@@ -23,7 +24,7 @@ import shapely.geometry
 import shapely.validation
 import xarray as xr
 from dateutil.relativedelta import relativedelta
-from geopyspark import TiledRasterLayer, Pyramid, Tile, SpaceTimeKey, SpatialKey, Metadata, zfactor_lat_lng_calculator
+from geopyspark import TiledRasterLayer, Pyramid, Tile, SpaceTimeKey, Metadata, zfactor_lat_lng_calculator
 from geopyspark.geotrellis import Extent, ResampleMethod, _convert_to_unix_time
 from geopyspark.geotrellis.constants import CellType, Unit
 from pandas import Series
@@ -137,6 +138,33 @@ def writes_to_job_bucket(format_options: dict) -> bool:
         format_options.get("use_s3proxy")
         or (ConfigParams().is_kube_deploy and not get_backend_config().fuse_mount_batchjob_s3_bucket)
     )
+
+
+def _stitch_at_time(crop_win, layout_height, tiles) -> np.ndarray:
+    """Copy the overlapping part of each top-down tile into a (bands, x, y) window."""
+    xmin, ymin, width, height = crop_win
+    tiles = iter(tiles)
+    first = next(tiles)
+    tile = first[1]
+    tile_height, tile_width = tile.cells.shape[-2:]
+    bands = tile.cells.shape[0] if tile.cells.ndim == 3 else 1
+    shape = (bands, width, height)
+    if tile.no_data_value is None:
+        window = np.empty(shape, dtype=tile.cells.dtype)
+    else:
+        window = np.full(shape, tile.no_data_value, dtype=tile.cells.dtype)
+
+    for key, tile in chain((first,), tiles):
+        x = key.col * tile_width - xmin
+        y = layout_height - (key.row + 1) * tile_height - ymin
+        x0, x1 = max(0, x), min(width, x + tile_width)
+        y0, y1 = max(0, y), min(height, y + tile_height)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        # Both the transpose and the reversed y axis are views, including for partial tiles.
+        cells = tile.cells.reshape(bands, tile_height, tile_width).transpose(0, 2, 1)[:, :, ::-1]
+        window[:, x0:x1, y0:y1] = cells[:, x0 - x : x1 - x, y0 - y : y1 - y]
+    return window
 
 
 class GeopysparkDataCube(DriverDataCube):
@@ -2932,69 +2960,14 @@ class GeopysparkDataCube(DriverDataCube):
         dims.append("y")
         coords["y"] = np.linspace(crop_dim[1] + 0.5 * yres, crop_dim[1] + crop_dim[3] - 0.5 * yres, crop_win[3])
 
-        def stitch_at_time(crop_win, layout_win, tiles):
-            # value expected to be another tuple with the original spacetime key and the array
-            subarrs = list(tiles)
-
-            # get block sizes
-            bw, bh = subarrs[0][1].cells.shape[-2:]
-            bbands = sum(subarrs[0][1].cells.shape[:-2]) if len(subarrs[0][1].cells.shape) > 2 else 1
-            wbind = np.arange(0, bbands)
-            dtype = subarrs[0][1].cells.dtype
-            nodata = subarrs[0][1].no_data_value
-
-            # allocate collector ndarray
-            if nodata:
-                window=np.full((bbands,crop_win[2],crop_win[3]), nodata, dtype)
-            else:
-                window=np.empty((bbands,crop_win[2],crop_win[3]), dtype)
-            wxind=np.arange(crop_win[0],crop_win[0]+crop_win[2])
-            wyind=np.arange(crop_win[1],crop_win[1]+crop_win[3])
-
-            # override classic bottom-left corner coord system to top-left
-            # note that possible key types are SpatialKey and SpaceTimeKey, but since at this level only col/row is used, casting down to SpatialKey
-            switch_topleft=True
-            tp=(0,1,2)
-            if switch_topleft:
-                nyblk = int(layout_win[3] / bh) - 1
-                subarrs = list(map(lambda t: (SpatialKey(t[0].col, nyblk - t[0].row), t[1]), subarrs))
-                tp = (0, 2, 1)
-
-            # loop over blocks and merge into
-            for iblk in subarrs:
-                iwin=(iblk[0].col*bw, iblk[0].row*bh, bw, bh)
-                iarr=iblk[1].cells
-                iarr=iarr.reshape((-1,bh,bw)).transpose(tp)
-                ixind=np.arange(iwin[0],iwin[0]+iwin[2])
-                iyind=np.arange(iwin[1],iwin[1]+iwin[3])
-                if switch_topleft:
-                    iyind = iyind[::-1]
-                xoverlap = np.intersect1d(wxind, ixind, True, True)
-                yoverlap = np.intersect1d(wyind, iyind, True, True)
-                if len(xoverlap[1]) > 0 and len(yoverlap[1] > 0):
-                    window[np.ix_(wbind, xoverlap[1], yoverlap[1])] = iarr[np.ix_(wbind, xoverlap[2], yoverlap[2])]
-
-            # return date (or None) - window tuple
-            return window
-
-        # at every date stitch together the layer, still on the workers
-        # mapped=list(map(lambda t: (t[0].row,t[0].col),rdd.to_numpy_rdd().collect())); min(mapped); max(mapped)
+        # One group per instant. A purely spatial cube has only one result to stitch.
         collection = (
             rdd.to_numpy_rdd()
-            .map(lambda t: (t[0].instant if has_time else None, (t[0], t[1])))
-            .groupByKey()
-            .mapValues(partial(stitch_at_time, crop_win, layout_win))
+            .map(lambda pair: (pair[0].instant if has_time else None, pair))
+            .groupByKey(numPartitions=None if has_time else 1)
+            .mapValues(partial(_stitch_at_time, crop_win, layout_win[3]))
             .collect()
         )
-
-        # only for debugging on driver, do not use in production
-        #         collection=rdd\
-        #             .to_numpy_rdd()\
-        #             .filter(lambda t: (t[0].instant>=crop_dates[0] and t[0].instant<=crop_dates[1]) if has_time else True)\
-        #             .map(lambda t: (t[0].instant if has_time else None, (t[0], t[1])))\
-        #             .groupByKey()\
-        #             .collect()
-        #         collection=list(map(partial(stitch_at_time, crop_win, layout_win),collection))
 
         if len(collection) == 0:
             return xr.DataArray(

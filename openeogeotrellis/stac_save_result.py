@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Union, Dict, Optional
 from urllib.parse import urljoin
@@ -56,10 +57,15 @@ class StacSaveResult(SaveResult):
             dest_path = urljoin(str(directory) + "/", relative_path)
             Path(dest_path).parent.mkdir(parents=True, exist_ok=True)
             if asset_path_parsed.scheme in ("http", "https"):
-                response = requests.get(asset_path)
-                response.raise_for_status()
-                with open(dest_path, "wb") as f:
-                    f.write(response.content)
+                with requests.get(asset_path, stream=True) as response:
+                    response.raise_for_status()
+                    # Publish only complete downloads, even if a later chunk fails.
+                    with tempfile.TemporaryDirectory(dir=Path(dest_path).parent) as tmp:
+                        download = Path(tmp) / "asset"
+                        with download.open("wb") as f:
+                            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                                f.write(chunk)
+                        download.replace(dest_path)
             else:
                 if asset_path.startswith("file://"):
                     asset_path = asset_path[7:]
@@ -69,8 +75,10 @@ class StacSaveResult(SaveResult):
         self.stac_root_local = copy_asset(stac_root_str)
         assert self.stac_root_local
 
-        for asset in stac_assets:
-            copy_asset(asset)
+        # The metadata list includes the root and can repeat shared assets.
+        for asset in dict.fromkeys(stac_assets):
+            if asset != stac_root_str:
+                copy_asset(asset)
 
         return get_items_from_stac_catalog(self.stac_root_local, make_hrefs_absolute=True)
 

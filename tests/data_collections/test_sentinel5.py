@@ -6,6 +6,7 @@ import json
 import logging
 import os.path
 import re
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -259,7 +260,7 @@ def test_read_product_returns_tiles(synthetic_co_file):
 @pytest.mark.parametrize("method", ["Nearest", "linear", "cubic"])
 @pytest.mark.parametrize("crossing", [False, True])
 def test_resample_data_matches_per_band_interpolation(method, crossing, monkeypatch):
-    from scipy import interpolate
+    from scipy import interpolate, spatial
 
     lon, lat = np.meshgrid([0.0, 0.8, 2.0], [0.0, 1.1, 2.0])
     data = {
@@ -278,9 +279,16 @@ def test_resample_data_matches_per_band_interpolation(method, crossing, monkeypa
         calls.append(kwargs["method"])
         return griddata(*args, **kwargs)
 
+    class TrackedTree(spatial.cKDTree):
+        def query(self, *args, **kwargs):
+            calls.append("tree.query")
+            return super().query(*args, **kwargs)
+
+    if method == "Nearest":
+        monkeypatch.setattr(spatial, "cKDTree", TrackedTree)
     monkeypatch.setattr(interpolate, "griddata", tracked)
     result = resample_data(data, ["a", "b"], extent, 0.5, method)
-    assert calls == (["nearest"] if method == "Nearest" else ["nearest", method])
+    assert calls == (["tree.query"] if method == "Nearest" else ["nearest", method])
     assert set(result) == {"longitude", "latitude", "qa_value_mask", "a", "b"}
     points = np.column_stack((lon.ravel() + (179 if crossing else 0), lat.ravel()))
     for key in ["qa_value_mask", "a", "b"]:
@@ -956,3 +964,87 @@ class TestSentinel5:
         assert np.allclose(data["nitrogendioxide_tropospheric_column"], no2_act, equal_nan=True)
         assert data["nitrogendioxide_tropospheric_column"].shape == data["qa_value"].shape
         verify_bounding_polygon_is_valid(data, tmp_path)
+
+
+def test_read_swath_window_once(tmp_path, monkeypatch):
+    from netCDF4 import Dataset
+    from openeogeotrellis.collections import sentinel5p_functions as s5p
+
+    path = tmp_path / "example.nc"
+    values = np.arange(200, dtype=np.float32).reshape(20, 10)
+    _create_synthetic_s5p_nc(path, bands={"carbonmonoxide_total_column": values}, qa_value=0.75)
+    with Dataset(path, "r+") as dataset:
+        dataset["PRODUCT/latitude"][0] = np.broadcast_to(np.arange(20)[:, None], values.shape)
+    reads = []
+
+    class RecordingDataset:
+        def __init__(self, dataset):
+            self.dataset = dataset
+
+        def __getitem__(self, path):
+            variable = self.dataset[path]
+            if path not in {"PRODUCT/longitude", "PRODUCT/qa_value", "PRODUCT/carbonmonoxide_total_column"}:
+                return variable
+
+            class RecordingVariable:
+                def __getitem__(self, index):
+                    reads.append((path, index))
+                    return variable[index]
+
+            return RecordingVariable()
+
+    @contextmanager
+    def record_reads(path, mode):
+        with Dataset(path, mode) as dataset:
+            yield RecordingDataset(dataset)
+
+    monkeypatch.setattr(s5p, "Dataset", record_reads)
+    paths, _, threshold = s5p.get_gas_variables("co")
+    data = s5p.load_data_from_file(
+        path,
+        [4.25, 4.5, 4.55, 8.5],
+        [datetime(2024, 9, 2, 10, 4), datetime(2024, 9, 2, 10, 8)],
+        ["qa_value", "carbonmonoxide_total_column"],
+        paths,
+        threshold,
+    )
+    # Include the spatial interpolation margin, and only the five matching scanlines.
+    window = (0, slice(4, 9), slice(2, 7))
+    assert reads == [
+        ("PRODUCT/longitude", (0, slice(4, 10), slice(None))),
+        ("PRODUCT/qa_value", window),
+        ("PRODUCT/carbonmonoxide_total_column", window),
+    ]
+    np.testing.assert_array_equal(data["carbonmonoxide_total_column"], values[4:9, 2:7])
+    assert data["start_time"] == datetime(2024, 9, 2, 10, 4)
+    assert data["end_time"] == datetime(2024, 9, 2, 10, 8)
+
+
+def test_stream_sparse_product_tiles(synthetic_co_file, monkeypatch):
+    from openeogeotrellis.collections import load_sentinel5p as s5p
+
+    features = [
+        {
+            "key": {"col": col, "row": 0, "instant": 100},
+            "key_extent": {"xmin": 4.0 + col * 0.3, "xmax": 4.3 + col * 0.3, "ymin": 50.5, "ymax": 50.8},
+            "key_epsg": 4326,
+        }
+        for col in [2, 0]
+    ]
+    shapes = []
+    mask = s5p.get_mask_from_polygon
+
+    def track_mask(x, y, polygon):
+        result = mask(x, y, polygon)
+        shapes.append(result.shape)
+        return result
+
+    monkeypatch.setattr(s5p, "get_mask_from_polygon", track_mask)
+    tiles = s5p._iter_product_tiles((synthetic_co_file, features), ["qa_value"], tile_size=3, resolution=0.1)
+    for i, col in enumerate([2, 0], 1):
+        key, tile = next(tiles)
+        assert shapes == [(3, 3)] * i
+        assert key.col == col
+        assert tile.cells.shape == (1, 3, 3)
+        assert np.isfinite(tile.cells).all()
+    assert list(tiles) == []

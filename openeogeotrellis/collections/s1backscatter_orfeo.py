@@ -34,7 +34,7 @@ from openeo_driver.datastructs import SarBackscatterArgs
 from openeo_driver.errors import OpenEOApiException, FeatureUnsupportedException
 from openeo_driver.util.geometry import BoundingBox, reproject_geometry
 from openeo_driver.utils import smart_bool
-from openeogeotrellis.collections import convert_scala_metadata
+from openeogeotrellis.collections import convert_scala_metadata, group_tiles_by_product
 from openeogeotrellis.config import get_backend_config
 from openeogeotrellis.load_stac import PropertyFilterPGMap
 from openeogeotrellis.util.runtime import in_batch_job_context
@@ -905,17 +905,8 @@ class S1BackscatterOrfeo:
                 "key_epsg": feature["metadata"]["crs_epsg"]
             }
 
-        per_product = feature_pyrdd.map(process_feature).groupByKey().mapValues(list)
+        grouped = group_tiles_by_product(feature_pyrdd.map(process_feature))
         all_keys = feature_pyrdd.map(lambda f:f["key"]).collect()
-
-        paths = list(per_product.keys().collect())
-        def partitionByPath(tuple):
-            try:
-                return paths.index(tuple)
-            except Exception as e:
-                hashPartitioner = pyspark.rdd.portable_hash
-                return hashPartitioner(tuple)
-        grouped = per_product.partitionBy(per_product.count(),partitionByPath)
 
         geopyspark.get_spark_context().setLocalProperty(
             "callSite.short",
@@ -925,8 +916,11 @@ class S1BackscatterOrfeo:
 
         #print(local)
         orfeo_function = S1BackscatterOrfeo._get_process_function(
-            sar_backscatter_arguments, result_dtype, bands, S1BackscatterOrfeo._get_trackers(per_product.context),
-            max_soft_errors_ratio
+            sar_backscatter_arguments,
+            result_dtype,
+            bands,
+            S1BackscatterOrfeo._get_trackers(grouped.context),
+            max_soft_errors_ratio,
         )
 
         tile_rdd = grouped.flatMap(orfeo_function)
@@ -1181,7 +1175,7 @@ class S1BackscatterOrfeoV2(S1BackscatterOrfeo):
             }
 
         # a pair RDD of product -> tile
-        per_product = feature_pyrdd.map(process_feature).groupByKey().mapValues(list)
+        grouped = group_tiles_by_product(feature_pyrdd.map(process_feature))
 
         # TODO: still split if full layout extent is too large for processing as a whole?
 
@@ -1378,16 +1372,6 @@ class S1BackscatterOrfeoV2(S1BackscatterOrfeo):
             )
             S1BackscatterOrfeo.configure_pipeline.cache_clear()
 
-        paths = list(per_product.keys().collect())
-
-        def partitionByPath(tuple):
-            try:
-                return paths.index(tuple)
-            except Exception as e:
-                hashPartitioner = pyspark.rdd.portable_hash
-                return hashPartitioner(tuple)
-
-        grouped = per_product.partitionBy(per_product.count(), partitionByPath)
         geopyspark.get_spark_context().setLocalProperty(
             "callSite.short",
             f"sar_backscatter: {sar_backscatter_arguments.coefficient} {from_date}-{to_date} Area: {get_area_in_square_kilometers(projected_polygons)}",
