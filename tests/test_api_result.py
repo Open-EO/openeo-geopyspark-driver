@@ -3991,13 +3991,25 @@ class TestLoadStac:
         assert cube.coords["x"].values.max() == pytest.approx(702325.000, abs=10)
         assert cube.coords["y"].values.max() == pytest.approx(5626335.000, abs=10)
 
-    def test_load_stac_from_spatiotemporal_netcdf_job_results(self, api110, tmp_path):
+    @pytest.fixture(scope="class")
+    def short_netcdf_catalog(self, tmp_path_factory):
+        # Keep two dates inside [Sep 1, Sep 6) and two outside, instead of processing all 218.
+        source = get_test_data_file("binary/load_stac/spatiotemporal_netcdf")
+        catalog = tmp_path_factory.mktemp("spatiotemporal_netcdf")
+        for metadata in source.glob("*.json"):
+            shutil.copyfile(metadata, catalog / metadata.name)
+        for asset in source.glob("*.nc"):
+            with xarray.open_dataset(asset, decode_cf=False) as ds:
+                ds.isel(t=slice(4)).to_netcdf(catalog / asset.name, unlimited_dims=["t"])
+        return catalog / "collection.json"
+
+    def test_load_stac_from_spatiotemporal_netcdf_job_results(self, api110, short_netcdf_catalog):
 
         process_graph = {
             "loadstac1": {
                 "process_id": "load_stac",
                 "arguments": {
-                    "url": str(get_test_data_file("binary/load_stac/spatiotemporal_netcdf/collection.json")),
+                    "url": str(short_netcdf_catalog),
                     "bands": sorted(
                         [
                             "S2-B01",
@@ -4041,7 +4053,13 @@ class TestLoadStac:
                                 "id": "1",
                                 "properties": {"name": "maize"},
                                 "type": "Feature"
-                            }
+                            },
+                            {
+                                "geometry": {"coordinates": [27.1429787, 57.3454957], "type": "Point"},
+                                "id": "2",
+                                "properties": {"name": "maize"},
+                                "type": "Feature",
+                            },
                         ]
                     },
                     "reducer": {
@@ -4067,13 +4085,15 @@ class TestLoadStac:
         }
 
         res = api110.result(process_graph).assert_status_code(200)
-        print(res.text)
         parsed = pandas.read_csv(io.StringIO(res.text))
-        print(parsed)
+        assert list(parsed.columns) == ["date", "feature_index", *process_graph["loadstac1"]["arguments"]["bands"]]
+        # Point 2 lies in the interior of the raster, at pixel (32, 32).
+        interior = parsed[parsed["feature_index"] == 2].sort_values("date")
+        assert interior["S2-B01"].tolist() == [5779, 6533, 791, 6267]
 
-    def test_load_stac_from_spatiotemporal_netcdf_mixed_columns_error(self, api110, tmp_path, caplog):
+    def test_load_stac_from_spatiotemporal_netcdf_mixed_columns_error(self, api110, short_netcdf_catalog, caplog):
         """
-        Request with the same order as in the stac catalog will throw an error if it is not alphabetical
+        Requesting the non-alphabetical catalog order should log a warning.
         """
         caplog.set_level("WARNING")
 
@@ -4097,7 +4117,7 @@ class TestLoadStac:
             "loadstac1": {
                 "process_id": "load_stac",
                 "arguments": {
-                    "url": str(get_test_data_file("binary/load_stac/spatiotemporal_netcdf/collection.json")),
+                    "url": str(short_netcdf_catalog),
                     "bands": request_band_names,
                 },
             },
