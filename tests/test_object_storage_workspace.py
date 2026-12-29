@@ -1,5 +1,4 @@
 import datetime as dt
-import time
 from pathlib import PurePath, Path
 from typing import Set, List
 from urllib.parse import urlparse
@@ -467,16 +466,21 @@ def test_merge_into_existing_does_not_rewrite_existing_items(tmp_path, mock_s3_c
     )
 
     workspace = ObjectStorageWorkspace(bucket, region=test_region)
+    # Version IDs detect even byte-identical rewrites within the same second.
+    mock_s3_client.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})
     workspace.merge(existing_collection, target=merge)
 
     def existing_item_objects() -> dict:
-        objects = mock_s3_client.list_objects_v2(Bucket=bucket, Prefix=f"{merge}_items/existing_")["Contents"]
-        return {obj["Key"]: (obj["ETag"], obj["LastModified"]) for obj in objects if obj["Key"].endswith(".json")}
+        objects = mock_s3_client.list_object_versions(Bucket=bucket, Prefix=f"{merge}_items/existing_")["Versions"]
+        return {
+            obj["Key"]: (obj["VersionId"], obj["ETag"], obj["LastModified"])
+            for obj in objects
+            if obj["IsLatest"] and obj["Key"].endswith(".json")
+        }
 
     before = existing_item_objects()
     assert set(before) == {f"{merge}_items/existing_1.tif.json", f"{merge}_items/existing_2.tif.json"}
 
-    time.sleep(1.1)  # LastModified has second resolution; ensures a byte-identical rewrite is detected as well
     workspace.merge(new_collection, target=merge)
 
     assert existing_item_objects() == before

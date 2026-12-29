@@ -218,6 +218,7 @@ class TestRunBounded:
 
     def test_parallelism_is_the_limit_and_is_used(self):
         lock = threading.Lock()
+        batch = threading.Barrier(3)
         active = 0
         max_active = 0
 
@@ -226,7 +227,7 @@ class TestRunBounded:
             with lock:
                 active += 1
                 max_active = max(max_active, active)
-            time.sleep(0.05)
+            batch.wait(timeout=5)
             with lock:
                 active -= 1
 
@@ -235,16 +236,19 @@ class TestRunBounded:
 
     def test_items_are_only_submitted_when_there_is_room(self):
         started = []
+        ready = threading.Barrier(3)  # Two workers and the test thread.
         release = threading.Event()
 
         def work(item):
             started.append(item)
+            if item < 2:
+                ready.wait(timeout=5)
             release.wait(timeout=5)
 
         runner = threading.Thread(target=lambda: run_bounded(list(range(6)), work, parallelism=2))
         runner.start()
         try:
-            time.sleep(0.3)
+            ready.wait(timeout=5)
             assert sorted(started) == [0, 1]
         finally:
             release.set()
@@ -258,7 +262,6 @@ class TestRunBounded:
             started.append(item)
             if item == 1:
                 raise ValueError("shard 1 failed")
-            time.sleep(0.05)
 
         with pytest.raises(ValueError, match="shard 1 failed"):
             run_bounded(list(range(20)), work, parallelism=2)
@@ -284,17 +287,22 @@ class TestRunBounded:
         assert cancelled == [1]
 
     def test_first_failure_wins(self):
+        both_started = threading.Barrier(2)
+        cancelled = threading.Event()
+
         def work(item):
+            both_started.wait(timeout=5)
             if item == 0:
                 raise ValueError("original failure")
-            time.sleep(0.1)
+            cancelled.wait(timeout=5)
             raise RuntimeError("consequence of the cancellation")
 
         def cancel(item):
-            pass
+            cancelled.set()
 
         with pytest.raises(ValueError, match="original failure"):
             run_bounded([0, 1], work, parallelism=2, cancel=cancel)
+        assert cancelled.is_set()
 
 
 class TestEvaluateSharded:

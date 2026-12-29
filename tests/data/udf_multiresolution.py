@@ -28,20 +28,19 @@ def fancy_upsample_function(array: np.array, factor: int = 2) -> np.array:
 
 
 def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
-    cubearray: xarray.DataArray = cube.get_array().copy()
+    array = cube.get_array()
+    data = array.data
+    if data.ndim == 4 and data.shape[0] == 1:
+        data = data[0]
+    predicted_array = fancy_upsample_function(data, 2)
 
-    # Pixel size of the original image
-    init_pixel_size_x = cubearray.coords['x'][-1] - cubearray.coords['x'][-2]
-    init_pixel_size_y = cubearray.coords['y'][-1] - cubearray.coords['y'][-2]
-
-    if cubearray.data.ndim == 4 and cubearray.data.shape[0] == 1:
-        cubearray = cubearray[0]
-    predicted_array = fancy_upsample_function(cubearray.data, 2)
-
-    x_min = float(cube.get_array().coords["x"].min().values)
-    x_max = float(cube.get_array().coords["x"].max().values)
-    y_min = float(cube.get_array().coords["y"].min().values)
-    y_max = float(cube.get_array().coords["y"].max().values)
+    # Work on the coordinate arrays directly to avoid xarray alignment for scalar arithmetic.
+    x = array.coords["x"].values
+    y = array.coords["y"].values
+    init_pixel_size_x = x[-1] - x[-2]
+    init_pixel_size_y = y[-1] - y[-2]
+    x_min, x_max = float(x.min()), float(x.max())
+    y_min, y_max = float(y.min()), float(y.max())
 
     coord_x = np.linspace(
         start=x_min,
@@ -57,10 +56,10 @@ def apply_datacube(cube: XarrayDataCube, context: dict) -> XarrayDataCube:
         endpoint=False,
     )
 
-    if cube.get_array().data.ndim == 4:
+    if array.data.ndim == 4:
         # Add a new dimension for time.
         predicted_array = np.expand_dims(predicted_array, axis = 0)
-        coord_t = cube.get_array().coords['t']
+        coord_t = array.coords["t"]
         predicted_cube = xarray.DataArray(predicted_array, dims=['t', 'bands', 'y', 'x'], coords=dict(t=coord_t, x=coord_x, y=coord_y))
         return XarrayDataCube(predicted_cube)
     predicted_cube = xarray.DataArray(predicted_array, dims = ['bands', 'y', 'x'], coords = dict(x = coord_x, y = coord_y))
