@@ -313,7 +313,7 @@ def _extract_spatial_extent_from_constraint_load_stac(
     )
     item_collection = stac_source.item_collection
 
-    # Collect set of (uqique) asset projection metadata items
+    # Keep asset references for the CRS and resolution histograms.
     _dev_log.info(f"Collecting projection metadata from {len(item_collection.items)} items")
     fix_proj_transform = feature_flags and feature_flags.get("fix_proj_transform", False)
     projection_metadatas: Set[ProjectionMetadata] = {
@@ -339,7 +339,13 @@ def _extract_spatial_extent_from_constraint_load_stac(
     assets_full_bbox_merger = BoundingBoxMerger(crs=target_crs)
     aligned_extent_coverage_merger = BoundingBoxMerger(crs=target_crs)
     tracking_iter_merge = TrackingIter()
+    # Repeated dates and bands on the same grid contribute identical coverage.
+    seen_grids = set()
     for proj_metadata in tracking_iter_merge(projection_metadatas):
+        grid_key = proj_metadata.grid_key()
+        if grid_key in seen_grids:
+            continue
+        seen_grids.add(grid_key)
         if asset_bbox := proj_metadata.to_bounding_box():
             assets_full_bbox_merger.add(asset_bbox)
             if extent_orig and (extent_coverage := proj_metadata.coverage_for(extent_orig)):

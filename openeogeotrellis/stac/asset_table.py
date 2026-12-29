@@ -17,6 +17,7 @@ from __future__ import annotations
 import collections
 import dataclasses
 import enum
+import functools
 import logging
 import os
 import re
@@ -344,6 +345,12 @@ def build_asset_table(
     opensearch_link_titles_map: Dict[str, str] = {}
     opensearch_stats = collections.defaultdict(int)
 
+    # Time series often repeat the same tile grid across many dates. Keep the cache local to this load.
+    @functools.lru_cache(maxsize=256)
+    def projected_bounds(epsg: int, bounds: tuple) -> Tuple[BoundingBox, BoundingBox]:
+        native = BoundingBox.from_wsen_tuple(bounds, crs=epsg)
+        return native, native.reproject(4326)
+
     asset_band_names = None
     stac_bbox = None
     proj_epsg = None
@@ -592,9 +599,8 @@ def build_asset_table(
         else:
             resolution = None
 
-        if proj_bbox and proj_epsg:
-            item_bbox = BoundingBox.from_wsen_tuple(proj_bbox, crs=proj_epsg)
-            latlon_bbox = item_bbox.reproject(4326)
+        if raster_extent and proj_epsg:
+            item_bbox, latlon_bbox = projected_bounds(proj_epsg, raster_extent)
         elif itm.bbox and not item_bbox_is_implausible:
             item_bbox = latlon_bbox = BoundingBox.from_wsen_tuple(itm.bbox, 4326)
         else:
@@ -638,13 +644,15 @@ def build_asset_table(
         opensearch_stats["items kept"] += 1
 
         if item_bbox:
-            stac_bbox = (
-                item_bbox
-                if stac_bbox is None
-                else BoundingBox.from_wsen_tuple(
+            if stac_bbox is None:
+                stac_bbox = item_bbox
+            elif stac_bbox.crs == item_bbox.crs and item_bbox.crs != "EPSG:4326":
+                stac_bbox = stac_bbox.union(item_bbox)
+            else:
+                # Preserve longitude normalization at the antimeridian and existing mixed-CRS behavior.
+                stac_bbox = BoundingBox.from_wsen_tuple(
                     item_bbox.as_polygon().union(stac_bbox.as_polygon()).bounds, stac_bbox.crs
                 )
-            )
 
     opensearch_stats = dict(sorted(opensearch_stats.items()))
     logger.info(f"{opensearch_stats=}")

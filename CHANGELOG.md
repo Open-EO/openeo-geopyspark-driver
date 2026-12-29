@@ -47,6 +47,7 @@ without compromising stable operations.
 - Speed up Sentinel-3 binning and reprojection by sharing coordinate interpolation and pixel masks across bands and skipping unused angle grids.
 - Stream Sentinel-3 and Sentinel-5P tiles, read smaller Sentinel-5P NetCDF windows and reduce Spark work when grouping Sentinel products.
 - Speed up stitching tiles into xarray and stream HTTP assets when copying STAC catalogs.
+- Speed up `load_stac` by reusing tile reprojections across dates and computing coverage once per distinct grid.
 
 
 ## 0.74.0

@@ -17,6 +17,7 @@ from openeogeotrellis._backend.post_dry_run import (
     _buffer_extent,
     _determine_best_grid_from_proj_metadata,
     _extract_spatial_extent_from_constraint,
+    _extract_spatial_extent_from_constraint_load_stac,
     _GridInfo,
     _resample_extent,
     _snap_bbox,
@@ -664,6 +665,39 @@ class TestPostDryRun:
             },
         }
 
+    def test_stac_coverage_once_per_distinct_grid(self, dummy_stac_api_server, dummy_stac_api, monkeypatch):
+        dummy_stac_api_server.define_collection("tiles")
+        dummy_stac_api_server.define_item(
+            collection_id="tiles",
+            item_id="tile",
+            bbox=[1, 2, 3, 4],
+            assets={
+                name: {
+                    "href": f"https://stac.test/{name}.tif",
+                    "roles": ["data"],
+                    "type": "image/tiff; application=geotiff",
+                    "proj:epsg": 4326,
+                    "proj:bbox": [1, 2, 3, 4],
+                    "proj:shape": [size, size],
+                }
+                for name, size in [("red", 20), ("green", 20), ("mask", 10)]
+            },
+        )
+        shapes = []
+        coverage_for = ProjectionMetadata.coverage_for
+
+        def track_coverage(metadata, extent):
+            shapes.append(metadata.shape)
+            return coverage_for(metadata, extent)
+
+        monkeypatch.setattr(ProjectionMetadata, "coverage_for", track_coverage)
+        result = _extract_spatial_extent_from_constraint_load_stac(
+            stac_url=f"{dummy_stac_api}/collections/tiles",
+            constraint={"spatial_extent": {"west": 1.15, "south": 2.15, "east": 2.85, "north": 3.85}},
+        )
+        assert sorted(shapes) == [(10, 10), (20, 20)]
+        assert result.extent == BoundingBox(1, 2, 3, 4, crs=4326)
+
     @pytest.mark.parametrize(
         ["shift", "proj_shape", "expected"],
         [
@@ -957,7 +991,9 @@ class TestPostDryRun:
                     east=722_671.3297371936 + 100,
                     north=5_513_195.0234826915 + 74_500,
                     crs="EPSG:32631",
-                ),
+                ).approx(
+                    abs=1e-8
+                ),  # Allow floating-point roundoff in the projected coordinates.
             ),
             (
                 {"west": 646_708, "south": 5_511_652, "east": 722_986, "north": 5_587_956, "crs": "EPSG:32631"},

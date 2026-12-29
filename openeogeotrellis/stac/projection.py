@@ -99,10 +99,14 @@ class ProjectionMetadata:
             f"ProjectionMetadata(code={self._code!r}, bbox={self._bbox!r}, shape={self._shape!r}, ref={self._ref!r})"
         )
 
-    def _key(self) -> tuple:
+    def grid_key(self) -> tuple:
+        """Identify the native grid independently of the asset URL and item ID."""
         # TODO: use normalized `self.bbox` instead of `self._bbox` + `self._transform`
         #       to also cover equivalence of these two?
-        return (self._code, self._shape, self._bbox, self._transform, self._ref)
+        return (self._code, self._shape, self._bbox, self._transform)
+
+    def _key(self) -> tuple:
+        return (*self.grid_key(), self._ref)
 
     def __hash__(self):
         return hash(self._key())

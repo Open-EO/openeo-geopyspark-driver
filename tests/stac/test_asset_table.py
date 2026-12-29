@@ -466,6 +466,29 @@ class TestBuildAssetTable:
         asset_table = _build(item)
         assert asset_table.observed_epsgs == {32631, 32632}
 
+    def test_repeated_projected_bounds(self, monkeypatch):
+        def tile(name, west):
+            return _item(
+                id=name,
+                properties={"proj:epsg": 32631, "proj:bbox": [west, 5000000, west + 1000, 5001000]},
+                assets={
+                    "B02": {"href": f"https://stac.test/{name}.tif", "roles": ["data"], "bands": [{"name": "B02"}]}
+                },
+            )
+
+        calls = []
+        reproject = BoundingBox.reproject
+
+        def track_reproject(bbox, crs):
+            calls.append((bbox, crs))
+            return reproject(bbox, crs)
+
+        monkeypatch.setattr(BoundingBox, "reproject", track_reproject)
+        table = _build([tile("a", 400000), tile("b", 403000), tile("c", 400000)])
+        assert len(calls) == 2
+        assert table.items[0].bbox_wsen == table.items[2].bbox_wsen != table.items[1].bbox_wsen
+        assert table.stac_bbox == BoundingBox(400000, 5000000, 404000, 5001000, crs=32631)
+
     def test_stac_bbox_accumulation_across_items(self):
         item1 = _item(id="item1", bbox=(3, 45, 4, 46), assets={"B02": {"href": "https://stac.test/a.tif", "roles": ["data"], "bands": [{"name": "B02"}]}})
         item2 = _item(id="item2", bbox=(5, 47, 6, 48), assets={"B02": {"href": "https://stac.test/b.tif", "roles": ["data"], "bands": [{"name": "B02"}]}})
