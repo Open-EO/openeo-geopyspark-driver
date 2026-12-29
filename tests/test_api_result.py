@@ -85,7 +85,7 @@ from openeogeotrellis.utils import (
     get_jvm,
 )
 
-from .data import get_test_data_file
+from .data import get_test_data_file, subset_netcdf_catalog
 
 _log = logging.getLogger(__name__)
 
@@ -4001,12 +4001,7 @@ class TestLoadStac:
         # Keep two dates inside [Sep 1, Sep 6) and two outside, instead of processing all 218.
         source = get_test_data_file("binary/load_stac/spatiotemporal_netcdf")
         catalog = tmp_path_factory.mktemp("spatiotemporal_netcdf")
-        for metadata in source.glob("*.json"):
-            shutil.copyfile(metadata, catalog / metadata.name)
-        for asset in source.glob("*.nc"):
-            with xarray.open_dataset(asset, decode_cf=False) as ds:
-                ds.isel(t=slice(4)).to_netcdf(catalog / asset.name, unlimited_dims=["t"])
-        return catalog / "collection.json"
+        return subset_netcdf_catalog(source, catalog, time_indices=slice(4))
 
     def test_load_stac_from_spatiotemporal_netcdf_job_results(self, api110, short_netcdf_catalog):
 

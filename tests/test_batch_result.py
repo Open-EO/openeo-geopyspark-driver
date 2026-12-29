@@ -44,7 +44,7 @@ from openeogeotrellis.workspace.custom_stac_io import CustomStacIO
 
 from . import assert_cog
 from .conftest import TEST_AWS_REGION_NAME, _setup_local_spark, force_stop_spark_context
-from .data import TEST_DATA_ROOT, get_test_data_file
+from .data import TEST_DATA_ROOT, get_test_data_file, subset_netcdf_catalog
 
 
 @pytest.fixture
@@ -2354,20 +2354,27 @@ def test_load_ml_model_via_jobid(tmp_path, stac_version, asset_name):
         assert len(assets) == 1
         assert asset_name in assets[0]
 
+@pytest.fixture(scope="module")
+def temporal_extent_catalogs(tmp_path_factory):
+    source = get_test_data_file("binary/load_stac/issue852-temporal-extent")
+    root = tmp_path_factory.mktemp("temporal_extent")
+    # Keep both endpoints of each series and the two shared dates (July 26 and September 24).
+    return {
+        "s1": subset_netcdf_catalog(source / "s1", root / "s1", time_indices=[0, 4, 11, -1]),
+        "s2": subset_netcdf_catalog(source / "s2", root / "s2", time_indices=[0, 31, 40, -1]),
+    }
+
+
 @pytest.mark.parametrize("stac_version", ["1.0", "1.1"])
-def test_load_stac_temporal_extent_in_result_metadata(tmp_path, requests_mock, stac_version):
+def test_load_stac_temporal_extent_in_result_metadata(tmp_path, requests_mock, stac_version, temporal_extent_catalogs):
     with open(get_test_data_file("binary/load_stac/issue852-temporal-extent/process_graph.json")) as f:
         process = json.load(f)
 
     geoparquet_url = "http://foo.test/32736-random-points.geoparquet"
 
-    process["process_graph"]["loadstac1"]["arguments"]["url"] = str(
-        get_test_data_file("binary/load_stac/issue852-temporal-extent/s1/collection.json").absolute()
-    )
+    process["process_graph"]["loadstac1"]["arguments"]["url"] = str(temporal_extent_catalogs["s1"])
     process["process_graph"]["loadstac1"]["arguments"]["bands"] = sorted(["S1-SIGMA0-VV", "S1-SIGMA0-VH"])
-    process["process_graph"]["loadstac2"]["arguments"]["url"] = str(
-        get_test_data_file("binary/load_stac/issue852-temporal-extent/s2/collection.json").absolute()
-    )
+    process["process_graph"]["loadstac2"]["arguments"]["url"] = str(temporal_extent_catalogs["s2"])
     process["process_graph"]["loadstac2"]["arguments"]["bands"] = sorted(
         [
             "S2-L2A-B01",
