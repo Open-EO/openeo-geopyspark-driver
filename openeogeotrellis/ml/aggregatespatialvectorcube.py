@@ -92,25 +92,30 @@ class AggregateSpatialVectorCube(AggregatePolygonSpatialResult):
         # TODO: Implement max_variables parameter
         features: List[List[float]] = self.prepare_for_json()
         labels: List[int] = [feature["properties"]["target"] for feature in target["features"]]
-        logger.info(f"fit_class_random_forest features: {features}")
-        logger.info(f"fit_class_random_forest labels: {labels}")
-
-        # 1. Check if input is correct.
         self._check_features_and_labels(features, labels)
+        logger.info(
+            "Training random forest with %d samples, %d features, seed=%s, num_trees=%s, max_variables=%s",
+            len(labels),
+            len(features[0]) if features else 0,
+            seed,
+            num_trees,
+            max_variables,
+        )
 
-        # 2. Create labeled data.
-        labeled_data = [LabeledPoint(label, feature) for label, feature in zip(labels, features)]
-        logger.info(f"fit random forest labeled data: {labeled_data} seed: {seed} num_trees: {num_trees} max_variables: {max_variables}")
-
-        # 3. Train the model.
         num_classes = max(labels) + 1
+        # Release the Python training rows once Spark has serialized them.
+        training_rdd = gps.get_spark_context().parallelize(
+            [LabeledPoint(label, feature) for label, feature in zip(labels, features)]
+        )
+        del features, labels
+
         categorical_features_info = {}
         feature_subset_strategy = "auto"
         impurity = "gini"
         max_depth = 4
         max_bins = 32
         model = RandomForest.trainClassifier(
-            gps.get_spark_context().parallelize(labeled_data),
+            training_rdd,
             num_classes, categorical_features_info, num_trees,
             feature_subset_strategy, impurity, max_depth, max_bins, seed
             )

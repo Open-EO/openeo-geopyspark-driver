@@ -1,6 +1,6 @@
 import re
 import shutil
-from random import seed, uniform
+from random import Random
 from typing import List, Iterator
 
 import geopyspark
@@ -52,7 +52,8 @@ FEATURE_COLLECTION_1 = {
 class DummyAggregateSpatialVectorCube(AggregateSpatialVectorCube):
 
     def prepare_for_json(self) -> List[List[float]]:
-        return [[uniform(0.0, 1000.0), uniform(0.0, 1000.0)] for i in range(1000)]
+        rng = Random(42)
+        return [[rng.uniform(0.0, 1000.0), rng.uniform(0.0, 1000.0)] for _ in range(1000)]
 
 
 class MockResponse:
@@ -74,17 +75,18 @@ class MockResponse:
         pass
 
 
-def train_simple_random_forest_model(num_trees=3, seedValue=42, nrGeometries=1000) -> GeopySparkRandomForestModel:
+@pytest.fixture(scope="module")
+def random_forest_model() -> GeopySparkRandomForestModel:
     # 1. Generate features and targets.
-    seed(seedValue)
-    geometries = GeometryCollection([Point(i, i, i) for i in range(nrGeometries)])
+    nr_geometries = 1000
+    geometries = GeometryCollection([Point(i, i, i) for i in range(nr_geometries)])
     predictors = DummyAggregateSpatialVectorCube("", geometries)
     target = {
         "type": "FeatureCollection",
-        "features": [{"type": "Feature", "properties": {"target": i}} for i in range(nrGeometries)],
+        "features": [{"type": "Feature", "properties": {"target": i}} for i in range(nr_geometries)],
     }
     # 2. Fit model.
-    return predictors.fit_class_random_forest(target, num_trees=num_trees, seed=seedValue)
+    return predictors.fit_class_random_forest(target, num_trees=3, seed=42)
 
 
 @mock.patch("openeogeotrellis.layercatalog.GeoPySparkLayerCatalog.load_collection")
@@ -176,15 +178,13 @@ def test_fit_class_random_forest_from_graph(
     assert result_model.predict([1.0, 2.0]) == 3.0
 
 
-def test_fit_class_random_forest_model():
+def test_fit_class_random_forest_model(random_forest_model):
     """
     Sanity check to ensure that the model returned by fit_class_random_forest is valid
     and provides the correct predictions.
     """
-    num_trees = 3
-    result: GeopySparkRandomForestModel = train_simple_random_forest_model(num_trees=num_trees, seedValue=42)
-    model: RandomForestModel = result.get_model()
-    assert model.numTrees() == num_trees
+    model: RandomForestModel = random_forest_model.get_model()
+    assert model.numTrees() == 3
     assert model.predict([0.0, 600.0]) == 145.0
     assert model.predict([122.5, 150.3]) == 752.0
     assert model.predict([565.5, 400.3]) == 182.0
@@ -193,10 +193,9 @@ def test_fit_class_random_forest_model():
 @mock.patch("openeo_driver.ProcessGraphDeserializer.evaluate")
 @mock.patch("openeogeotrellis.backend.GpsBatchJobs.get_job_output_dir")
 def test_fit_class_random_forest_batch_job_metadata(
-    get_job_output_dir, evaluate, tmp_path, api110, job_registry
+    get_job_output_dir, evaluate, tmp_path, api110, job_registry, random_forest_model
 ):
     # 1. Run a batch job, which will create a job_metadata.json file.
-    random_forest_model: GeopySparkRandomForestModel = train_simple_random_forest_model(3, 42)
     evaluate.return_value = MlModelResult(random_forest_model)
     job_id = "jobid"
     get_job_output_dir.return_value = tmp_path
