@@ -61,6 +61,7 @@ from pystac import (
     SpatialExtent,
     TemporalExtent,
 )
+from pystac_client.stac_api_io import StacApiIO
 from shapely.geometry import GeometryCollection, Point, Polygon, box, mapping
 
 from openeogeotrellis._version import __version__
@@ -3386,6 +3387,12 @@ def _load_cube_from_netcdf(path) -> xarray.DataArray:
     return da
 
 class TestLoadStac:
+    @pytest.fixture
+    def requests_mock(self, requests_mock, monkeypatch):
+        # Route PySTAC dry-run metadata reads through requests_mock instead of urllib3.
+        monkeypatch.setattr("pystac.StacIO.default", StacApiIO)
+        return requests_mock
+
     def test_stac_api_item_search_bbox_is_epsg_4326(self, api110):
         process_graph = {
             "loadstac1": {
@@ -3494,17 +3501,14 @@ class TestLoadStac:
         }
         assert dummy_stac_api_server.history_has(method="GET", path="/search")
 
-    def test_stac_api_caching(self, imagecollection_with_two_bands_and_one_date, api110, tmp_path, fast_sleep):
+    def test_stac_api_caching(self, imagecollection_with_two_bands_and_one_date, api110, requests_mock):
         with mock.patch("openeogeotrellis.load_stac.load_stac") as mock_load_stac:
             mock_load_stac.return_value = imagecollection_with_two_bands_and_one_date
 
+            url = "https://stac.test/cache-item.json"
+            requests_mock.get(url, status_code=404)  # No public STAC metadata during the dry run.
             process_graph = {
-                "loadstac1": {
-                    "process_id": "load_stac",
-                    "arguments": {
-                        "url": "https://stac.test/item.json",
-                    }
-                },
+                "loadstac1": {"process_id": "load_stac", "arguments": {"url": url}},
                 "mergecubes2": {
                     "arguments": {
                         "cube1": {
@@ -3982,14 +3986,15 @@ class TestLoadStac:
 
         res_path = tmp_path / "res.nc"
         res_path.write_bytes(res.data)
-        cube: xarray.DataArray = _load_cube_from_netcdf(res_path)
-        assert cube.sizes == {"t": 1, "x": 12987, "y": 767, "bands": 3}
-        # TODO: there's a "t" dimension that corresponds to the start_datetime of the two items; is this right?
-        assert cube.coords["bands"].values.tolist() == ["B04", "B03", "B02"]
-        assert cube.coords["x"].values.min() == pytest.approx(572465.000, abs=10)
-        assert cube.coords["y"].values.min() == pytest.approx(5618675.000, abs=10)
-        assert cube.coords["x"].values.max() == pytest.approx(702325.000, abs=10)
-        assert cube.coords["y"].values.max() == pytest.approx(5626335.000, abs=10)
+        # Only inspect metadata here. Stacking the three raster bands would allocate over 220 MiB.
+        with xarray.open_dataset(res_path) as cube:
+            # TODO: Should the two spatial items have a time dimension from their start_datetime?
+            assert cube.sizes == {"t": 1, "x": 12987, "y": 767}
+            assert [name for name, var in cube.data_vars.items() if var.coords] == ["B04", "B03", "B02"]
+            assert cube.coords["x"].values.min() == pytest.approx(572465.000, abs=10)
+            assert cube.coords["y"].values.min() == pytest.approx(5618675.000, abs=10)
+            assert cube.coords["x"].values.max() == pytest.approx(702325.000, abs=10)
+            assert cube.coords["y"].values.max() == pytest.approx(5626335.000, abs=10)
 
     @pytest.fixture(scope="class")
     def short_netcdf_catalog(self, tmp_path_factory):
@@ -4416,8 +4421,9 @@ class TestLoadStac:
             assert ds.shape == (10, 10)
             assert tuple(ds.bounds) == (5.0, 50.0, 6.0, 51.0)
 
-    def test_load_stac_from_unsigned_job_results_respects_proj_metadata(self, api110, tmp_path,
-                                                                        batch_job_output_root, job_registry, fast_sleep):
+    def test_load_stac_from_unsigned_job_results_respects_proj_metadata(
+        self, api110, tmp_path, batch_job_output_root, job_registry, requests_mock
+    ):
         # get results from own batch job rather than crawl signed STAC URLs
         results_dir = _setup_existing_job(
             job_id="j-2405078f40904a0b85cf8dc5dd55b07e",
@@ -4426,13 +4432,10 @@ class TestLoadStac:
             job_registry=job_registry
         )
 
+        url = "https://openeo.test/openeo/1.1/jobs/j-2405078f40904a0b85cf8dc5dd55b07e/results"
+        requests_mock.get(url, status_code=404)  # No public STAC metadata during the dry run.
         process_graph = {
-            "loadstac1": {
-                "process_id": "load_stac",
-                "arguments": {
-                    "url": "https://openeo.test/openeo/1.1/jobs/j-2405078f40904a0b85cf8dc5dd55b07e/results"
-                }
-            },
+            "loadstac1": {"process_id": "load_stac", "arguments": {"url": url}},
             "saveresult1": {
                 "process_id": "save_result",
                 "arguments": {"data": {"from_node": "loadstac1"}, "format": "GTiff"},
@@ -4479,10 +4482,15 @@ class TestLoadStac:
             )
 
         results_url = "https://openeo.test/openeo/jobs/j-2402094545c945c09e1307503aa58a3a/results?partial=true"
-        requests_mock.get(results_url, [
-            {"text": collection_json("stac/issue786_partial_job_results/collection.json", "running")},
-            {"text": collection_json("stac/issue786_partial_job_results/collection.json", "finished")},
-        ])
+        requests_mock.get(
+            results_url,
+            [
+                # The dry run reads metadata before the actual job status poll.
+                {"text": collection_json("stac/issue786_partial_job_results/collection.json", "running")},
+                {"text": collection_json("stac/issue786_partial_job_results/collection.json", "running")},
+                {"text": collection_json("stac/issue786_partial_job_results/collection.json", "finished")},
+            ],
+        )
 
         requests_mock.get(
             "https://openeo.test/openeo/jobs/j-2402094545c945c09e1307503aa58a3a/results/items/item01.json",
@@ -4509,8 +4517,9 @@ class TestLoadStac:
         assert ("OpenEO batch job results status of " + results_url + ": finished" in caplog.messages)
 
     @gps_config_overrides(job_dependencies_poll_interval_seconds=0, job_dependencies_max_poll_delay_seconds=60)
-    def test_load_stac_from_unsigned_partial_job_results_basic(self, api110, batch_job_output_root, job_registry,
-                                                               backend_implementation, caplog, fast_sleep):
+    def test_load_stac_from_unsigned_partial_job_results_basic(
+        self, api110, batch_job_output_root, job_registry, backend_implementation, caplog, requests_mock
+    ):
         """load_stac from partial job results Collection (unsigned case)"""
 
         caplog.set_level("DEBUG")
@@ -4523,13 +4532,10 @@ class TestLoadStac:
             job_registry=job_registry
         )
 
+        url = "https://openeo.test/openeo/jobs/j-2405078f40904a0b85cf8dc5dd55b07e/results?partial=true"
+        requests_mock.get(url, status_code=404)  # No public STAC metadata during the dry run.
         process_graph = {
-            "loadstac1": {
-                "process_id": "load_stac",
-                "arguments": {
-                    "url": "https://openeo.test/openeo/jobs/j-2405078f40904a0b85cf8dc5dd55b07e/results?partial=true"
-                }
-            },
+            "loadstac1": {"process_id": "load_stac", "arguments": {"url": url}},
             "saveresult1": {
                 "process_id": "save_result",
                 "arguments": {"data": {"from_node": "loadstac1"}, "format": "GTiff"},
@@ -4539,11 +4545,7 @@ class TestLoadStac:
 
         from openeogeotrellis.stac.own_job import extract_own_job_info
 
-        finished_job_info = extract_own_job_info(
-            "https://openeo.test/openeo/jobs/j-2405078f40904a0b85cf8dc5dd55b07e/results?partial=true",
-            TEST_USER,
-            backend_implementation.batch_jobs
-        )
+        finished_job_info = extract_own_job_info(url, TEST_USER, backend_implementation.batch_jobs)
 
         ongoing_job_info = finished_job_info._replace(status='queued')
 
