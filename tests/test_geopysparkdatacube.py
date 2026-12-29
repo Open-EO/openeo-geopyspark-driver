@@ -309,3 +309,26 @@ def test_stitch_cropped_tiles(bands):
     expected = raster[:, ::-1, :].transpose(0, 2, 1)[:, 1:6, 1:5]
     np.testing.assert_array_equal(actual, expected)
     assert actual.dtype == expected.dtype
+
+
+@pytest.mark.parametrize("has_time", [True, False])
+def test_stream_stitched_tiles(has_time):
+    from openeogeotrellis.geopysparkdatacube import _collect_stitched_tiles
+
+    # Interleave two instants, with a missing tile at the second instant.
+    dates = [datetime.datetime(2020, 1, d) for d in (1, 2)] if has_time else [None]
+    pairs = []
+    for col, date, value in [(0, dates[0], 1), (0, dates[-1], 2), (1, dates[0], 3)]:
+        if not has_time and value == 2:
+            continue
+        key = gps.SpaceTimeKey(col, 0, date) if has_time else gps.SpatialKey(col, 0)
+        pairs.append((key, gps.Tile(np.full((1, 2, 2), value, dtype=np.int16), gps.CellType.INT16, -1)))
+    tiles = mock.Mock()
+    tiles.getNumPartitions.return_value = 2
+    tiles.toLocalIterator.return_value = iter(pairs)
+    result = dict(_collect_stitched_tiles(tiles, (1, 0, 2, 2), 2, has_time, small_layout=True))
+    assert set(result) == set(dates)
+    np.testing.assert_array_equal(result[dates[0]], [[[1, 1], [3, 3]]])
+    if has_time:
+        np.testing.assert_array_equal(result[dates[1]], [[[2, 2], [-1, -1]]])
+    tiles.map.assert_not_called()

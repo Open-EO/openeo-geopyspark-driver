@@ -11,7 +11,6 @@ import tempfile
 import uuid
 import datetime
 from functools import partial
-from itertools import chain
 from typing import Dict, List, Union, Tuple, Iterable, Callable, Optional
 
 import geopyspark as gps
@@ -140,31 +139,52 @@ def writes_to_job_bucket(format_options: dict) -> bool:
     )
 
 
-def _stitch_at_time(crop_win, layout_height, tiles) -> np.ndarray:
-    """Copy the overlapping part of each top-down tile into a (bands, x, y) window."""
+def _stitch_tile(window, crop_win, layout_height, key, tile) -> np.ndarray:
+    """Copy the overlapping part of a top-down tile into a (bands, x, y) window."""
     xmin, ymin, width, height = crop_win
-    tiles = iter(tiles)
-    first = next(tiles)
-    tile = first[1]
     tile_height, tile_width = tile.cells.shape[-2:]
     bands = tile.cells.shape[0] if tile.cells.ndim == 3 else 1
-    shape = (bands, width, height)
-    if tile.no_data_value is None:
-        window = np.empty(shape, dtype=tile.cells.dtype)
-    else:
-        window = np.full(shape, tile.no_data_value, dtype=tile.cells.dtype)
+    if window is None:
+        shape = (bands, width, height)
+        if tile.no_data_value is None:
+            window = np.empty(shape, dtype=tile.cells.dtype)
+        else:
+            window = np.full(shape, tile.no_data_value, dtype=tile.cells.dtype)
 
-    for key, tile in chain((first,), tiles):
-        x = key.col * tile_width - xmin
-        y = layout_height - (key.row + 1) * tile_height - ymin
-        x0, x1 = max(0, x), min(width, x + tile_width)
-        y0, y1 = max(0, y), min(height, y + tile_height)
-        if x0 >= x1 or y0 >= y1:
-            continue
+    x = key.col * tile_width - xmin
+    y = layout_height - (key.row + 1) * tile_height - ymin
+    x0, x1 = max(0, x), min(width, x + tile_width)
+    y0, y1 = max(0, y), min(height, y + tile_height)
+    if x0 < x1 and y0 < y1:
         # Both the transpose and the reversed y axis are views, including for partial tiles.
         cells = tile.cells.reshape(bands, tile_height, tile_width).transpose(0, 2, 1)[:, :, ::-1]
         window[:, x0:x1, y0:y1] = cells[:, x0 - x : x1 - x, y0 - y : y1 - y]
     return window
+
+
+def _stitch_at_time(crop_win, layout_height, tiles) -> np.ndarray:
+    window = None
+    for key, tile in tiles:
+        window = _stitch_tile(window, crop_win, layout_height, key, tile)
+    return window
+
+
+def _collect_stitched_tiles(tiles, crop_win, layout_height, has_time, *, small_layout):
+    # A local iterator starts a Spark job per partition. Limit both the number of jobs and
+    # the spatial footprint transferred before cropping. Keep only the output windows.
+    if small_layout and tiles.getNumPartitions() <= 16:
+        windows = {}
+        for key, tile in tiles.toLocalIterator(prefetchPartitions=True):
+            instant = key.instant if has_time else None
+            windows[instant] = _stitch_tile(windows.get(instant), crop_win, layout_height, key, tile)
+        return list(windows.items())
+
+    return (
+        tiles.map(lambda pair: (pair[0].instant if has_time else None, pair))
+        .groupByKey(numPartitions=None if has_time else 1)
+        .mapValues(partial(_stitch_at_time, crop_win, layout_height))
+        .collect()
+    )
 
 
 class GeopysparkDataCube(DriverDataCube):
@@ -2960,13 +2980,17 @@ class GeopysparkDataCube(DriverDataCube):
         dims.append("y")
         coords["y"] = np.linspace(crop_dim[1] + 0.5 * yres, crop_dim[1] + crop_dim[3] - 0.5 * yres, crop_win[3])
 
-        # One group per instant. A purely spatial cube has only one result to stitch.
-        collection = (
-            rdd.to_numpy_rdd()
-            .map(lambda pair: (pair[0].instant if has_time else None, pair))
-            .groupByKey(numPartitions=None if has_time else 1)
-            .mapValues(partial(_stitch_at_time, crop_win, layout_win[3]))
-            .collect()
+        # Avoid shipping large uncropped layers to the driver, even for a small requested window.
+        bounds = rdd.layer_metadata.bounds
+        small_layout = False
+        if bounds is not None:
+            cols = bounds.maxKey.col - bounds.minKey.col + 1
+            rows = bounds.maxKey.row - bounds.minKey.row + 1
+            pixels = cols * rows * layout_pix.tileCols * layout_pix.tileRows
+            bands = len(coords["bands"]) if has_bands else 1
+            small_layout = pixels * bands <= 1024**2 and pixels <= 16 * crop_win[2] * crop_win[3]
+        collection = _collect_stitched_tiles(
+            rdd.to_numpy_rdd(), crop_win, layout_win[3], has_time, small_layout=small_layout
         )
 
         if len(collection) == 0:
