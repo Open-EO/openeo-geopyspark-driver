@@ -50,6 +50,7 @@ without compromising stable operations.
 - Speed up `load_stac` by reusing tile reprojections across dates and computing coverage once per distinct grid.
 - Stream small raster layers into xarray without shuffling tiles by date in Spark.
 - Reduce random forest training memory and log dataset dimensions instead of individual samples.
+- Stream Parquet-backed `aggregate_spatial` results to CSV in batches and format repeated timestamps once per batch.
 
 
 ## 0.74.0

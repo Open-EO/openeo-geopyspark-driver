@@ -369,6 +369,34 @@ def test_aggregate_spatial_result_parquet_matches_csv(tmp_path):
     assert open(actual.to_csv()).read().splitlines()[0] == "date,feature_index,band_0"
 
 
+def test_stream_temporal_parquet_csv(tmp_path, monkeypatch):
+    import pandas as pd
+
+    # Multiple batches, an empty first part, repeated dates, missing values and fractional seconds.
+    date = pd.Timestamp("2020-07-12T13:45:00.123456+02:00")
+    frame = pd.DataFrame({"date": date, "feature_index": range(8200), "band_0": 1.5})
+    frame.loc[8192, "date"] = pd.NaT
+    frame.loc[8193, "band_0"] = np.nan
+    frame.iloc[:0].to_parquet(tmp_path / "part-0.parquet", index=False)
+    frame.iloc[8196:].to_parquet(tmp_path / "part-2.parquet", index=False)
+    frame.iloc[:8196].to_parquet(tmp_path / "part-1.parquet", index=False)
+    result = AggregateSpatialResultParquet(str(tmp_path), regions=_regions())
+    monkeypatch.setattr(pd, "read_parquet", lambda *a, **kw: pytest.fail("Unexpected full Parquet read"))
+    frame["date"] = frame["date"].dt.tz_convert("UTC")
+    expected = frame.to_csv(index=False, date_format="%Y-%m-%dT%H:%M:%S.%fZ")
+    assert Path(result.to_csv()).read_text() == expected
+
+
+def test_spatial_parquet_csv_aligns_different_columns(tmp_path):
+    import pandas as pd
+
+    parts = [pd.DataFrame({"feature_index": [i], f"band_{i}": [2.5]}) for i in range(2)]
+    for i, part in enumerate(parts):
+        part.to_parquet(tmp_path / f"part-{i}.parquet", index=False)
+    result = AggregateSpatialVectorCubeParquet(str(tmp_path), regions=_regions())
+    assert Path(result._csv_path()).read_text() == pd.concat(parts).to_csv(index=False)
+
+
 _SPATIAL_AGGREGATE_PROCESS = {
     "mean1": {
         "process_id": "mean",

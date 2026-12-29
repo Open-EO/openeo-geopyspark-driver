@@ -41,6 +41,42 @@ _FETCH_MAX_TRIES = 5
 _FETCH_RETRY_SECONDS = 2
 
 
+def read_aggregate_parquet(paths):
+    """Read the complete statistics when the requested format needs all rows."""
+    import pandas as pd
+
+    return pd.read_parquet(paths[0]) if len(paths) == 1 else pd.concat(map(pd.read_parquet, paths))
+
+
+def write_aggregate_csv(paths, destination, *, prepare=None):
+    """Stream ordered Spark Parquet parts, including a header even for an empty result."""
+    import pyarrow.parquet as pq
+
+    schema = None
+    with open(destination, "w", encoding="utf-8", newline="") as output:
+        for path in paths:
+            with pq.ParquetFile(path) as part:
+                if schema is None:
+                    schema = part.schema_arrow
+                    schema.empty_table().to_pandas().to_csv(output, index=False)
+                elif not schema.equals(part.schema_arrow):
+                    # Non-uniform parts need pandas' column alignment and type promotion.
+                    output.seek(0)
+                    output.truncate()
+                    frame = read_aggregate_parquet(paths)
+                    if prepare is not None:
+                        frame = prepare(frame)
+                    frame.to_csv(output, index=False)
+                    return
+
+                # Serial decoding keeps Arrow's buffers small while pandas writes the previous rows.
+                for batch in part.iter_batches(batch_size=8192, use_threads=False):
+                    frame = batch.to_pandas(use_threads=False)
+                    if prepare is not None:
+                        frame = prepare(frame)
+                    frame.to_csv(output, header=False, index=False)
+
+
 def _remove_dir(directory: str):
     try:
         shutil.rmtree(directory)

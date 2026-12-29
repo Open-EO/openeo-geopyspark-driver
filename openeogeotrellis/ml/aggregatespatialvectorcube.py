@@ -14,7 +14,7 @@ from pyspark.mllib.tree import RandomForest
 
 from openeo_driver.errors import OpenEOApiException, ProcessParameterInvalidException
 from openeo_driver.save_result import AggregatePolygonSpatialResult
-from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup
+from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup, read_aggregate_parquet, write_aggregate_csv
 from openeogeotrellis.ml.geopysparkrandomforestmodel import GeopySparkRandomForestModel
 from openeogeotrellis.ml.geopysparkcatboostmodel import GeopySparkCatBoostModel
 from openeogeotrellis.ml.catboost_spark import Pool, CatBoostClassifier
@@ -176,7 +176,7 @@ class AggregateSpatialVectorCubeParquet(AggregateSpatialVectorCube):
         super().__init__(parquet_dir, regions=regions, metadata=metadata, **kwargs)
         self._converted = False
 
-    def _stats_dataframe(self) -> pd.DataFrame:
+    def _parquet_paths(self) -> List[str]:
         parquet_paths = sorted(glob.glob(os.path.join(self._csv_dir, "*.parquet")))
         if not parquet_paths:
             raise OpenEOApiException(
@@ -186,11 +186,14 @@ class AggregateSpatialVectorCubeParquet(AggregateSpatialVectorCube):
                 f" intermediate output path on the server: {self._csv_dir}",
             )
         logger.info(f"{type(self).__name__}: reading {len(parquet_paths)} parquet file(s) in {self._csv_dir}")
-        return pd.concat(map(pd.read_parquet, parquet_paths))
+        return parquet_paths
+
+    def _stats_dataframe(self) -> pd.DataFrame:
+        return read_aggregate_parquet(self._parquet_paths())
 
     def _csv_path(self) -> str:
         if not self._converted:
-            self._stats_dataframe().to_csv(os.path.join(self._csv_dir, "converted.csv"), index=False)
+            write_aggregate_csv(self._parquet_paths(), os.path.join(self._csv_dir, "converted.csv"))
             self._converted = True
         return super()._csv_path()
 

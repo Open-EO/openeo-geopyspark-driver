@@ -19,7 +19,7 @@ from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import AggregatePolygonResultCSV, JSONResult
 from openeo_driver.utils import EvalEnv
 
-from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup
+from openeogeotrellis.util.aggregate_spatial_output import DirectoryCleanup, read_aggregate_parquet, write_aggregate_csv
 from openeo_driver.util.logging import user_code_log_context, user_facing_log_context
 from openeogeotrellis.utils import ensure_executor_logging
 
@@ -327,13 +327,19 @@ class AggregateSpatialResultParquet(_AggregateSpatialResultFromDataFrame):
                 f" intermediate output path on the server: {self._csv_dir}",
             )
         _log.info(f"{type(self).__name__}: reading {len(parquet_paths)} parquet file(s) in {self._csv_dir}")
-        return _with_utc_dates(pd.concat(map(pd.read_parquet, parquet_paths)))
+        return _with_utc_dates(read_aggregate_parquet(parquet_paths))
 
     def _write_csv(self):
-        if self._parquet_paths():
-            self._stats_dataframe().to_csv(
-                os.path.join(self._csv_dir, "converted.csv"), index=False, date_format=_CSV_DATE_FORMAT
-            )
+        def format_dates(frame):
+            if "date" in frame:
+                # A timestamp usually repeats for every feature. Format each distinct value once.
+                dates = _with_utc_dates(frame)["date"]
+                unique = pd.DatetimeIndex(dates.unique())
+                frame["date"] = dates.map(pd.Series(unique.strftime(_CSV_DATE_FORMAT), index=unique))
+            return frame
+
+        if paths := self._parquet_paths():
+            write_aggregate_csv(paths, os.path.join(self._csv_dir, "converted.csv"), prepare=format_dates)
 
 
 class AggregateSpatialResultInMemory(_AggregateSpatialResultFromDataFrame):
