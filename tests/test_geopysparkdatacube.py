@@ -341,3 +341,22 @@ def test_udf_output_metadata_uses_proj4(imagecollection_with_two_bands_and_three
     assert "+proj=" in output.crs
     assert CRS.from_user_input(output.crs).to_epsg() == 32631
     assert metadata.crs == "EPSG:32631"
+
+
+@pytest.mark.parametrize("days,expected", [([1, 2, 3], [0, 1, 2]), ([3, 1, 3, 2], [1, 3, 0])])
+def test_udf_time_slices(days, expected):
+    import pandas as pd
+    import xarray as xr
+
+    from openeogeotrellis.geopysparkdatacube import _time_slices
+
+    # A transposed UDF result can have non-contiguous (bands, y, x) slices.
+    values = np.arange(len(days) * 12).reshape(2, 3, 2, len(days)).transpose(3, 0, 1, 2)
+    times = pd.DatetimeIndex([datetime.datetime(2020, 1, day) for day in days])
+    array = xr.DataArray(values, dims=("t", "bands", "y", "x"), coords={"t": times})
+    slices = list(_time_slices(array))
+    assert [timestamp for timestamp, _ in slices] == sorted(set(times))
+    for (_, cells), index in zip(slices, expected):
+        np.testing.assert_array_equal(cells, values[index])
+        if times.is_unique:
+            assert np.shares_memory(cells, values)

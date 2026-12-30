@@ -52,6 +52,7 @@ without compromising stable operations.
 - Reduce random forest training memory and log dataset dimensions instead of individual samples.
 - Stream Parquet-backed `aggregate_spatial` results to CSV in batches and format repeated timestamps once per batch.
 - Fix Python UDF output decoding when GeoTrellis returns an EPSG identifier instead of a PROJ.4 string.
+- Speed up Python UDF output by using NumPy views for sorted, unique timestamps and deferring debug formatting.
 
 
 ## 0.74.0

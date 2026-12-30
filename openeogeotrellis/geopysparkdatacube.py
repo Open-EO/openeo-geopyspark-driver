@@ -139,6 +139,25 @@ def writes_to_job_bucket(format_options: dict) -> bool:
     )
 
 
+def _time_slices(array: xr.DataArray):
+    """Yield (timestamp, bands-by-y-by-x array) pairs from a time-first UDF result."""
+    times = array.indexes.get("t")
+    if (
+        isinstance(times, pd.DatetimeIndex)
+        and len(times)
+        and times.is_monotonic_increasing
+        and times.is_unique
+        and isinstance(array.data, np.ndarray)
+    ):
+        # Each group is one time slice. Iterating over NumPy views avoids a DataArray per date.
+        yield from zip(times, array.data)
+    else:
+        # Keep xarray's grouping and ordering for repeated or reordered timestamps and lazy arrays.
+        for timestamp, group in array.groupby("t"):
+            values = group.values
+            yield pd.Timestamp(timestamp), values[0] if values.ndim == 4 else values
+
+
 def _stitch_tile(window, crop_win, layout_height, key, tile) -> np.ndarray:
     """Copy the overlapping part of a top-down tile into a (bands, x, y) window."""
     xmin, ymin, width, height = crop_win
@@ -831,28 +850,28 @@ class GeopysparkDataCube(DriverDataCube):
             )
 
             data = UdfData(proj={"EPSG": CRS.from_user_input(metadata.crs).to_epsg()}, datacube_list=[datacube], user_context=udf_context)
-            _log.debug(f"[apply_tiles_spatiotemporal] running UDF {str_truncate(udf_code, width=1000)!r} on {datacube!r} with context {udf_context}")
+            _log.debug(
+                "[apply_tiles_spatiotemporal] running UDF %r on %r with context %s",
+                str_truncate(udf_code, width=1000),
+                datacube,
+                udf_context,
+            )
             result_data = run_udf_code(code=udf_code, data=data, node_id=node_id)
             cubes = result_data.get_datacube_list()
             if len(cubes) != 1:
                 raise ValueError(f"The provided UDF should return one datacube, but got: {result_data}")
             result_array: xr.DataArray = cubes[0].array
-            _log.debug(f"[apply_tiles_spatiotemporal] UDF resulted in {result_array}!r")
+            _log.debug("[apply_tiles_spatiotemporal] UDF resulted in %r", result_array)
             if "t" in result_array.dims:
                 result_array = result_array.transpose(*("t", "bands", "y", "x"))
-                # TODO remove check on shape once we drop support for old xarray
                 return [
                     (
-                        SpaceTimeKey(col=spatial_key.col, row=spatial_key.row, instant=pd.Timestamp(timestamp)),
-                        Tile(
-                            array_slice.values[0] if len(array_slice.values.shape) == 4 else array_slice.values,
-                            CellType.FLOAT32,
-                            tile_list[0][1].no_data_value,
-                        ),
+                        SpaceTimeKey(col=spatial_key.col, row=spatial_key.row, instant=timestamp),
+                        Tile(cells, CellType.FLOAT32, tile_list[0][1].no_data_value),
                     )
-                    for timestamp, array_slice in result_array.groupby("t")
+                    for timestamp, cells in _time_slices(result_array)
                     # Drop the overlap (also present in the neighbouring windows)
-                    if windows is None or windows.overlap is None or windows.contains(window, pd.Timestamp(timestamp))
+                    if windows is None or windows.overlap is None or windows.contains(window, timestamp)
                 ]
             else:
                 result_array = result_array.transpose(*("bands", "y", "x"))
@@ -1123,9 +1142,9 @@ class GeopysparkDataCube(DriverDataCube):
                     tc = TaskContext.get()
                     task_id = "" if tc is None else f"{tc.stageId()}-{tc.partitionId()}"
                     # Run UDF.
-                    _log.debug(f"run_udf:{task_id} {str_truncate(udf_code, width=1000)!r} on {data}!r")
+                    _log.debug("run_udf:%s %r on %r", task_id, str_truncate(udf_code, width=1000), data)
                     result_data = run_udf_code(code=udf_code, data=data, node_id=node_id)
-                    _log.debug(f"run_udf {task_id} output: {result_data}!r")
+                    _log.debug("run_udf %s output: %r", task_id, result_data)
 
                     # Handle the resulting xarray datacube.
                     cubes: List[XarrayDataCube] = result_data.get_datacube_list()
