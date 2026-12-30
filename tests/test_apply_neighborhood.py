@@ -147,26 +147,18 @@ def overlap_jep_multiresolution_test(image_collection, size, overlap, udf_code, 
         env=EvalEnv()
     )
 
-    # Only the first tile by key is compared. Avoid sorting and recomputing the UDF in Spark.
-    input_array = image_collection.get_max_level().to_numpy_rdd().collect()
-    result_array = result.get_max_level().to_numpy_rdd().collect()
-    input_key, input_tile = min(input_array, key=lambda pair: pair[0])
-    result_key, result_tile = min(result_array, key=lambda pair: pair[0])
-    input_head_cells = input_tile.cells
-    result_head_cells = result_tile.cells
-
-    # Compare if resulting array has 2x the size of the input array
-    expected_shape = (2, size * 2, size * 2)
-    assert expected_shape == result_head_cells.shape
-
-    # Compare if each pixel is duplicated into 4 pixels
-    assert_array_almost_equal(input_head_cells[0, :size, :size], result_head_cells[0, ::2, ::2])
-    # Assert that the number of Tiles remains consistent with the resolution change: 4x(256x256)*4 == 256x(64x64)
-    input_nr_pixels = len(input_array) * input_head_cells.shape[0] * input_head_cells.shape[1] * input_head_cells.shape[2]
-    output_nr_pixels = len(result_array) * result_head_cells.shape[0] * result_head_cells.shape[1] * result_head_cells.shape[2]
-    assert input_nr_pixels * 4 == output_nr_pixels
-    # Check if the date changed
-    assert input_key.instant == result_key.instant
+    # Check every pixel of both bands, including the seams where the overlap was removed.
+    inputs = dict(image_collection.get_max_level().to_numpy_rdd().collect())
+    outputs = result.get_max_level().to_numpy_rdd().collect()
+    assert len(inputs) == 4
+    assert len(outputs) == len(set(key for key, _ in outputs)) == 16
+    for key, tile in outputs:
+        col, dx = divmod(key.col, 2)
+        row, dy = divmod(key.row, 2)
+        source = inputs[SpaceTimeKey(col, row, key.instant)].cells
+        window = source[:, dy * size : (dy + 1) * size, dx * size : (dx + 1) * size]
+        assert tile.cells.shape == (2, size * 2, size * 2)
+        np.testing.assert_array_equal(tile.cells, window.repeat(2, axis=1).repeat(2, axis=2))
 
 
 def test_apply_neighborhood_overlap_jep_multiresolution(imagecollection_with_two_bands_and_one_date_multiple_values):

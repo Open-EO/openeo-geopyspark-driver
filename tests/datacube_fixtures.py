@@ -290,23 +290,15 @@ def layer_with_two_bands_and_one_date_multiple_values():
     from geopyspark.geotrellis.layer import TiledRasterLayer
     from pyspark import SparkContext
 
-    tilesize = 256
-    matrix1 = np.zeros((1, tilesize, tilesize))
-    for i in range(32):
-        matrix1[0, i, :] = i
-    matrix2 = np.zeros((1, tilesize, tilesize))
-    for i in range(tilesize):
-        matrix2[0, i, :] = i + tilesize
-
-    bands = np.array([matrix1, matrix2], dtype='int')
-    tile = Tile.from_numpy_array(bands, -1)
-
-    date1 = datetime.datetime.strptime("2017-09-25T11:37:00Z", '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=pytz.UTC)
-
-    layer = [(SpaceTimeKey(0, 0, date1), tile),
-             (SpaceTimeKey(1, 0, date1), tile),
-             (SpaceTimeKey(0, 1, date1), tile),
-             (SpaceTimeKey(1, 1, date1), tile)]
+    # Four 32x32 neighborhoods per input tile exercise both internal and cross-tile seams.
+    tilesize = 64
+    date1 = datetime.datetime(2017, 9, 25, 11, 37, tzinfo=pytz.UTC)
+    bands = np.arange(2 * tilesize**2, dtype=np.int32).reshape(2, tilesize, tilesize)
+    layer = [
+        (SpaceTimeKey(col, row, date1), Tile.from_numpy_array(bands + (row * 2 + col) * bands.size, -1))
+        for row in range(2)
+        for col in range(2)
+    ]
 
     rdd = SparkContext.getOrCreate().parallelize(layer)
 
@@ -318,10 +310,10 @@ def layer_with_two_bands_and_one_date_multiple_values():
             'minKey': {'col': 0, 'row': 0, 'instant': _convert_to_unix_time(date1)},
             'maxKey': {'col': 1, 'row': 1, 'instant': _convert_to_unix_time(date1)}
         },
-        'layoutDefinition': {
-            'extent': extent,
-            'tileLayout': {'layoutCols': 1, 'layoutRows': 1, 'tileCols': tilesize, 'tileRows': tilesize}
-        }
+        "layoutDefinition": {
+            "extent": extent,
+            "tileLayout": {"layoutCols": 2, "layoutRows": 2, "tileCols": tilesize, "tileRows": tilesize},
+        },
     }
 
     return TiledRasterLayer.from_numpy_rdd(LayerType.SPACETIME, rdd, metadata) \
