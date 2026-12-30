@@ -528,7 +528,14 @@ class GeoPySparkBackendImplementation(backend.OpenEoBackendImplementation):
                     "parameters": {
                         "tile_grid": {
                             "type": ["string", "null"],
-                            "description": "Specifies the tile grid to use, for batch jobs only. By default, no tile grid is set, and one Geotiff is generated per date. If a tile grid is set, multiple geotiffs are generated per date, as defined by the specified tiling grid.",
+                            "description": (
+                                "Batch jobs only. By default, output is not split into grid cells. "
+                                "With a grid, each GeoTIFF covers one cell aligned to the raster pixels, "
+                                "with NoData padding where data is missing. For example, wgs84-1degree "
+                                "uses one-degree cells bounded by whole degrees of longitude and latitude. "
+                                "Spatial files are named <prefix>_<cell>.tif (e.g. openEO_N50E001.tif). "
+                                "With a time dimension, one file per cell and date is named <prefix>_<date>_<cell>.tif."
+                            ),
                             "default": None,
                             "enum": ["wgs84-1degree", "utm-100km", "utm-20km", "utm-10km"]
                         },
