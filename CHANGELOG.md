@@ -51,6 +51,7 @@ without compromising stable operations.
 - Stream small raster layers into xarray without shuffling tiles by date in Spark.
 - Reduce random forest training memory and log dataset dimensions instead of individual samples.
 - Stream Parquet-backed `aggregate_spatial` results to CSV in batches and format repeated timestamps once per batch.
+- Fix Python UDF output decoding when GeoTrellis returns an EPSG identifier instead of a PROJ.4 string.
 
 
 ## 0.74.0

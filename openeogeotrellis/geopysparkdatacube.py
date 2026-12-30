@@ -24,7 +24,7 @@ import shapely.validation
 import xarray as xr
 from dateutil.relativedelta import relativedelta
 from geopyspark import TiledRasterLayer, Pyramid, Tile, SpaceTimeKey, Metadata, zfactor_lat_lng_calculator
-from geopyspark.geotrellis import Extent, ResampleMethod, _convert_to_unix_time
+from geopyspark.geotrellis import Extent, ResampleMethod, _convert_to_unix_time, crs_to_proj4
 from geopyspark.geotrellis.constants import CellType, Unit
 from pandas import Series
 from pyproj import CRS
@@ -1240,6 +1240,10 @@ class GeopysparkDataCube(DriverDataCube):
             metadata=layer_or_metadata
 
         output_metadata_dict = metadata.to_dict()
+        # GeoTrellis can return an EPSG identifier, but fromProtoEncodedRDD requires PROJ.4.
+        crs = output_metadata_dict["crs"]
+        if layer is None and isinstance(crs, str) and crs.upper().startswith("EPSG:"):
+            output_metadata_dict["crs"] = crs_to_proj4(crs)
         if cellType != None:
             output_metadata_dict['cellType'] = CellType.FLOAT32
         metadata= Metadata.from_dict(output_metadata_dict)

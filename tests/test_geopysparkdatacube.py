@@ -332,3 +332,12 @@ def test_stream_stitched_tiles(has_time):
     if has_time:
         np.testing.assert_array_equal(result[dates[1]], [[[2, 2], [-1, -1]]])
     tiles.map.assert_not_called()
+
+
+def test_udf_output_metadata_uses_proj4(imagecollection_with_two_bands_and_three_dates):
+    metadata = imagecollection_with_two_bands_and_three_dates.get_max_level().layer_metadata
+    metadata.crs = "EPSG:32631"
+    output = GeopysparkDataCube._transform_metadata(metadata, cellType=gps.CellType.FLOAT32)
+    assert "+proj=" in output.crs
+    assert CRS.from_user_input(output.crs).to_epsg() == 32631
+    assert metadata.crs == "EPSG:32631"
