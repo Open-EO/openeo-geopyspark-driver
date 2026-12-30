@@ -2567,7 +2567,6 @@ class GeopysparkDataCube(DriverDataCube):
                             save_directory,
                             tile_grid,
                             gtiff_options,
-                            crop_bounds,
                             zlevel=zlevel,
                         )
 
@@ -2695,7 +2694,6 @@ class GeopysparkDataCube(DriverDataCube):
                                 save_directory,
                                 tile_grid,
                                 gtiff_options,
-                                crop_bounds,
                                 zlevel=zlevel,
                             )
                         else:
@@ -3130,20 +3128,15 @@ class GeopysparkDataCube(DriverDataCube):
         else:
             return jvm.org.openeo.geotrellis.geotiff.package.saveStitched(spatial_rdd.srdd.rdd(), path, max_compression, gtiff_options)
 
-    def _save_stitched_tile_grid(
-        self, spatial_rdd, save_directory, tile_grid, gtiff_options, crop_bounds=None, zlevel=6
-    ):
+    def _save_stitched_tile_grid(self, spatial_rdd, save_directory, tile_grid, gtiff_options, zlevel=6):
         jvm = get_jvm()
         max_compression = jvm.geotrellis.raster.io.geotiff.compression.DeflateCompression(zlevel)
 
-        if crop_bounds:
-            return jvm.org.openeo.geotrellis.geotiff.package.saveStitchedTileGrid(
-                spatial_rdd.srdd.rdd(), save_directory, tile_grid, crop_bounds._asdict(), max_compression, gtiff_options
-            )
-        else:
-            return jvm.org.openeo.geotrellis.geotiff.package.saveStitchedTileGrid(
-                spatial_rdd.srdd.rdd(), save_directory, tile_grid, max_compression, gtiff_options
-            )
+        # As in saveStitchedTileGridTemporal, each grid cell defines its own extent.
+        # Passing the request bounds would crop or pad every cell back to the entire request.
+        return jvm.org.openeo.geotrellis.geotiff.package.saveStitchedTileGrid(
+            spatial_rdd.srdd.rdd(), save_directory, tile_grid, max_compression, gtiff_options
+        )
 
     def _crop_bounds_and_extent(self, layer: TiledRasterLayer, strict_cropping: bool):
         """

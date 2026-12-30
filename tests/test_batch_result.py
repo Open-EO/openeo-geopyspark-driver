@@ -3139,6 +3139,14 @@ def test_unified_asset_keys_spatiotemporal_geotiff(
         assert set(item["assets"].keys()) == expected_asset_keys
 
 
+def _assert_degree_tile_bounds(job_dir, tiff_files):
+    # Check the files themselves: STAC items can report the cell even if the TIFF spans the whole request.
+    for filename in tiff_files:
+        west = int(Path(filename).stem[-3:])
+        with rasterio.open(job_dir / filename) as dataset:
+            assert tuple(dataset.bounds) == pytest.approx((west, 50, west + 1, 51))
+
+
 def test_unified_asset_keys_tile_grid(tmp_path):
     process_graph = {
         "load2": {
@@ -3194,6 +3202,8 @@ def test_unified_asset_keys_tile_grid(tmp_path):
         "openEO_save1_2025-04-15Z_N50E000.tif",
         "openEO_save1_2025-04-15Z_N50E001.tif",
     }
+
+    _assert_degree_tile_bounds(job_dir, tiff_files)
 
     with open(metadata_file) as f:
         items = json.load(f)["items"]
@@ -3290,6 +3300,8 @@ def test_unified_asset_keys_tile_grid_spatial(tmp_path, filename_prefix):
             "openEO_save1_N50E001.tif",
         }
     )
+
+    _assert_degree_tile_bounds(job_dir, tiff_files)
 
     with open(metadata_file) as f:
         job_metadata = json.load(f)
@@ -3623,6 +3635,8 @@ def test_unified_asset_keys_stitch_tile_grid(tmp_path):
         "openEO_save1_N50E000.tif",
         "openEO_save1_N50E001.tif",
     }
+
+    _assert_degree_tile_bounds(job_dir, tiff_files)
 
     with open(metadata_file) as f:
         job_metadata = json.load(f)
